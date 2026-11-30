@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Training Calendar — The Demo Club</title>
+    <link rel="stylesheet" href="/styles.css" />
+    <script src="/sdk/clubroster.js" defer></script>
+  </head>
+  <body>
+    <header class="nav">
+      <div class="nav-inner">
+        <a class="brand" href="/">
+          <span class="brand-mark">TDC</span>
+          <span>The Demo Club</span>
+        </a>
+        <nav class="nav-links">
+          <a href="/about.html">About</a>
+          <a href="/calendar.html" class="active">Calendar</a>
+          <a href="/sponsorships.html">Sponsorships</a>
+          <a href="/join.html">Join</a>
+          <a href="/members.html">Members Area</a>
+        </nav>
+        <cr-auth></cr-auth>
+      </div>
+    </header>
+
+    <main class="page">
+      <div class="section-head">
+        <div>
+          <h1 style="margin:0 0 6px;font-size:32px;">Training Calendar</h1>
+          <p style="margin:0;color:#64748b;">
+            All club workouts are membership-gated. Tap <strong>Register (1 Click)</strong> on any free session or check out seamlessly for paid clinics.
+          </p>
+        </div>
+      </div>
+      <cr-calendar></cr-calendar>
+    </main>
+
+    <footer class="footer">
+      <div class="footer-inner">
+        <div>&copy; 2026 The Demo Club</div>
+        <div><a href="/api/v1/events/calendar.ics">Subscribe to Calendar (.ics)</a></div>
+      </div>
+    </footer>
+  </body>
+</html>

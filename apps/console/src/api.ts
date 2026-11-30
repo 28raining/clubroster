@@ -1,0 +1,64 @@
+export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, {
+    credentials: "include",
+    headers: {
+      ...(init?.body ? { "Content-Type": "application/json" } : {}),
+      ...(init?.headers ?? {}),
+    },
+    ...init,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error((data as { error?: string }).error ?? `Request failed (${res.status})`);
+  }
+  return data as T;
+}
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  firstName: string;
+  lastName: string;
+  role: "member" | "coach" | "admin";
+  membershipStatus: string;
+}
+
+export interface SessionEvent {
+  id: string;
+  title: string;
+  description: string;
+  category: string;
+  location: string;
+  startsAt: string;
+  endsAt: string;
+  capacity: number | null;
+  priceCents: number;
+  membershipRequired: boolean;
+  confirmedCount: number;
+  checkedInCount: number;
+}
+
+export interface RosterItem {
+  registrationId: string;
+  userId: string | null;
+  name: string;
+  email: string | null;
+  isGuest: boolean;
+  membershipStatus: string;
+  hasWaiver: boolean;
+  status: string;
+  paymentStatus: string;
+  checkedIn: boolean;
+  checkedInAt: string | null;
+  addedByCoach: boolean;
+  notes: string | null;
+}
+
+export interface SearchMember {
+  id: string;
+  firstName: string;
+  lastName: string;
+  email: string;
+  membershipStatus: string;
+  hasWaiver: boolean;
+}

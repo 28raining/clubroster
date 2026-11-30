@@ -1,0 +1,228 @@
+export interface ClubUser {
+  id: string;
+  email: string;
+  firstName: string;
+  lastName: string;
+  phone: string | null;
+  role: "member" | "coach" | "admin";
+  directoryOptIn: boolean;
+  customFields: Record<string, string | number | boolean | null>;
+  membershipStatus: "active" | "pending" | "expired" | "canceled";
+  membershipExpiresAt: string | null;
+  waiverAcceptedAt: string | null;
+  waiverVersion: string | null;
+}
+
+export interface ClubEvent {
+  id: string;
+  title: string;
+  description: string;
+  category: string;
+  location: string;
+  startsAt: string;
+  endsAt: string;
+  capacity: number | null;
+  priceCents: number;
+  membershipRequired: boolean;
+  coachName: string | null;
+  confirmedCount: number;
+  waitlistedCount: number;
+  spotsRemaining: number | null;
+  myRegistration: { id: string; status: string; paymentStatus: string } | null;
+}
+
+export interface MemberType {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  priceCents: number;
+  billingInterval: string;
+}
+
+export interface AnnouncementItem {
+  id: string;
+  subject: string;
+  bodyHtml: string;
+  audienceType: string;
+  sentAt: string | null;
+  createdAt: string;
+}
+
+export interface MailingListItem {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  subscribed: boolean | null;
+}
+
+export class ClubRosterClient {
+  private baseUrl: string;
+  private cachedAuth: { authenticated: boolean; user: ClubUser | null } | null = null;
+  private listeners = new Set<() => void>();
+
+  constructor(baseUrl = "") {
+    this.baseUrl = baseUrl.replace(/\/$/, "");
+  }
+
+  onAuthChange(cb: () => void): () => void {
+    this.listeners.add(cb);
+    return () => this.listeners.delete(cb);
+  }
+
+  notifyAuthChange(): void {
+    this.cachedAuth = null;
+    for (const cb of this.listeners) cb();
+  }
+
+  private async request<T>(path: string, init?: RequestInit): Promise<T> {
+    const res = await fetch(`${this.baseUrl}${path}`, {
+      credentials: "include",
+      headers: {
+        ...(init?.body ? { "Content-Type": "application/json" } : {}),
+        ...(init?.headers ?? {}),
+      },
+      ...init,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error((data as { error?: string }).error ?? `Request failed (${res.status})`);
+    }
+    return data as T;
+  }
+
+  async getMe(force = false): Promise<{ authenticated: boolean; user: ClubUser | null }> {
+    if (!force && this.cachedAuth) return this.cachedAuth;
+    this.cachedAuth = await this.request<{ authenticated: boolean; user: ClubUser | null }>(
+      "/api/v1/auth/me",
+    );
+    return this.cachedAuth;
+  }
+
+  async requestMagicLink(email: string, redirectTo = window.location.pathname) {
+    return this.request<{ ok: boolean; message: string }>("/api/v1/auth/magic-link", {
+      method: "POST",
+      body: JSON.stringify({ email, redirectTo }),
+    });
+  }
+
+  async verifyCode(email: string, code: string) {
+    const result = await this.request<{ ok: boolean; user: ClubUser }>("/api/v1/auth/verify-code", {
+      method: "POST",
+      body: JSON.stringify({ email, code }),
+    });
+    this.notifyAuthChange();
+    return result;
+  }
+
+  async logout() {
+    await this.request("/api/v1/auth/logout", { method: "POST" });
+    this.notifyAuthChange();
+  }
+
+  async listEvents(category?: string): Promise<ClubEvent[]> {
+    const qs = category ? `?category=${encodeURIComponent(category)}` : "";
+    const data = await this.request<{ events: ClubEvent[] }>(`/api/v1/events${qs}`);
+    return data.events;
+  }
+
+  async registerEvent(eventId: string) {
+    return this.request<{
+      ok: boolean;
+      requiresPayment?: boolean;
+      checkoutUrl?: string;
+      registration: { id: string; status: string };
+    }>(`/api/v1/events/${eventId}/register`, {
+      method: "POST",
+      body: JSON.stringify({
+        successUrl: `${window.location.origin}${window.location.pathname}?registered=${eventId}`,
+        cancelUrl: `${window.location.origin}${window.location.pathname}`,
+      }),
+    });
+  }
+
+  async cancelRegistration(eventId: string) {
+    return this.request<{ ok: boolean }>(`/api/v1/events/${eventId}/register`, {
+      method: "DELETE",
+    });
+  }
+
+  async listMemberTypes(): Promise<MemberType[]> {
+    const data = await this.request<{ memberTypes: MemberType[] }>("/api/v1/members/types");
+    return data.memberTypes;
+  }
+
+  async joinClub(payload: {
+    email: string;
+    firstName: string;
+    lastName: string;
+    phone?: string;
+    memberTypeSlug: string;
+    waiverAccepted: true;
+    customFields?: Record<string, string>;
+  }) {
+    return this.request<{ ok: boolean; status: string; checkoutUrl: string | null }>(
+      "/api/v1/billing/join",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          ...payload,
+          successUrl: `${window.location.origin}/members.html?joined=1`,
+          cancelUrl: `${window.location.origin}/join.html`,
+        }),
+      },
+    );
+  }
+
+  async openBillingPortal(): Promise<string> {
+    const data = await this.request<{ url: string }>("/api/v1/billing/portal", {
+      method: "POST",
+    });
+    return data.url;
+  }
+
+  async updateProfile(payload: {
+    firstName?: string;
+    lastName?: string;
+    phone?: string | null;
+    directoryOptIn?: boolean;
+    customFields?: Record<string, string>;
+  }) {
+    const data = await this.request<{ user: ClubUser }>("/api/v1/members/me", {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    });
+    this.notifyAuthChange();
+    return data.user;
+  }
+
+  async listDirectory(q = "") {
+    const qs = q ? `?q=${encodeURIComponent(q)}` : "";
+    const data = await this.request<{
+      members: Array<{ id: string; firstName: string; lastName: string; email: string; role: string }>;
+    }>(`/api/v1/members/directory${qs}`);
+    return data.members;
+  }
+
+  async listAnnouncements(): Promise<AnnouncementItem[]> {
+    const data = await this.request<{ announcements: AnnouncementItem[] }>(
+      "/api/v1/comms/announcements",
+    );
+    return data.announcements;
+  }
+
+  async listMailingLists(): Promise<MailingListItem[]> {
+    const data = await this.request<{ lists: MailingListItem[] }>("/api/v1/comms/lists");
+    return data.lists;
+  }
+
+  async toggleMailingList(slug: string, subscribed: boolean) {
+    return this.request(`/api/v1/comms/lists/${encodeURIComponent(slug)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ subscribed }),
+    });
+  }
+}
+
+export const defaultClient = new ClubRosterClient("");

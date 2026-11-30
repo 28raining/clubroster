@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Join — The Demo Club</title>
+    <link rel="stylesheet" href="/styles.css" />
+    <script src="/sdk/clubroster.js" defer></script>
+  </head>
+  <body>
+    <header class="nav">
+      <div class="nav-inner">
+        <a class="brand" href="/">
+          <span class="brand-mark">TDC</span>
+          <span>The Demo Club</span>
+        </a>
+        <nav class="nav-links">
+          <a href="/about.html">About</a>
+          <a href="/calendar.html">Calendar</a>
+          <a href="/sponsorships.html">Sponsorships</a>
+          <a href="/join.html" class="active">Join</a>
+          <a href="/members.html">Members Area</a>
+        </nav>
+        <cr-auth></cr-auth>
+      </div>
+    </header>
+
+    <main class="page">
+      <h1 style="margin:0 0 8px;font-size:32px;">Join The Demo Club</h1>
+      <p style="margin:0 0 24px;color:#64748b;max-width:680px;">
+        Choose an annual membership tier, accept the club waiver, and complete secure checkout via Stripe.
+        Your membership activates immediately so you can jump into this week's masters swim.
+      </p>
+      <cr-join></cr-join>
+    </main>
+
+    <footer class="footer">
+      <div class="footer-inner">
+        <div>&copy; 2026 The Demo Club</div>
+        <div>Questions? Email board@thedemoclub.org</div>
+      </div>
+    </footer>
+  </body>
+</html>

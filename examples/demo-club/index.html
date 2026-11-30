@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>The Demo Club — Swim, Bike, Run Together</title>
+    <link rel="stylesheet" href="/styles.css" />
+    <script src="/sdk/clubroster.js" defer></script>
+  </head>
+  <body>
+    <header class="nav">
+      <div class="nav-inner">
+        <a class="brand" href="/">
+          <span class="brand-mark">TDC</span>
+          <span>The Demo Club</span>
+        </a>
+        <nav class="nav-links">
+          <a href="/about.html">About</a>
+          <a href="/calendar.html">Calendar</a>
+          <a href="/sponsorships.html">Sponsorships</a>
+          <a href="/join.html">Join</a>
+          <a href="/members.html">Members Area</a>
+        </nav>
+        <cr-auth></cr-auth>
+      </div>
+    </header>
+
+    <section class="hero">
+      <div class="hero-inner">
+        <h1>Train smarter.<br />Sign up for swim in one click.</h1>
+        <p>
+          The Demo Club is an open-source reference triathlon club powered by ClubRoster —
+          coached masters swim lanes, no-drop weekend rides, track nights, and full-body email announcements.
+        </p>
+        <div class="hero-cta">
+          <a href="/calendar.html" class="btn-primary">Register for a Session</a>
+          <a href="/join.html" class="btn-ghost">Become a Member</a>
+        </div>
+      </div>
+    </section>
+
+    <main class="page">
+      <section class="section">
+        <div class="card-grid">
+          <div class="info-card">
+            <h3>1-Click Swim Registration</h3>
+            <p>Sign in once with a passwordless email magic link and stay signed in for 90 days. Tap Register on any session — done.</p>
+          </div>
+          <div class="info-card">
+            <h3>Poolside Coach Deck</h3>
+            <p>Coaches check athletes in from their phone and add walk-ups mid-session in two taps at <a href="/coach">/coach</a>.</p>
+          </div>
+          <div class="info-card">
+            <h3>Full-Body Email Updates</h3>
+            <p>Club announcements arrive in full inside your inbox — no clicking through to a portal just to read Saturday's route.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="section-head">
+          <h2>Upcoming Sessions</h2>
+          <a href="/calendar.html">View full calendar &rarr;</a>
+        </div>
+        <cr-calendar limit="3" filters="false"></cr-calendar>
+      </section>
+
+      <section class="section" id="announcements">
+        <div class="section-head">
+          <h2>Latest Club Announcements</h2>
+        </div>
+        <cr-announcements limit="3"></cr-announcements>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <div class="footer-inner">
+        <div>&copy; 2026 The Demo Club &middot; Powered by open-source <strong>ClubRoster</strong></div>
+        <div style="display:flex;gap:16px;">
+          <a href="/calendar.html">Calendar</a>
+          <a href="/coach">Coach Deck</a>
+          <a href="/admin">Admin Panel</a>
+          <a href="/api/docs">API Docs</a>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>
