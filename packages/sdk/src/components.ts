@@ -997,6 +997,8 @@ class CrDirectoryElement extends HTMLElement {
   }
 }
 
+let loginTriggerBound = false;
+
 export function registerClubRosterComponents() {
   if (!customElements.get("cr-auth")) customElements.define("cr-auth", CrAuthElement);
   if (!customElements.get("cr-calendar")) customElements.define("cr-calendar", CrCalendarElement);
@@ -1005,4 +1007,15 @@ export function registerClubRosterComponents() {
   if (!customElements.get("cr-contact")) customElements.define("cr-contact", CrContactElement);
   if (!customElements.get("cr-member-profile")) customElements.define("cr-member-profile", CrMemberProfileElement);
   if (!customElements.get("cr-directory")) customElements.define("cr-directory", CrDirectoryElement);
+
+  if (!loginTriggerBound && typeof document !== "undefined") {
+    loginTriggerBound = true;
+    document.addEventListener("click", (e) => {
+      const target = (e.target as HTMLElement | null)?.closest("[data-cr-login-email]") as HTMLElement | null;
+      if (target) {
+        e.preventDefault();
+        openLoginModal(undefined, target.getAttribute("data-cr-login-email") ?? "");
+      }
+    });
+  }
 }

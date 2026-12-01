@@ -136,3 +136,8 @@ export const BounceWebhookSchema = z.object({
   email: z.string().trim().toLowerCase().email(),
   reason: z.string().max(500).default("hard_bounce"),
 });
+
+export const ClubSettingsSchema = z.object({
+  enableCoachCheckin: z.boolean(),
+});
+export type ClubSettings = z.infer<typeof ClubSettingsSchema>;

@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>The Demo Club — Swim, Bike, Run Together</title>
     <link rel="stylesheet" href="/styles.css" />
-    <script src="/sdk/clubroster.js" defer></script>
+    <script src="/sdk/clubroster.js?v=2" defer></script>
   </head>
   <body>
     <header class="nav">
@@ -55,25 +55,25 @@
               <strong>Board Admin</strong>
               <code style="font-size:13px;color:#0369a1;">admin@thedemoclub.org</code>
               <span style="font-size:13px;color:#64748b;">Full access to /admin, /coach, and member pages</span>
-              <button type="button" class="cr-btn cr-btn-outline" style="margin-top:4px;padding:6px 10px;font-size:13px;" onclick="window.ClubRosterSDK?.openLoginModal(undefined, 'admin@thedemoclub.org')">Sign In as Admin</button>
+              <button type="button" class="cr-btn cr-btn-outline" style="margin-top:4px;padding:6px 10px;font-size:13px;" data-cr-login-email="admin@thedemoclub.org">Sign In as Admin</button>
             </div>
             <div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:6px;">
               <strong>Head Swim Coach</strong>
               <code style="font-size:13px;color:#0369a1;">coach@thedemoclub.org</code>
               <span style="font-size:13px;color:#64748b;">Access to /coach poolside roster &amp; walk-ups</span>
-              <button type="button" class="cr-btn cr-btn-outline" style="margin-top:4px;padding:6px 10px;font-size:13px;" onclick="window.ClubRosterSDK?.openLoginModal(undefined, 'coach@thedemoclub.org')">Sign In as Coach</button>
+              <button type="button" class="cr-btn cr-btn-outline" style="margin-top:4px;padding:6px 10px;font-size:13px;" data-cr-login-email="coach@thedemoclub.org">Sign In as Coach</button>
             </div>
             <div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:6px;">
               <strong>Active Athlete</strong>
               <code style="font-size:13px;color:#0369a1;">maya.chen@example.com</code>
               <span style="font-size:13px;color:#64748b;">Swim registration &amp; /members.html</span>
-              <button type="button" class="cr-btn cr-btn-outline" style="margin-top:4px;padding:6px 10px;font-size:13px;" onclick="window.ClubRosterSDK?.openLoginModal(undefined, 'maya.chen@example.com')">Sign In as Active Athlete</button>
+              <button type="button" class="cr-btn cr-btn-outline" style="margin-top:4px;padding:6px 10px;font-size:13px;" data-cr-login-email="maya.chen@example.com">Sign In as Active Athlete</button>
             </div>
             <div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:6px;">
               <strong>Expired Athlete</strong>
               <code style="font-size:13px;color:#0369a1;">owen.kim@example.com</code>
               <span style="font-size:13px;color:#64748b;">Shows membership gating on sessions</span>
-              <button type="button" class="cr-btn cr-btn-outline" style="margin-top:4px;padding:6px 10px;font-size:13px;" onclick="window.ClubRosterSDK?.openLoginModal(undefined, 'owen.kim@example.com')">Sign In as Expired Athlete</button>
+              <button type="button" class="cr-btn cr-btn-outline" style="margin-top:4px;padding:6px 10px;font-size:13px;" data-cr-login-email="owen.kim@example.com">Sign In as Expired Athlete</button>
             </div>
           </div>
         </div>

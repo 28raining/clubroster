@@ -4,7 +4,10 @@ import { CoachView } from "./pages/CoachView";
 import { AdminView } from "./pages/AdminView";
 
 function getInitialRoute(): "coach" | "admin" {
-  return window.location.pathname.startsWith("/admin") ? "admin" : "coach";
+  const injected = (window as unknown as { __CR_INITIAL_ROUTE__?: string }).__CR_INITIAL_ROUTE__;
+  if (injected === "admin" || injected === "coach") return injected;
+  if (/(^|\/)admin(\/|$)/.test(window.location.pathname)) return "admin";
+  return "coach";
 }
 
 export function App() {
@@ -31,11 +34,19 @@ export function App() {
 
   useEffect(() => {
     void loadAuth();
+    const onPop = () => setRoute(getInitialRoute());
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
   }, []);
 
   const navigate = (next: "coach" | "admin") => {
     setRoute(next);
-    window.history.pushState({}, "", next === "admin" ? "/admin" : "/coach");
+    const nextPath = window.location.pathname.replace(/(^|\/)(admin|coach)(\/.*)?$/, `$1${next}`);
+    try {
+      window.history.pushState({}, "", nextPath !== window.location.pathname ? nextPath : `/${next}`);
+    } catch {
+      // ignore if sandboxed history restricts pushState
+    }
   };
 
   const requestMagicLink = async (e: React.FormEvent) => {

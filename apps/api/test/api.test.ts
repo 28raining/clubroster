@@ -513,5 +513,35 @@ describe("ClubRoster API End-to-End Integration", () => {
       .find((m) => m.subject.includes("Beginner swim lanes?"));
     expect(contactMail).toBeTruthy();
     expect(contactMail!.replyTo).toBe("curious@example.com");
+
+    // 6. Site settings toggle for coach check-in
+    const admin = await signInAs("admin@thedemoclub.org");
+    const disableRes = await built.app.inject({
+      method: "PATCH",
+      url: "/api/v1/admin/settings",
+      headers: { cookie: admin.cookie },
+      payload: { enableCoachCheckin: false },
+    });
+    expect(disableRes.statusCode).toBe(200);
+    expect(disableRes.json().settings.enableCoachCheckin).toBe(false);
+
+    // Check-in endpoint returns 403 while disabled
+    const blockedCheckin = await built.app.inject({
+      method: "PATCH",
+      url: `/api/v1/events/${authThu.id}/roster/${minimalGuest.json().registration.id}/checkin`,
+      headers: { cookie: coach.cookie },
+      payload: { checkedIn: true },
+    });
+    expect(blockedCheckin.statusCode).toBe(403);
+
+    // Re-enable for clean default state
+    const enableRes = await built.app.inject({
+      method: "PATCH",
+      url: "/api/v1/admin/settings",
+      headers: { cookie: admin.cookie },
+      payload: { enableCoachCheckin: true },
+    });
+    expect(enableRes.statusCode).toBe(200);
+    expect(enableRes.json().settings.enableCoachCheckin).toBe(true);
   });
 });

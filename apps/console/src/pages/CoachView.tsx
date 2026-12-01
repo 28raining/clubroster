@@ -1,10 +1,18 @@
 import { useEffect, useState } from "react";
 import { apiFetch, type RosterItem, type SearchMember, type SessionEvent } from "../api";
 
+function formatMembershipBadge(status: string): string {
+  if (status === "active") return "Active Member";
+  if (status === "guest") return "Walk-Up Guest";
+  if (status === "expired") return "Expired Member";
+  return `Membership: ${status}`;
+}
+
 export function CoachView() {
   const [events, setEvents] = useState<SessionEvent[]>([]);
   const [selectedEventId, setSelectedEventId] = useState<string>("");
   const [roster, setRoster] = useState<RosterItem[]>([]);
+  const [enableCheckin, setEnableCheckin] = useState(true);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [walkupOpen, setWalkupOpen] = useState(false);
@@ -22,13 +30,19 @@ export function CoachView() {
   const loadEvents = async () => {
     setLoading(true);
     try {
-      const data = await apiFetch<{ events: SessionEvent[] }>("/api/v1/events");
-      setEvents(data.events);
+      const [eventsData, settingsData] = await Promise.all([
+        apiFetch<{ events: SessionEvent[] }>("/api/v1/events"),
+        apiFetch<{ settings: { enableCoachCheckin: boolean } }>("/api/v1/settings").catch(() => ({
+          settings: { enableCoachCheckin: true },
+        })),
+      ]);
+      setEvents(eventsData.events);
+      setEnableCheckin(settingsData.settings.enableCoachCheckin);
       const urlEvent = new URLSearchParams(window.location.search).get("eventId");
-      if (urlEvent && data.events.some((e) => e.id === urlEvent)) {
+      if (urlEvent && eventsData.events.some((e) => e.id === urlEvent)) {
         setSelectedEventId(urlEvent);
-      } else if (!selectedEventId && data.events.length > 0) {
-        setSelectedEventId(data.events[0].id);
+      } else if (!selectedEventId && eventsData.events.length > 0) {
+        setSelectedEventId(eventsData.events[0].id);
       }
     } catch (err) {
       setError((err as Error).message);
@@ -132,7 +146,11 @@ export function CoachView() {
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, marginBottom: 14, flexWrap: "wrap" }}>
         <div>
           <h1 style={{ margin: 0, fontSize: 24 }}>Coach Poolside Deck</h1>
-          <div className="muted">Tap athletes to check in, or add walk-ups mid-session.</div>
+          <div className="muted">
+            {enableCheckin
+              ? "Tap athletes to check in, or add walk-ups mid-session."
+              : "View registered athletes or add walk-ups mid-session."}
+          </div>
         </div>
         <button
           type="button"
@@ -168,7 +186,8 @@ export function CoachView() {
         {selectedEvent && (
           <div style={{ display: "flex", gap: 14, marginTop: 10, flexWrap: "wrap", fontSize: 14 }}>
             <span><strong>Location:</strong> {selectedEvent.location}</span>
-            <span><strong>Checked In:</strong> {checkedInCount} / {roster.length}</span>
+            <span><strong>Registered:</strong> {roster.length}</span>
+            {enableCheckin && <span><strong>Checked In:</strong> {checkedInCount} / {roster.length}</span>}
             {selectedEvent.priceCents > 0 && (
               <span className="badge badge-amber">Paid: ${(selectedEvent.priceCents / 100).toFixed(0)}</span>
             )}
@@ -181,7 +200,7 @@ export function CoachView() {
           <div className="card muted">No athletes on this roster yet. Tap &ldquo;+ Add Athlete&rdquo; to add walk-ups.</div>
         ) : (
           roster.map((item) => (
-            <div key={item.registrationId} className={`roster-row ${item.checkedIn ? "checked" : ""}`}>
+            <div key={item.registrationId} className={`roster-row ${enableCheckin && item.checkedIn ? "checked" : ""}`}>
               <div>
                 <div style={{ fontWeight: 700, fontSize: 16 }}>{item.name}</div>
                 <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 5 }}>
@@ -194,7 +213,7 @@ export function CoachView() {
                           : "badge-red"
                     }`}
                   >
-                    {item.membershipStatus}
+                    {formatMembershipBadge(item.membershipStatus)}
                   </span>
                   <span className={`badge ${item.hasWaiver ? "badge-green" : "badge-amber"}`}>
                     {item.hasWaiver ? "Waiver OK" : "Needs Waiver"}
@@ -205,14 +224,16 @@ export function CoachView() {
                   )}
                 </div>
               </div>
-              <button
-                type="button"
-                className={`btn ${item.checkedIn ? "btn-green" : "btn-outline"}`}
-                style={{ minWidth: 112, padding: "11px 14px" }}
-                onClick={() => void toggleCheckIn(item)}
-              >
-                {item.checkedIn ? "Checked In" : "Check In"}
-              </button>
+              {enableCheckin && (
+                <button
+                  type="button"
+                  className={`btn ${item.checkedIn ? "btn-green" : "btn-outline"}`}
+                  style={{ minWidth: 112, padding: "11px 14px" }}
+                  onClick={() => void toggleCheckIn(item)}
+                >
+                  {item.checkedIn ? "Checked In" : "Check In"}
+                </button>
+              )}
             </div>
           ))
         )}
@@ -273,7 +294,7 @@ export function CoachView() {
                           className={`badge ${m.membershipStatus === "active" ? "badge-green" : "badge-red"}`}
                           style={{ marginTop: 4 }}
                         >
-                          {m.membershipStatus}
+                          {formatMembershipBadge(m.membershipStatus)}
                         </span>
                       </div>
                       <button
@@ -282,7 +303,7 @@ export function CoachView() {
                         disabled={submitting}
                         onClick={() => void addExistingMember(m)}
                       >
-                        Add &amp; Check In
+                        {enableCheckin ? "Add & Check In" : "Add to Roster"}
                       </button>
                     </div>
                   ))}
@@ -323,7 +344,7 @@ export function CoachView() {
                   Guest signed poolside waiver (optional)
                 </label>
                 <button type="submit" className="btn btn-lg" disabled={submitting}>
-                  Add Guest &amp; Check In
+                  {enableCheckin ? "Add Guest & Check In" : "Add Guest to Roster"}
                 </button>
               </form>
             )}

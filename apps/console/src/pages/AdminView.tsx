@@ -41,7 +41,7 @@ interface ApiKeyRecord {
 }
 
 export function AdminView() {
-  const [tab, setTab] = useState<"members" | "events" | "comms" | "money" | "apikeys">("members");
+  const [tab, setTab] = useState<"members" | "events" | "comms" | "money" | "apikeys" | "settings">("members");
   const [counts, setCounts] = useState<Record<string, number>>({ active: 0, pending: 0, expired: 0 });
   const [members, setMembers] = useState<AdminMember[]>([]);
   const [events, setEvents] = useState<SessionEvent[]>([]);
@@ -49,6 +49,7 @@ export function AdminView() {
   const [transactions, setTransactions] = useState<TransactionRecord[]>([]);
   const [apiKeys, setApiKeys] = useState<ApiKeyRecord[]>([]);
   const [lists, setLists] = useState<Array<{ slug: string; name: string }>>([]);
+  const [enableCoachCheckin, setEnableCoachCheckin] = useState(true);
   const [statusMsg, setStatusMsg] = useState("");
   const [error, setError] = useState("");
 
@@ -81,13 +82,14 @@ export function AdminView() {
 
   const loadAll = async () => {
     try {
-      const [mData, eData, aData, tData, kData, lData] = await Promise.all([
+      const [mData, eData, aData, tData, kData, lData, sData] = await Promise.all([
         apiFetch<{ counts: Record<string, number>; members: AdminMember[] }>("/api/v1/admin/members"),
         apiFetch<{ events: SessionEvent[] }>("/api/v1/events"),
         apiFetch<{ announcements: AnnouncementRecord[] }>("/api/v1/comms/announcements"),
         apiFetch<{ transactions: TransactionRecord[] }>("/api/v1/admin/transactions"),
         apiFetch<{ apiKeys: ApiKeyRecord[] }>("/api/v1/auth/api-keys"),
         apiFetch<{ lists: Array<{ slug: string; name: string }> }>("/api/v1/comms/lists"),
+        apiFetch<{ settings: { enableCoachCheckin: boolean } }>("/api/v1/settings"),
       ]);
       setCounts(mData.counts);
       setMembers(mData.members);
@@ -96,6 +98,7 @@ export function AdminView() {
       setTransactions(tData.transactions);
       setApiKeys(kData.apiKeys);
       setLists(lData.lists);
+      setEnableCoachCheckin(sData.settings.enableCoachCheckin);
       setError("");
     } catch (err) {
       setError((err as Error).message);
@@ -202,6 +205,24 @@ export function AdminView() {
     }
   };
 
+  const handleToggleCoachCheckin = async (next: boolean) => {
+    try {
+      const res = await apiFetch<{ settings: { enableCoachCheckin: boolean } }>("/api/v1/admin/settings", {
+        method: "PATCH",
+        body: JSON.stringify({ enableCoachCheckin: next }),
+      });
+      setEnableCoachCheckin(res.settings.enableCoachCheckin);
+      setStatusMsg(
+        res.settings.enableCoachCheckin
+          ? "Coach check-in buttons enabled on Coach Deck."
+          : "Coach check-in buttons disabled on Coach Deck.",
+      );
+      setError("");
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
   return (
     <div className="container">
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16, flexWrap: "wrap", gap: 10 }}>
@@ -242,6 +263,7 @@ export function AdminView() {
             ["comms", "Full-Body Announcements"],
             ["money", "Money"],
             ["apikeys", "API Keys (LLM / Scripts)"],
+            ["settings", "Site Settings"],
           ] as const
         ).map(([id, label]) => (
           <button
@@ -507,6 +529,37 @@ export function AdminView() {
               </tbody>
             </table>
           </div>
+        </div>
+      )}
+
+      {tab === "settings" && (
+        <div className="card grid" style={{ maxWidth: 640 }}>
+          <h3 style={{ margin: 0 }}>Site Settings</h3>
+          <label
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              gap: 16,
+              padding: "14px 16px",
+              border: "1px solid #e2e8f0",
+              borderRadius: 10,
+              cursor: "pointer",
+            }}
+          >
+            <div>
+              <strong>Enable Coach Deck Check-In</strong>
+              <div className="muted" style={{ fontSize: 13, marginTop: 2 }}>
+                Show check-in buttons and checked-in counts on <code>/coach</code>. When turned off, coaches can still view rosters and add walk-up athletes mid-session.
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={enableCoachCheckin}
+              style={{ width: 20, height: 20, flexShrink: 0 }}
+              onChange={(e) => void handleToggleCoachCheckin(e.target.checked)}
+            />
+          </label>
         </div>
       )}
     </div>

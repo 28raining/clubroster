@@ -8,7 +8,10 @@ import fastifySwagger from "@fastify/swagger";
 import fastifySwaggerUi from "@fastify/swagger-ui";
 import type { AppConfig } from "./config.js";
 import { createDb } from "./db/index.js";
-import { resolveAuthActor } from "./lib/auth-context.js";
+import { ClubSettingsSchema } from "@clubroster/shared";
+import { resolveAuthActor, requireRole } from "./lib/auth-context.js";
+import { getClubSettings, updateClubSettings } from "./lib/settings.js";
+import { logAudit } from "./lib/audit.js";
 import { createEmailSender, type EmailSender } from "./lib/email.js";
 import { createBillingProvider, type BillingProvider } from "./lib/stripe.js";
 import { createQueueRuntime, type QueueRuntime } from "./lib/queue.js";
@@ -116,6 +119,38 @@ export async function buildApp(
     }),
   );
 
+  app.get(
+    "/api/v1/settings",
+    { schema: { tags: ["system"], summary: "Get club site settings" } },
+    async () => {
+      const settings = await getClubSettings(db);
+      return { settings };
+    },
+  );
+
+  app.patch(
+    "/api/v1/admin/settings",
+    { schema: { tags: ["admin"], summary: "Update club site settings (admin only)" } },
+    async (req, reply) => {
+      const actor = requireRole(req, reply, ["admin"]);
+      if (!actor) return;
+
+      const parsed = ClubSettingsSchema.partial().safeParse(req.body);
+      if (!parsed.success) {
+        return reply.code(400).send({ error: "Invalid settings payload", details: parsed.error.flatten() });
+      }
+      const settings = await updateClubSettings(db, parsed.data);
+      await logAudit(db, {
+        actorUserId: actor.viaApiKey ? null : actor.userId,
+        action: "settings.updated",
+        targetType: "club_settings",
+        targetId: "site",
+        metadata: settings as unknown as Record<string, unknown>,
+      });
+      return reply.send({ ok: true, settings });
+    },
+  );
+
   app.get("/api/openapi.json", async () => app.swagger());
 
   // Register modular domain services
@@ -150,14 +185,19 @@ export async function buildApp(
     });
 
     const consoleIndex = path.join(consoleDir, "index.html");
-    const serveConsoleHtml = (_req: unknown, reply: { type: (t: string) => void; send: (b: Buffer) => void }) => {
-      reply.type("text/html; charset=utf-8");
-      return reply.send(fs.readFileSync(consoleIndex));
-    };
-    app.get("/admin", serveConsoleHtml);
-    app.get("/admin/*", serveConsoleHtml);
-    app.get("/coach", serveConsoleHtml);
-    app.get("/coach/*", serveConsoleHtml);
+    const serveConsoleHtml =
+      (initialRoute: "admin" | "coach") =>
+      (_req: unknown, reply: { type: (t: string) => void; send: (b: string) => void }) => {
+        const html = fs
+          .readFileSync(consoleIndex, "utf8")
+          .replace("</head>", `<script>window.__CR_INITIAL_ROUTE__="${initialRoute}";</script></head>`);
+        reply.type("text/html; charset=utf-8");
+        return reply.send(html);
+      };
+    app.get("/admin", serveConsoleHtml("admin"));
+    app.get("/admin/*", serveConsoleHtml("admin"));
+    app.get("/coach", serveConsoleHtml("coach"));
+    app.get("/coach/*", serveConsoleHtml("coach"));
   }
 
   // Optionally serve club static HTML site (The Demo Club in local dev)

@@ -262,3 +262,9 @@ export const auditLogs = pgTable(
   },
   (t) => [index("audit_logs_created_idx").on(t.createdAt)],
 );
+
+export const clubSettings = pgTable("club_settings", {
+  key: text("key").primaryKey(),
+  value: jsonb("value").$type<Record<string, unknown>>().notNull().default({}),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});

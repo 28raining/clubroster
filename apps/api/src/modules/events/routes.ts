@@ -14,6 +14,7 @@ import {
 } from "../../db/schema.js";
 import { requireAuth, requireRole } from "../../lib/auth-context.js";
 import { logAudit } from "../../lib/audit.js";
+import { getClubSettings } from "../../lib/settings.js";
 
 function formatIcsDate(date: Date): string {
   return date.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
@@ -617,6 +618,11 @@ export function registerEventRoutes(
       const actor = requireRole(req, reply, ["coach", "admin"]);
       if (!actor) return;
 
+      const settings = await getClubSettings(db);
+      if (!settings.enableCoachCheckin) {
+        return reply.code(403).send({ error: "Coach check-in is disabled in site settings." });
+      }
+
       const { id: eventId, regId } = req.params as { id: string; regId: string };
       const body = (req.body ?? {}) as { checkedIn?: boolean };
 
@@ -648,13 +654,13 @@ export function registerEventRoutes(
     },
   );
 
-  // Poolside Coach Walk-Up Add (mid-session, 2 taps)
+  // Poolside Coach Walk-Up Add (mid-session)
   app.post(
     "/api/v1/events/:id/roster/walkup",
     {
       schema: {
         tags: ["coach"],
-        summary: "Add an existing member or walk-up guest to a session mid-workout and check them in immediately",
+        summary: "Add an existing member or walk-up guest to a session mid-workout",
       },
     },
     async (req, reply) => {
@@ -670,14 +676,17 @@ export function registerEventRoutes(
         return reply.code(400).send({ error: "Invalid walk-up payload", details: parsed.error.flatten() });
       }
       const data = parsed.data;
+      const settings = await getClubSettings(db);
       const now = new Date();
+      const autoCheckinAt = settings.enableCoachCheckin ? now : null;
+      const autoCheckinBy = settings.enableCoachCheckin && !actor.viaApiKey ? actor.userId : null;
       const paymentStatus = ev.priceCents > 0 ? (data.compPayment ? "comped" : "pending") : "free";
 
       if (data.userId) {
         const [member] = await db.select().from(users).where(eq(users.id, data.userId)).limit(1);
         if (!member) return reply.code(404).send({ error: "Member not found" });
 
-        // If already registered (even waitlisted), promote & check in
+        // If already registered (even waitlisted), promote & optionally check in
         const [existing] = await db
           .select()
           .from(eventRegistrations)
@@ -695,8 +704,8 @@ export function registerEventRoutes(
             .update(eventRegistrations)
             .set({
               status: "confirmed",
-              checkedInAt: now,
-              checkedInBy: actor.viaApiKey ? null : actor.userId,
+              checkedInAt: autoCheckinAt ?? existing.checkedInAt,
+              checkedInBy: autoCheckinBy ?? existing.checkedInBy,
               notes: data.notes ?? existing.notes,
               updatedAt: now,
             })
@@ -711,8 +720,8 @@ export function registerEventRoutes(
             eventId,
             userId: data.userId,
             status: "confirmed",
-            checkedInAt: now,
-            checkedInBy: actor.viaApiKey ? null : actor.userId,
+            checkedInAt: autoCheckinAt,
+            checkedInBy: autoCheckinBy,
             addedByCoachId: actor.viaApiKey ? null : actor.userId,
             paymentStatus,
             notes: data.notes ?? "Added poolside by coach",
@@ -739,8 +748,8 @@ export function registerEventRoutes(
           guestName: `${data.firstName} ${data.lastName}`,
           guestEmail: data.email ?? null,
           status: "confirmed",
-          checkedInAt: now,
-          checkedInBy: actor.viaApiKey ? null : actor.userId,
+          checkedInAt: autoCheckinAt,
+          checkedInBy: autoCheckinBy,
           addedByCoachId: actor.viaApiKey ? null : actor.userId,
           guestWaiverSigned: data.guestWaiverSigned,
           paymentStatus,
