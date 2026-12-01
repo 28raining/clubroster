@@ -314,8 +314,16 @@ export function registerBillingRoutes(
         return reply.code(404).send({ error: "Mock checkout session not found" });
       }
 
-      if (redirect && (redirect.startsWith("/") || redirect.startsWith(config.APP_URL))) {
-        return reply.redirect(redirect);
+      if (redirect) {
+        if (redirect.startsWith("/") && !redirect.startsWith("//")) {
+          return reply.redirect(redirect);
+        }
+        try {
+          const parsed = new URL(redirect);
+          return reply.redirect(`${parsed.pathname}${parsed.search}`);
+        } catch {
+          // ignore malformed redirect
+        }
       }
 
       return reply.send({ ok: true, status: "succeeded", transactionId: tx.id });

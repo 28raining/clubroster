@@ -17,6 +17,7 @@ import { registerMemberRoutes } from "./modules/members/routes.js";
 import { registerEventRoutes } from "./modules/events/routes.js";
 import { registerBillingRoutes } from "./modules/billing/routes.js";
 import { registerCommsRoutes } from "./modules/comms/routes.js";
+import { registerDevInboxRoutes } from "./modules/dev-inbox.js";
 
 export interface BuiltApp {
   app: FastifyInstance;
@@ -123,6 +124,7 @@ export async function buildApp(
   registerEventRoutes(app, { db, config, emailSender, billing });
   registerBillingRoutes(app, { db, config, billing, emailSender });
   registerCommsRoutes(app, { db, config, emailSender, queue });
+  registerDevInboxRoutes(app, { config, emailSender });
 
   // Serve browser SDK (/sdk/clubroster.js) if present
   const sdkDir = config.SDK_DIST_DIR

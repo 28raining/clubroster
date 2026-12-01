@@ -322,7 +322,13 @@ class CrCalendarElement extends HTMLElement {
     try {
       const res = await defaultClient.registerEvent(eventId);
       if (res.requiresPayment && res.checkoutUrl) {
-        window.location.href = res.checkoutUrl;
+        const target = res.checkoutUrl.includes("/api/v1/billing/mock-checkout/")
+          ? (() => {
+              const u = new URL(res.checkoutUrl);
+              return `${u.pathname}${u.search}`;
+            })()
+          : res.checkoutUrl;
+        window.location.href = target;
         return;
       }
       await this.render();
@@ -482,7 +488,13 @@ class CrJoinElement extends HTMLElement {
             },
           });
           if (res.checkoutUrl) {
-            window.location.href = res.checkoutUrl;
+            const target = res.checkoutUrl.includes("/api/v1/billing/mock-checkout/")
+              ? (() => {
+                  const u = new URL(res.checkoutUrl);
+                  return `${u.pathname}${u.search}`;
+                })()
+              : res.checkoutUrl;
+            window.location.href = target;
           } else {
             statusEl.innerHTML = `<div class="cr-alert cr-alert-ok">Membership activated! You can now sign in with your email magic link.</div>`;
           }
