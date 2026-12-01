@@ -437,4 +437,81 @@ describe("ClubRoster API End-to-End Integration", () => {
     expect(me.json().user.membershipStatus).toBe("active");
     expect(me.json().user.waiverVersion).toBe("2026-v1");
   });
+
+  it("hides event when/where/roster and announcement body when signed out, seeds Thursday swim, allows optional guest email/waiver, and sends Contact Us emails", async () => {
+    // 1. Unauthenticated events hide when/where/roster
+    const anonEvents = await built.app.inject({ method: "GET", url: "/api/v1/events" });
+    expect(anonEvents.statusCode).toBe(200);
+    const anonThu = anonEvents
+      .json()
+      .events.find((e: { title: string }) => e.title.includes("Thursday Masters Swim"));
+    expect(anonThu).toBeTruthy();
+    expect(anonThu.detailsHidden).toBe(true);
+    expect(anonThu.startsAt).toBeNull();
+    expect(anonThu.location).toBeNull();
+    expect(anonThu.confirmedCount).toBeNull();
+
+    // 2. Unauthenticated announcements show title but hide body
+    const anonAnn = await built.app.inject({ method: "GET", url: "/api/v1/comms/announcements" });
+    expect(anonAnn.statusCode).toBe(200);
+    expect(anonAnn.json().announcements[0].subject).toBeTruthy();
+    expect(anonAnn.json().announcements[0].bodyHidden).toBe(true);
+    expect(anonAnn.json().announcements[0].bodyHtml).toBeNull();
+
+    // 3. Authenticated member sees full Thursday Masters Swim roster (5 seeded swimmers) & announcement body
+    const member = await signInAs("maya.chen@example.com");
+    const authEvents = await built.app.inject({
+      method: "GET",
+      url: "/api/v1/events",
+      headers: { cookie: member.cookie },
+    });
+    const authThu = authEvents
+      .json()
+      .events.find((e: { title: string }) => e.title.includes("Thursday Masters Swim"));
+    expect(authThu.detailsHidden).toBe(false);
+    expect(authThu.location).toBeTruthy();
+    expect(authThu.confirmedCount).toBeGreaterThanOrEqual(5);
+
+    const authAnn = await built.app.inject({
+      method: "GET",
+      url: "/api/v1/comms/announcements",
+      headers: { cookie: member.cookie },
+    });
+    expect(authAnn.json().announcements[0].bodyHidden).toBe(false);
+    expect(authAnn.json().announcements[0].bodyHtml).toBeTruthy();
+
+    // 4. Coach can add a walk-up guest WITHOUT email and WITHOUT ticking waiver
+    const coach = await signInAs("coach@thedemoclub.org");
+    const minimalGuest = await built.app.inject({
+      method: "POST",
+      url: `/api/v1/events/${authThu.id}/roster/walkup`,
+      headers: { cookie: coach.cookie },
+      payload: {
+        firstName: "NoEmail",
+        lastName: "Swimmer",
+      },
+    });
+    expect(minimalGuest.statusCode).toBe(201);
+    expect(minimalGuest.json().registration.guestEmail).toBeNull();
+    expect(minimalGuest.json().registration.guestWaiverSigned).toBe(false);
+
+    // 5. Contact Us endpoint sends email to club board
+    built.emailSender.clearMemory();
+    const contactRes = await built.app.inject({
+      method: "POST",
+      url: "/api/v1/comms/contact",
+      payload: {
+        name: "Prospective Athlete",
+        email: "curious@example.com",
+        subject: "Beginner swim lanes?",
+        message: "Hi! Do you have a lane for 2:10/100m swimmers?",
+      },
+    });
+    expect(contactRes.statusCode).toBe(201);
+    const contactMail = built.emailSender
+      .getSentMemory()
+      .find((m) => m.subject.includes("Beginner swim lanes?"));
+    expect(contactMail).toBeTruthy();
+    expect(contactMail!.replyTo).toBe("curious@example.com");
+  });
 });

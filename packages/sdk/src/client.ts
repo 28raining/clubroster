@@ -18,16 +18,17 @@ export interface ClubEvent {
   title: string;
   description: string;
   category: string;
-  location: string;
-  startsAt: string;
-  endsAt: string;
+  location: string | null;
+  startsAt: string | null;
+  endsAt: string | null;
   capacity: number | null;
   priceCents: number;
   membershipRequired: boolean;
   coachName: string | null;
-  confirmedCount: number;
-  waitlistedCount: number;
+  confirmedCount: number | null;
+  waitlistedCount: number | null;
   spotsRemaining: number | null;
+  detailsHidden?: boolean;
   myRegistration: { id: string; status: string; paymentStatus: string } | null;
 }
 
@@ -43,7 +44,8 @@ export interface MemberType {
 export interface AnnouncementItem {
   id: string;
   subject: string;
-  bodyHtml: string;
+  bodyHtml: string | null;
+  bodyHidden?: boolean;
   audienceType: string;
   sentAt: string | null;
   createdAt: string;
@@ -221,6 +223,18 @@ export class ClubRosterClient {
     return this.request(`/api/v1/comms/lists/${encodeURIComponent(slug)}`, {
       method: "PATCH",
       body: JSON.stringify({ subscribed }),
+    });
+  }
+
+  async sendContactMessage(payload: {
+    name: string;
+    email: string;
+    subject: string;
+    message: string;
+  }) {
+    return this.request<{ ok: boolean; message: string }>("/api/v1/comms/contact", {
+      method: "POST",
+      body: JSON.stringify(payload),
     });
   }
 }

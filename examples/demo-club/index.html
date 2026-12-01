@@ -18,6 +18,7 @@
           <a href="/about.html">About</a>
           <a href="/calendar.html">Calendar</a>
           <a href="/sponsorships.html">Sponsorships</a>
+          <a href="/contact.html">Contact Us</a>
           <a href="/join.html">Join</a>
           <a href="/members.html">Members Area</a>
         </nav>
@@ -27,7 +28,7 @@
 
     <section class="hero">
       <div class="hero-inner">
-        <h1>Train smarter.<br />Sign up for swim in one click.</h1>
+        <h1>Train smarter.<br />Swim, bike, and run together.</h1>
         <p>
           The Demo Club is an open-source reference triathlon club powered by ClubRoster —
           coached masters swim lanes, no-drop weekend rides, track nights, and full-body email announcements.
@@ -41,14 +42,52 @@
 
     <main class="page">
       <section class="section">
+        <div class="info-card" style="background:#f0f9ff;border-color:#bae6fd;">
+          <div style="display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap;margin-bottom:12px;">
+            <h2 style="margin:0;font-size:20px;color:#0c4a6e;">Demo Test Accounts</h2>
+            <a href="/dev-inbox" style="color:#0284c7;font-weight:600;font-size:14px;text-decoration:none;">Open Demo Email Inbox &rarr;</a>
+          </div>
+          <p style="margin:0 0 14px;color:#334155;font-size:14px;">
+            Click any account below to open the sign-in modal pre-filled, then grab the 6-digit code or sign-in link from the Demo Email Inbox.
+          </p>
+          <div style="display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));">
+            <div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:6px;">
+              <strong>Board Admin</strong>
+              <code style="font-size:13px;color:#0369a1;">admin@thedemoclub.org</code>
+              <span style="font-size:13px;color:#64748b;">Full access to /admin, /coach, and member pages</span>
+              <button type="button" class="cr-btn cr-btn-outline" style="margin-top:4px;padding:6px 10px;font-size:13px;" onclick="window.ClubRosterSDK?.openLoginModal(undefined, 'admin@thedemoclub.org')">Sign In as Admin</button>
+            </div>
+            <div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:6px;">
+              <strong>Head Swim Coach</strong>
+              <code style="font-size:13px;color:#0369a1;">coach@thedemoclub.org</code>
+              <span style="font-size:13px;color:#64748b;">Access to /coach poolside roster &amp; walk-ups</span>
+              <button type="button" class="cr-btn cr-btn-outline" style="margin-top:4px;padding:6px 10px;font-size:13px;" onclick="window.ClubRosterSDK?.openLoginModal(undefined, 'coach@thedemoclub.org')">Sign In as Coach</button>
+            </div>
+            <div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:6px;">
+              <strong>Active Athlete</strong>
+              <code style="font-size:13px;color:#0369a1;">maya.chen@example.com</code>
+              <span style="font-size:13px;color:#64748b;">Swim registration &amp; /members.html</span>
+              <button type="button" class="cr-btn cr-btn-outline" style="margin-top:4px;padding:6px 10px;font-size:13px;" onclick="window.ClubRosterSDK?.openLoginModal(undefined, 'maya.chen@example.com')">Sign In as Active Athlete</button>
+            </div>
+            <div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:6px;">
+              <strong>Expired Athlete</strong>
+              <code style="font-size:13px;color:#0369a1;">owen.kim@example.com</code>
+              <span style="font-size:13px;color:#64748b;">Shows membership gating on sessions</span>
+              <button type="button" class="cr-btn cr-btn-outline" style="margin-top:4px;padding:6px 10px;font-size:13px;" onclick="window.ClubRosterSDK?.openLoginModal(undefined, 'owen.kim@example.com')">Sign In as Expired Athlete</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section">
         <div class="card-grid">
           <div class="info-card">
-            <h3>1-Click Swim Registration</h3>
+            <h3>Effortless Swim Registration</h3>
             <p>Sign in once with a passwordless email magic link and stay signed in for 90 days. Tap Register on any session — done.</p>
           </div>
           <div class="info-card">
             <h3>Poolside Coach Deck</h3>
-            <p>Coaches check athletes in from their phone and add walk-ups mid-session in two taps at <a href="/coach">/coach</a>.</p>
+            <p>Coaches check athletes in from their phone and add walk-ups mid-session right from <a href="/coach">/coach</a>.</p>
           </div>
           <div class="info-card">
             <h3>Full-Body Email Updates</h3>
@@ -76,8 +115,9 @@
     <footer class="footer">
       <div class="footer-inner">
         <div>&copy; 2026 The Demo Club &middot; Powered by open-source <strong>ClubRoster</strong></div>
-        <div style="display:flex;gap:16px;">
+        <div style="display:flex;gap:16px;flex-wrap:wrap;">
           <a href="/calendar.html">Calendar</a>
+          <a href="/contact.html">Contact Us</a>
           <a href="/coach">Coach Deck</a>
           <a href="/admin">Admin Panel</a>
           <a href="/dev-inbox">Demo Inbox</a>

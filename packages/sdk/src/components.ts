@@ -25,15 +25,27 @@ const BASE_STYLES = `
   .cr-btn-success { background: #059669; }
   .cr-badge {
     display: inline-block; font-size: 11px; font-weight: 700; text-transform: uppercase;
-    letter-spacing: 0.05em; padding: 3px 8px; border-radius: 999px;
-    background: #e0f2fe; color: #0369a1;
+    letter-spacing: 0.05em; padding: 3px 9px; border-radius: 999px;
+    background: #f1f5f9; color: #475569;
   }
+  .cr-cat-swim { background: #dbeafe; color: #1d4ed8; }
+  .cr-cat-bike { background: #dcfce7; color: #15803d; }
+  .cr-cat-run { background: #ffedd5; color: #c2410c; }
+  .cr-cat-clinic { background: #f3e8ff; color: #7e22ce; }
+  .cr-cat-social { background: #fce7f3; color: #be185d; }
+  .cr-cat-race { background: #fee2e2; color: #b91c1c; }
+  .cr-cat-other { background: #f1f5f9; color: #475569; }
   .cr-badge-paid { background: #fef3c7; color: #92400e; }
   .cr-badge-active { background: #dcfce7; color: #166534; }
   .cr-badge-warn { background: #fee2e2; color: #991b1b; }
+  .cr-hidden-pill {
+    display: inline-block; font-style: italic; font-size: 13px;
+    background: #f1f5f9; color: #64748b; padding: 1px 8px; border-radius: 6px;
+  }
   .cr-input {
     width: 100%; box-sizing: border-box; padding: 10px 12px; font-size: 14px;
     border: 1px solid var(--cr-border, #cbd5e1); border-radius: 8px; background: #fff;
+    font-family: inherit;
   }
   .cr-grid { display: grid; gap: 16px; }
   .cr-muted { color: var(--cr-muted, #64748b); font-size: 14px; }
@@ -48,6 +60,42 @@ const BASE_STYLES = `
   .cr-alert { padding: 10px 12px; border-radius: 8px; font-size: 13px; margin-top: 10px; }
   .cr-alert-error { background: #fef2f2; color: #991b1b; border: 1px solid #fecaca; }
   .cr-alert-ok { background: #f0fdf4; color: #166534; border: 1px solid #bbf7d0; }
+  .cr-toggle-group {
+    display: inline-flex; border: 1px solid var(--cr-border, #cbd5e1);
+    border-radius: 8px; overflow: hidden; background: #fff;
+  }
+  .cr-toggle-btn {
+    border: none; background: transparent; padding: 6px 12px; font-size: 13px;
+    font-weight: 600; color: #475569; cursor: pointer;
+  }
+  .cr-toggle-btn.active { background: var(--cr-accent, #0284c7); color: #fff; }
+  .cr-cal-grid-wrap { margin-top: 28px; }
+  .cr-cal-grid {
+    display: grid; grid-template-columns: repeat(7, minmax(0, 1fr));
+    border-top: 1px solid var(--cr-border, #e2e8f0);
+    border-left: 1px solid var(--cr-border, #e2e8f0);
+    border-radius: 10px; overflow: hidden; background: #fff;
+  }
+  .cr-cal-dow {
+    padding: 8px 6px; text-align: center; font-size: 12px; font-weight: 700;
+    color: #64748b; background: #f8fafc;
+    border-right: 1px solid var(--cr-border, #e2e8f0);
+    border-bottom: 1px solid var(--cr-border, #e2e8f0);
+  }
+  .cr-cal-cell {
+    min-height: 88px; padding: 6px;
+    border-right: 1px solid var(--cr-border, #e2e8f0);
+    border-bottom: 1px solid var(--cr-border, #e2e8f0);
+    display: flex; flex-direction: column; gap: 4px;
+  }
+  .cr-cal-cell.outside { background: #f8fafc; color: #94a3b8; }
+  .cr-cal-cell.today { background: #f0f9ff; }
+  .cr-cal-day { font-size: 12px; font-weight: 700; }
+  .cr-cal-pill {
+    font-size: 11px; font-weight: 600; padding: 2px 6px; border-radius: 5px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block;
+    text-decoration: none;
+  }
 `;
 
 function injectGlobalStylesOnce() {
@@ -66,6 +114,12 @@ function escapeHtml(str: string): string {
     .replace(/"/g, "&quot;");
 }
 
+function categoryClass(category: string): string {
+  const known = new Set(["swim", "bike", "run", "clinic", "social", "race", "other"]);
+  const slug = known.has(category) ? category : "other";
+  return `cr-cat-${slug}`;
+}
+
 function formatPrice(cents: number): string {
   if (cents === 0) return "Free for Members";
   return `$${(cents / 100).toFixed(cents % 100 === 0 ? 0 : 2)}`;
@@ -82,7 +136,19 @@ function formatDateTime(iso: string): string {
   });
 }
 
-export function openLoginModal(onSuccess?: () => void) {
+function toSafeCheckoutTarget(url: string): string {
+  if (url.includes("/api/v1/billing/mock-checkout/")) {
+    try {
+      const u = new URL(url);
+      return `${u.pathname}${u.search}`;
+    } catch {
+      return url;
+    }
+  }
+  return url;
+}
+
+export function openLoginModal(onSuccess?: () => void, prefillEmail = "") {
   injectGlobalStylesOnce();
   const existing = document.getElementById("cr-login-modal");
   if (existing) existing.remove();
@@ -92,7 +158,7 @@ export function openLoginModal(onSuccess?: () => void) {
   backdrop.className = "cr-modal-backdrop";
 
   let step: "email" | "code" = "email";
-  let email = "";
+  let email = prefillEmail;
   let message = "";
   let error = "";
 
@@ -106,7 +172,7 @@ export function openLoginModal(onSuccess?: () => void) {
         ${
           step === "email"
             ? `
-          <p class="cr-muted" style="margin-top:0;">Enter your email — we'll send a 1-click magic link and 6-digit code. You'll stay signed in for 90 days.</p>
+          <p class="cr-muted" style="margin-top:0;">Enter your email — we'll send a magic link and 6-digit code. You'll stay signed in for 90 days.</p>
           <form data-email-form>
             <input class="cr-input" type="email" name="email" placeholder="you@example.com" value="${escapeHtml(email)}" required autofocus />
             <div style="margin-top:12px;display:flex;gap:8px;justify-content:flex-end;">
@@ -221,10 +287,12 @@ class CrAuthElement extends HTMLElement {
   }
 }
 
-/** <cr-calendar category="swim" limit="10"> — 1-click workout registration */
+/** <cr-calendar category="swim" limit="10" filters="true" grid="true"> — Workout calendar & monthly grid */
 class CrCalendarElement extends HTMLElement {
   private unsub?: () => void;
   private activeCategory = "";
+  private showMineOnly = false;
+  private gridMonthOffset = 0;
 
   connectedCallback() {
     injectGlobalStylesOnce();
@@ -241,41 +309,65 @@ class CrCalendarElement extends HTMLElement {
     this.innerHTML = `<div class="cr-wrap cr-muted">Loading upcoming sessions...</div>`;
     const limit = Number(this.getAttribute("limit") ?? "0");
     const showFilters = this.getAttribute("filters") !== "false";
+    const showGrid = this.getAttribute("grid") !== "false" && showFilters;
 
     try {
       const [auth, allEvents] = await Promise.all([
         defaultClient.getMe().catch(() => ({ authenticated: false, user: null })),
         defaultClient.listEvents(this.activeCategory || undefined),
       ]);
-      const items = limit > 0 ? allEvents.slice(0, limit) : allEvents;
+
+      const filtered = this.showMineOnly
+        ? allEvents.filter((ev) => Boolean(ev.myRegistration))
+        : allEvents;
+      const items = limit > 0 ? filtered.slice(0, limit) : filtered;
+      const myCount = allEvents.filter((ev) => Boolean(ev.myRegistration)).length;
 
       const filterBar = showFilters
         ? `
-        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:space-between;margin-bottom:16px;">
+        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;justify-content:space-between;margin-bottom:16px;">
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
             ${["", "swim", "bike", "run", "clinic"]
-              .map(
-                (cat) => `
-              <button type="button" data-cat="${cat}" class="cr-btn ${this.activeCategory === cat ? "" : "cr-btn-outline"}" style="padding:6px 12px;font-size:13px;">
-                ${cat === "" ? "All Sessions" : cat[0].toUpperCase() + cat.slice(1)}
-              </button>
-            `,
-              )
+              .map((cat) => {
+                const isSelected = this.activeCategory === cat;
+                const catChipClass = cat ? categoryClass(cat) : "";
+                return `
+                  <button
+                    type="button"
+                    data-cat="${cat}"
+                    class="cr-btn ${isSelected ? "" : "cr-btn-outline"}"
+                    style="padding:6px 12px;font-size:13px;${!isSelected && cat ? "border-color:#e2e8f0;" : ""}"
+                  >
+                    ${cat ? `<span class="cr-badge ${catChipClass}" style="padding:1px 6px;">${cat}</span>` : "All Sessions"}
+                  </button>
+                `;
+              })
               .join("")}
           </div>
-          <a href="/api/v1/events/calendar.ics" class="cr-btn cr-btn-outline" style="padding:6px 12px;font-size:13px;">Subscribe (.ics)</a>
+          <div class="cr-toggle-group" role="group" aria-label="Filter registered events">
+            <button type="button" data-scope="all" class="cr-toggle-btn ${!this.showMineOnly ? "active" : ""}">All Events</button>
+            <button type="button" data-scope="mine" class="cr-toggle-btn ${this.showMineOnly ? "active" : ""}">
+              My Registered${auth.authenticated ? ` (${myCount})` : ""}
+            </button>
+          </div>
         </div>
       `
         : "";
 
-      const cards = items
-        .map((ev) => this.renderEventCard(ev, auth.user))
-        .join("");
+      const emptyText = this.showMineOnly
+        ? auth.authenticated
+          ? "You haven't registered for any matching sessions yet."
+          : "Sign in to view your registered sessions."
+        : "No upcoming sessions scheduled.";
+
+      const cards = items.map((ev) => this.renderEventCard(ev, auth.user)).join("");
+      const gridHtml = showGrid ? this.renderMonthlyGrid(filtered, auth.user) : "";
 
       this.innerHTML = `
         <div class="cr-wrap">
           ${filterBar}
-          <div class="cr-grid">${cards || `<div class="cr-card cr-muted">No upcoming sessions scheduled.</div>`}</div>
+          <div class="cr-grid">${cards || `<div class="cr-card cr-muted">${escapeHtml(emptyText)}</div>`}</div>
+          ${gridHtml}
         </div>
       `;
 
@@ -284,6 +376,27 @@ class CrCalendarElement extends HTMLElement {
           this.activeCategory = btn.getAttribute("data-cat") ?? "";
           void this.render();
         });
+      });
+
+      this.querySelectorAll("[data-scope]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          this.showMineOnly = btn.getAttribute("data-scope") === "mine";
+          void this.render();
+        });
+      });
+
+      this.querySelector("[data-prev-month]")?.addEventListener("click", () => {
+        this.gridMonthOffset -= 1;
+        void this.render();
+      });
+
+      this.querySelector("[data-next-month]")?.addEventListener("click", () => {
+        this.gridMonthOffset += 1;
+        void this.render();
+      });
+
+      this.querySelectorAll("[data-open-signin]").forEach((btn) => {
+        btn.addEventListener("click", () => openLoginModal());
       });
 
       this.querySelectorAll("[data-register]").forEach((btn) => {
@@ -322,13 +435,7 @@ class CrCalendarElement extends HTMLElement {
     try {
       const res = await defaultClient.registerEvent(eventId);
       if (res.requiresPayment && res.checkoutUrl) {
-        const target = res.checkoutUrl.includes("/api/v1/billing/mock-checkout/")
-          ? (() => {
-              const u = new URL(res.checkoutUrl);
-              return `${u.pathname}${u.search}`;
-            })()
-          : res.checkoutUrl;
-        window.location.href = target;
+        window.location.href = toSafeCheckoutTarget(res.checkoutUrl);
         return;
       }
       await this.render();
@@ -341,12 +448,23 @@ class CrCalendarElement extends HTMLElement {
 
   private renderEventCard(ev: ClubEvent, user: ClubUser | null): string {
     const reg = ev.myRegistration;
-    const spotsText =
-      ev.capacity == null
-        ? `${ev.confirmedCount} going`
-        : ev.spotsRemaining === 0
-          ? `Full (${ev.confirmedCount}/${ev.capacity}) • Waitlist open`
-          : `${ev.spotsRemaining} of ${ev.capacity} spots left`;
+    const isHidden = !user || ev.detailsHidden;
+
+    const whenHtml = isHidden
+      ? `<span class="cr-hidden-pill">Hidden</span>`
+      : escapeHtml(ev.startsAt ? formatDateTime(ev.startsAt) : "TBD");
+    const whereHtml = isHidden
+      ? `<span class="cr-hidden-pill">Hidden</span>`
+      : escapeHtml(ev.location ?? "TBD");
+    const rosterHtml = isHidden
+      ? `<span class="cr-hidden-pill">Hidden</span>`
+      : escapeHtml(
+          ev.capacity == null
+            ? `${ev.confirmedCount ?? 0} going`
+            : ev.spotsRemaining === 0
+              ? `Full (${ev.confirmedCount ?? 0}/${ev.capacity}) • Waitlist open`
+              : `${ev.confirmedCount ?? 0} registered (${ev.spotsRemaining} of ${ev.capacity} spots left)`,
+        );
 
     let actionHtml = "";
     if (reg && reg.status === "confirmed") {
@@ -370,29 +488,109 @@ class CrCalendarElement extends HTMLElement {
         ev.priceCents > 0
           ? `Register & Pay (${formatPrice(ev.priceCents)})`
           : ev.spotsRemaining === 0
-            ? "Join Waitlist (1 Click)"
-            : "Register (1 Click)";
+            ? "Join Waitlist"
+            : "Register";
       actionHtml = `<button type="button" class="cr-btn" data-register="${ev.id}">${label}</button>`;
     }
 
     return `
-      <div class="cr-card" style="display:flex;flex-direction:column;gap:10px;">
+      <div class="cr-card" id="event-${ev.id}" style="display:flex;flex-direction:column;gap:10px;">
         <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
           <div>
             <div style="display:flex;gap:6px;align-items:center;margin-bottom:6px;flex-wrap:wrap;">
-              <span class="cr-badge">${escapeHtml(ev.category)}</span>
+              <span class="cr-badge ${categoryClass(ev.category)}">${escapeHtml(ev.category)}</span>
               <span class="cr-badge ${ev.priceCents > 0 ? "cr-badge-paid" : "cr-badge-active"}">${formatPrice(ev.priceCents)}</span>
             </div>
             <h3 style="margin:0;font-size:18px;">${escapeHtml(ev.title)}</h3>
           </div>
           <div>${actionHtml}</div>
         </div>
-        <div class="cr-muted" style="display:flex;gap:16px;flex-wrap:wrap;">
-          <span><strong>When:</strong> ${escapeHtml(formatDateTime(ev.startsAt))}</span>
-          <span><strong>Where:</strong> ${escapeHtml(ev.location)}</span>
-          <span><strong>Roster:</strong> ${escapeHtml(spotsText)}</span>
+        <div class="cr-muted" style="display:flex;gap:16px;flex-wrap:wrap;align-items:center;">
+          <span><strong>When:</strong> ${whenHtml}</span>
+          <span><strong>Where:</strong> ${whereHtml}</span>
+          <span><strong>Roster:</strong> ${rosterHtml}</span>
         </div>
         ${ev.description ? `<p style="margin:0;font-size:14px;line-height:1.55;color:#334155;">${escapeHtml(ev.description)}</p>` : ""}
+      </div>
+    `;
+  }
+
+  private renderMonthlyGrid(events: ClubEvent[], user: ClubUser | null): string {
+    if (!user) {
+      return `
+        <div class="cr-cal-grid-wrap cr-card" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+          <div>
+            <h3 style="margin:0 0 4px;font-size:18px;">Monthly Calendar Grid</h3>
+            <div class="cr-muted">Session dates and locations are <span class="cr-hidden-pill">Hidden</span> until you sign in.</div>
+          </div>
+          <button type="button" class="cr-btn" data-open-signin>Sign In to View Calendar Grid</button>
+        </div>
+      `;
+    }
+
+    const now = new Date();
+    const viewDate = new Date(now.getFullYear(), now.getMonth() + this.gridMonthOffset, 1);
+    const year = viewDate.getFullYear();
+    const month = viewDate.getMonth();
+    const monthLabel = viewDate.toLocaleString(undefined, { month: "long", year: "numeric" });
+
+    const firstWeekday = new Date(year, month, 1).getDay();
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+    const totalCells = Math.ceil((firstWeekday + daysInMonth) / 7) * 7;
+
+    const eventsByDayKey = new Map<string, ClubEvent[]>();
+    for (const ev of events) {
+      if (!ev.startsAt) continue;
+      const d = new Date(ev.startsAt);
+      const key = `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+      const list = eventsByDayKey.get(key) ?? [];
+      list.push(ev);
+      eventsByDayKey.set(key, list);
+    }
+
+    const todayKey = `${now.getFullYear()}-${now.getMonth()}-${now.getDate()}`;
+    const cells: string[] = [];
+
+    for (let i = 0; i < totalCells; i += 1) {
+      const cellDate = new Date(year, month, i - firstWeekday + 1);
+      const isOutside = cellDate.getMonth() !== month;
+      const key = `${cellDate.getFullYear()}-${cellDate.getMonth()}-${cellDate.getDate()}`;
+      const isToday = key === todayKey;
+      const dayEvents = eventsByDayKey.get(key) ?? [];
+
+      const pills = dayEvents
+        .map((ev) => {
+          const check = ev.myRegistration?.status === "confirmed" ? "&#10003; " : "";
+          const timeStr = ev.startsAt
+            ? new Date(ev.startsAt).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
+            : "";
+          return `<a href="#event-${ev.id}" class="cr-cal-pill ${categoryClass(ev.category)}" title="${escapeHtml(`${ev.title} (${timeStr})`)}">${check}${escapeHtml(ev.title)}</a>`;
+        })
+        .join("");
+
+      cells.push(`
+        <div class="cr-cal-cell ${isOutside ? "outside" : ""} ${isToday ? "today" : ""}">
+          <div class="cr-cal-day">${cellDate.getDate()}</div>
+          ${pills}
+        </div>
+      `);
+    }
+
+    return `
+      <div class="cr-cal-grid-wrap">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px;flex-wrap:wrap;">
+          <h2 style="margin:0;font-size:22px;">Monthly Calendar — ${escapeHtml(monthLabel)}</h2>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="cr-btn cr-btn-outline" style="padding:6px 12px;font-size:13px;" data-prev-month>&larr; Prev</button>
+            <button type="button" class="cr-btn cr-btn-outline" style="padding:6px 12px;font-size:13px;" data-next-month>Next &rarr;</button>
+          </div>
+        </div>
+        <div class="cr-cal-grid">
+          ${["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+            .map((d) => `<div class="cr-cal-dow">${d}</div>`)
+            .join("")}
+          ${cells.join("")}
+        </div>
       </div>
     `;
   }
@@ -488,13 +686,7 @@ class CrJoinElement extends HTMLElement {
             },
           });
           if (res.checkoutUrl) {
-            const target = res.checkoutUrl.includes("/api/v1/billing/mock-checkout/")
-              ? (() => {
-                  const u = new URL(res.checkoutUrl);
-                  return `${u.pathname}${u.search}`;
-                })()
-              : res.checkoutUrl;
-            window.location.href = target;
+            window.location.href = toSafeCheckoutTarget(res.checkoutUrl);
           } else {
             statusEl.innerHTML = `<div class="cr-alert cr-alert-ok">Membership activated! You can now sign in with your email magic link.</div>`;
           }
@@ -508,11 +700,18 @@ class CrJoinElement extends HTMLElement {
   }
 }
 
-/** <cr-announcements limit="5"> — Full-body announcement feed */
+/** <cr-announcements limit="5"> — Club announcements feed (content hidden when signed out) */
 class CrAnnouncementsElement extends HTMLElement {
+  private unsub?: () => void;
+
   connectedCallback() {
     injectGlobalStylesOnce();
+    this.unsub = defaultClient.onAuthChange(() => void this.render());
     void this.render();
+  }
+
+  disconnectedCallback() {
+    this.unsub?.();
   }
 
   async render() {
@@ -531,16 +730,93 @@ class CrAnnouncementsElement extends HTMLElement {
             <article class="cr-card">
               <div class="cr-muted" style="font-size:12px;margin-bottom:4px;">${escapeHtml(formatDateTime(a.sentAt ?? a.createdAt))}</div>
               <h3 style="margin:0 0 10px;font-size:19px;">${escapeHtml(a.subject)}</h3>
-              <div style="font-size:15px;line-height:1.6;color:#334155;">${a.bodyHtml}</div>
+              ${
+                a.bodyHidden || !a.bodyHtml
+                  ? `<div class="cr-muted" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                      <span class="cr-hidden-pill">Hidden</span>
+                      <span>Sign in to read this announcement.</span>
+                      <button type="button" class="cr-btn cr-btn-outline" style="padding:4px 10px;font-size:12px;" data-ann-signin>Sign In</button>
+                    </div>`
+                  : `<div style="font-size:15px;line-height:1.6;color:#334155;">${a.bodyHtml}</div>`
+              }
             </article>
           `,
             )
             .join("")}
         </div>
       `;
+      this.querySelectorAll("[data-ann-signin]").forEach((btn) => {
+        btn.addEventListener("click", () => openLoginModal());
+      });
     } catch (err) {
       this.innerHTML = `<div class="cr-alert cr-alert-error">${escapeHtml((err as Error).message)}</div>`;
     }
+  }
+}
+
+/** <cr-contact> — Contact Us email form */
+class CrContactElement extends HTMLElement {
+  connectedCallback() {
+    injectGlobalStylesOnce();
+    void this.render();
+  }
+
+  async render() {
+    const auth = await defaultClient.getMe().catch(() => ({ authenticated: false, user: null }));
+    const preName = auth.user ? `${auth.user.firstName} ${auth.user.lastName}` : "";
+    const preEmail = auth.user?.email ?? "";
+
+    this.innerHTML = `
+      <form class="cr-wrap cr-card cr-grid" data-contact-form style="max-width:680px;">
+        <div class="cr-grid" style="grid-template-columns:repeat(auto-fit,minmax(220px,1fr));">
+          <div>
+            <label style="font-weight:600;display:block;margin-bottom:4px;">Your Name</label>
+            <input class="cr-input" name="name" value="${escapeHtml(preName)}" placeholder="Alex Morgan" required />
+          </div>
+          <div>
+            <label style="font-weight:600;display:block;margin-bottom:4px;">Your Email</label>
+            <input class="cr-input" type="email" name="email" value="${escapeHtml(preEmail)}" placeholder="you@example.com" required />
+          </div>
+        </div>
+        <div>
+          <label style="font-weight:600;display:block;margin-bottom:4px;">Subject</label>
+          <input class="cr-input" name="subject" placeholder="Question about Masters Swim or Membership" required />
+        </div>
+        <div>
+          <label style="font-weight:600;display:block;margin-bottom:4px;">Message</label>
+          <textarea class="cr-input" name="message" rows="5" placeholder="How can our board or coaches help?" required></textarea>
+        </div>
+        <div>
+          <button type="submit" class="cr-btn" style="padding:11px 22px;">Send Message</button>
+        </div>
+        <div data-contact-status></div>
+      </form>
+    `;
+
+    this.querySelector("[data-contact-form]")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const form = e.currentTarget as HTMLFormElement;
+      const btn = form.querySelector("button[type=submit]") as HTMLButtonElement;
+      const statusEl = this.querySelector("[data-contact-status]")!;
+      const fd = new FormData(form);
+      btn.disabled = true;
+      btn.textContent = "Sending...";
+      try {
+        const res = await defaultClient.sendContactMessage({
+          name: String(fd.get("name") || ""),
+          email: String(fd.get("email") || ""),
+          subject: String(fd.get("subject") || ""),
+          message: String(fd.get("message") || ""),
+        });
+        form.reset();
+        statusEl.innerHTML = `<div class="cr-alert cr-alert-ok">${escapeHtml(res.message)}</div>`;
+      } catch (err) {
+        statusEl.innerHTML = `<div class="cr-alert cr-alert-error">${escapeHtml((err as Error).message)}</div>`;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Send Message";
+      }
+    });
   }
 }
 
@@ -726,6 +1002,7 @@ export function registerClubRosterComponents() {
   if (!customElements.get("cr-calendar")) customElements.define("cr-calendar", CrCalendarElement);
   if (!customElements.get("cr-join")) customElements.define("cr-join", CrJoinElement);
   if (!customElements.get("cr-announcements")) customElements.define("cr-announcements", CrAnnouncementsElement);
+  if (!customElements.get("cr-contact")) customElements.define("cr-contact", CrContactElement);
   if (!customElements.get("cr-member-profile")) customElements.define("cr-member-profile", CrMemberProfileElement);
   if (!customElements.get("cr-directory")) customElements.define("cr-directory", CrDirectoryElement);
 }

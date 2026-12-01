@@ -150,7 +150,7 @@ const DEV_INBOX_HTML = `<!doctype html>
           const quickBar = (m.code || m.magicVerifyPath) ? (
             '<div class="quick-bar">' +
               (m.code ? '<span style="font-size:13px;font-weight:600;color:#0369a1;">6-Digit Code:</span><span class="code-pill">' + esc(m.code) + '</span>' : '') +
-              (m.magicVerifyPath ? '<a class="btn" href="' + esc(m.magicVerifyPath) + '">1-Click Sign In Now</a>' : '') +
+              (m.magicVerifyPath ? '<a class="btn" href="' + esc(m.magicVerifyPath) + '">Sign In Now</a>' : '') +
             '</div>'
           ) : '';
           return '<article class="card">' +

@@ -77,16 +77,29 @@ export const CreateEventSchema = z.object({
 export const CoachWalkupSchema = z
   .object({
     userId: z.string().uuid().optional(),
-    email: z.string().trim().toLowerCase().email().optional(),
+    email: z
+      .string()
+      .trim()
+      .toLowerCase()
+      .email()
+      .optional()
+      .or(z.literal("").transform(() => undefined)),
     firstName: z.string().trim().min(1).max(80).optional(),
     lastName: z.string().trim().min(1).max(80).optional(),
     guestWaiverSigned: z.boolean().default(false),
     compPayment: z.boolean().default(true),
     notes: z.string().max(300).optional(),
   })
-  .refine((v) => Boolean(v.userId) || Boolean(v.email && v.firstName && v.lastName), {
-    message: "Provide either userId or guest (email, firstName, lastName)",
+  .refine((v) => Boolean(v.userId) || Boolean(v.firstName && v.lastName), {
+    message: "Provide either userId or guest (firstName and lastName)",
   });
+
+export const ContactFormSchema = z.object({
+  name: z.string().trim().min(1).max(120),
+  email: z.string().trim().toLowerCase().email(),
+  subject: z.string().trim().min(2).max(200),
+  message: z.string().trim().min(5).max(5000),
+});
 
 export const JoinCheckoutSchema = z.object({
   email: z.string().trim().toLowerCase().email(),

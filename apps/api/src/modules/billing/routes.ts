@@ -74,7 +74,7 @@ async function fulfillCheckoutSession(
       await emailSender.send({
         to: user.email,
         subject: `Welcome to ${config.CLUB_NAME}!`,
-        html: `<p>Hi ${user.firstName},</p><p>Your membership in <strong>${config.CLUB_NAME}</strong> is now <strong>active</strong>! You can register for workouts in 1 click at <a href="${config.APP_URL}/calendar.html">${config.APP_URL}/calendar.html</a>.</p>`,
+        html: `<p>Hi ${user.firstName},</p><p>Your membership in <strong>${config.CLUB_NAME}</strong> is now <strong>active</strong>! You can register for workouts anytime at <a href="${config.APP_URL}/calendar.html">${config.APP_URL}/calendar.html</a>.</p>`,
         text: `Hi ${user.firstName},\n\nYour membership in ${config.CLUB_NAME} is now active! Register for workouts at ${config.APP_URL}/calendar.html`,
       });
     }

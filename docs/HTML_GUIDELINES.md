@@ -30,9 +30,10 @@ Style all widgets to match your club's brand by defining CSS custom properties i
 | Tag | Purpose | Optional Attributes |
 | :--- | :--- | :--- |
 | `<cr-auth></cr-auth>` | Navbar sign-in button (opens passwordless magic-link + 6-digit code modal), active badge, Coach/Admin links, Sign Out | — |
-| `<cr-calendar></cr-calendar>` | Interactive training calendar with 1-click free registration, paid Stripe checkout, waitlist, and `.ics` subscribe | `category="swim"`, `limit="5"`, `filters="false"` |
+| `<cr-calendar></cr-calendar>` | Interactive training calendar with discipline filters, All/My Registered toggle, monthly grid view, and free/paid registration | `category="swim"`, `limit="5"`, `filters="false"`, `grid="false"` |
 | `<cr-join></cr-join>` | Membership tier picker, custom fields (USAT #, ICE), waiver checkbox, and Stripe Checkout | — |
-| `<cr-announcements></cr-announcements>` | Full-body club announcements archive | `limit="5"` |
+| `<cr-announcements></cr-announcements>` | Club announcements archive (titles public; full body shown when signed in) | `limit="5"` |
+| `<cr-contact></cr-contact>` | Contact Us form that emails the club board via `POST /api/v1/comms/contact` | — |
 | `<cr-member-profile></cr-member-profile>` | Signed-in member profile editor, mailing list checkboxes, and Stripe Billing Portal button | — |
 | `<cr-directory></cr-directory>` | Searchable opt-in directory (active members only) | — |
 

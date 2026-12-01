@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Contact Us — The Demo Club</title>
+    <link rel="stylesheet" href="/styles.css" />
+    <script src="/sdk/clubroster.js" defer></script>
+  </head>
+  <body>
+    <header class="nav">
+      <div class="nav-inner">
+        <a class="brand" href="/">
+          <span class="brand-mark">TDC</span>
+          <span>The Demo Club</span>
+        </a>
+        <nav class="nav-links">
+          <a href="/about.html">About</a>
+          <a href="/calendar.html">Calendar</a>
+          <a href="/sponsorships.html">Sponsorships</a>
+          <a href="/contact.html" class="active">Contact Us</a>
+          <a href="/join.html">Join</a>
+          <a href="/members.html">Members Area</a>
+        </nav>
+        <cr-auth></cr-auth>
+      </div>
+    </header>
+
+    <main class="page">
+      <h1 style="margin:0 0 8px;font-size:32px;">Contact Us</h1>
+      <p style="margin:0 0 24px;color:#64748b;max-width:660px;">
+        Have a question about masters swim lanes, beginner triathlons, sponsorships, or membership?
+        Send a message directly to the club board below.
+      </p>
+      <cr-contact></cr-contact>
+    </main>
+
+    <footer class="footer">
+      <div class="footer-inner">
+        <div>&copy; 2026 The Demo Club</div>
+        <div><a href="/dev-inbox">View Sent Messages (Demo Inbox)</a></div>
+      </div>
+    </footer>
+  </body>
+</html>

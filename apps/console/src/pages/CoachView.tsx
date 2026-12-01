@@ -16,7 +16,7 @@ export function CoachView() {
   const [guestFirst, setGuestFirst] = useState("");
   const [guestLast, setGuestLast] = useState("");
   const [guestEmail, setGuestEmail] = useState("");
-  const [guestWaiver, setGuestWaiver] = useState(true);
+  const [guestWaiver, setGuestWaiver] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   const loadEvents = async () => {
@@ -106,7 +106,7 @@ export function CoachView() {
         body: JSON.stringify({
           firstName: guestFirst,
           lastName: guestLast,
-          email: guestEmail,
+          ...(guestEmail.trim() ? { email: guestEmail.trim() } : {}),
           guestWaiverSigned: guestWaiver,
           compPayment: true,
         }),
@@ -114,6 +114,7 @@ export function CoachView() {
       setGuestFirst("");
       setGuestLast("");
       setGuestEmail("");
+      setGuestWaiver(false);
       setWalkupOpen(false);
       await loadRoster(selectedEventId);
     } catch (err) {
@@ -309,10 +310,9 @@ export function CoachView() {
                 <input
                   className="input"
                   type="email"
-                  placeholder="Email address"
+                  placeholder="Email address (optional)"
                   value={guestEmail}
                   onChange={(e) => setGuestEmail(e.target.value)}
-                  required
                 />
                 <label style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 14 }}>
                   <input
@@ -320,7 +320,7 @@ export function CoachView() {
                     checked={guestWaiver}
                     onChange={(e) => setGuestWaiver(e.target.checked)}
                   />
-                  Guest signed poolside waiver
+                  Guest signed poolside waiver (optional)
                 </label>
                 <button type="submit" className="btn btn-lg" disabled={submitting}>
                   Add Guest &amp; Check In

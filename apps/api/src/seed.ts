@@ -328,7 +328,7 @@ export async function seedDemoClub(databaseUrl: string): Promise<void> {
         ])
         .returning();
 
-      // Pre-register a few athletes for today's swim so /coach looks alive immediately
+      // Pre-register athletes for today's swim so /coach looks alive immediately
       const todaysSwim = seededEvents[0];
       const initialSwimmers = [
         "maya.chen@example.com",
@@ -348,6 +348,40 @@ export async function seedDemoClub(databaseUrl: string): Promise<void> {
       }
     }
 
+    // Ensure Thursday Masters Swim has pre-registered athletes for demo visibility
+    const [thursdaySwim] = await db
+      .select()
+      .from(events)
+      .where(eq(events.title, "Thursday Masters Swim — Speed & Sighting"))
+      .limit(1);
+    if (thursdaySwim) {
+      const existingThuRegs = await db
+        .select()
+        .from(eventRegistrations)
+        .where(eq(eventRegistrations.eventId, thursdaySwim.id))
+        .limit(1);
+      if (existingThuRegs.length === 0) {
+        const thuSwimmers = [
+          "maya.chen@example.com",
+          "liam.patel@example.com",
+          "hannah.brooks@example.com",
+          "carlos.mendez@example.com",
+          "priya.nair@example.com",
+        ];
+        for (const email of thuSwimmers) {
+          const uid = userByEmail.get(email);
+          if (uid) {
+            await db.insert(eventRegistrations).values({
+              eventId: thursdaySwim.id,
+              userId: uid,
+              status: "confirmed",
+              paymentStatus: "free",
+            });
+          }
+        }
+      }
+    }
+
     // 5. Seed Full-Body Announcements
     const existingAnn = await db.select().from(announcements).limit(1);
     if (existingAnn.length === 0) {
@@ -357,7 +391,7 @@ export async function seedDemoClub(databaseUrl: string): Promise<void> {
 Pool deck gates now open **10 minutes early** for Tuesday and Thursday Masters Swim.
 
 ### What's New This Month
-- **1-click swim registration**: Sign in once with your email magic link and register directly from the Calendar page — no more 6-page forms.
+- **Streamlined swim registration**: Sign in once with your email magic link and register directly from the Calendar page — no more multi-page forms.
 - **Poolside walk-ups**: Running late? Coach Elena can add you to the lane sheet right from the deck.
 - **Open-Water Clinic**: Registration is open for Saturday's \$25 wetsuit & sighting clinic (16 spots).
 
@@ -376,7 +410,7 @@ Bring two bottles, a spare tube, and front/rear lights.`;
 
       await db.insert(announcements).values([
         {
-          subject: "Spring Masters Swim Schedule & 1-Click Registration",
+          subject: "Spring Masters Swim Schedule & Lane Updates",
           bodyMarkdown: md1,
           bodyHtml: renderMarkdownToHtml(md1),
           audienceType: "all_active",

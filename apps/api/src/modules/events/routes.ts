@@ -124,10 +124,32 @@ export function registerEventRoutes(
         }
       }
 
+      const isLoggedIn = Boolean(req.actor);
       const enriched = eventRows.map((ev) => {
         const counts = countsByEvent.get(ev.id) ?? { confirmed: 0, waitlisted: 0, checkedIn: 0 };
         const spotsRemaining =
           ev.capacity == null ? null : Math.max(0, ev.capacity - counts.confirmed);
+        if (!isLoggedIn) {
+          return {
+            id: ev.id,
+            title: ev.title,
+            description: ev.description,
+            category: ev.category,
+            location: null,
+            startsAt: null,
+            endsAt: null,
+            capacity: null,
+            priceCents: ev.priceCents,
+            membershipRequired: ev.membershipRequired,
+            coachName: null,
+            confirmedCount: null,
+            waitlistedCount: null,
+            checkedInCount: null,
+            spotsRemaining: null,
+            detailsHidden: true,
+            myRegistration: null,
+          };
+        }
         return {
           id: ev.id,
           title: ev.title,
@@ -144,6 +166,7 @@ export function registerEventRoutes(
           waitlistedCount: counts.waitlisted,
           checkedInCount: counts.checkedIn,
           spotsRemaining,
+          detailsHidden: false,
           myRegistration: myRegByEvent.get(ev.id) ?? null,
         };
       });
@@ -714,7 +737,7 @@ export function registerEventRoutes(
           eventId,
           userId: null,
           guestName: `${data.firstName} ${data.lastName}`,
-          guestEmail: data.email,
+          guestEmail: data.email ?? null,
           status: "confirmed",
           checkedInAt: now,
           checkedInBy: actor.viaApiKey ? null : actor.userId,
@@ -730,7 +753,7 @@ export function registerEventRoutes(
         action: "roster.coach_walkup_guest",
         targetType: "event",
         targetId: eventId,
-        metadata: { guestEmail: data.email, guestName: created.guestName },
+        metadata: { guestEmail: data.email ?? null, guestName: created.guestName },
       });
 
       return reply.code(201).send({ ok: true, registration: created });

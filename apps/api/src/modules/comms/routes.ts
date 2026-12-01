@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { and, asc, desc, eq } from "drizzle-orm";
-import { BounceWebhookSchema, CreateAnnouncementSchema } from "@clubroster/shared";
+import { BounceWebhookSchema, ContactFormSchema, CreateAnnouncementSchema } from "@clubroster/shared";
 import type { Database } from "../../db/index.js";
 import type { AppConfig } from "../../config.js";
 import type { EmailSender } from "../../lib/email.js";
@@ -282,11 +282,11 @@ export function registerCommsRoutes(
     {
       schema: {
         tags: ["comms"],
-        summary: "List full-body club announcements archive",
+        summary: "List club announcements archive (body hidden until signed in)",
       },
     },
     async (req, reply) => {
-      const canSeePrivate = Boolean(req.actor);
+      const isLoggedIn = Boolean(req.actor);
       const rows = await db
         .select({
           id: announcements.id,
@@ -300,11 +300,62 @@ export function registerCommsRoutes(
           createdAt: announcements.createdAt,
         })
         .from(announcements)
-        .where(canSeePrivate ? undefined : eq(announcements.isPublicArchive, true))
+        .where(isLoggedIn ? undefined : eq(announcements.isPublicArchive, true))
         .orderBy(desc(announcements.createdAt))
         .limit(50);
 
-      return reply.send({ announcements: rows });
+      return reply.send({
+        announcements: rows.map((a) =>
+          isLoggedIn
+            ? { ...a, bodyHidden: false }
+            : {
+                ...a,
+                bodyMarkdown: null,
+                bodyHtml: null,
+                bodyHidden: true,
+              },
+        ),
+      });
+    },
+  );
+
+  app.post(
+    "/api/v1/comms/contact",
+    {
+      schema: {
+        tags: ["comms"],
+        summary: "Send a Contact Us message from the club website to the club board email",
+      },
+    },
+    async (req, reply) => {
+      const parsed = ContactFormSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return reply.code(400).send({ error: "Please complete all fields with a valid email.", details: parsed.error.flatten() });
+      }
+      const { name, email, subject, message } = parsed.data;
+      const recipient = config.EMAIL_REPLY_TO ?? config.EMAIL_FROM;
+      const escape = (s: string) =>
+        s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+      await deps.emailSender.send({
+        to: recipient,
+        replyTo: email,
+        subject: `[Contact Us] ${subject}`,
+        html: `
+          <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;max-width:600px;margin:0 auto;padding:20px;">
+            <h2 style="margin:0 0 12px;color:#0f172a;">New Contact Us Message — ${escape(config.CLUB_NAME)}</h2>
+            <p style="margin:0 0 6px;color:#475569;"><strong>From:</strong> ${escape(name)} (&lt;${escape(email)}&gt;)</p>
+            <p style="margin:0 0 16px;color:#475569;"><strong>Subject:</strong> ${escape(subject)}</p>
+            <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:16px;white-space:pre-wrap;line-height:1.6;color:#1e293b;">${escape(message)}</div>
+          </div>
+        `,
+        text: `Contact Us message for ${config.CLUB_NAME}\nFrom: ${name} <${email}>\nSubject: ${subject}\n\n${message}`,
+      });
+
+      return reply.code(201).send({
+        ok: true,
+        message: "Message sent! A board member will reply to your email soon.",
+      });
     },
   );
 
