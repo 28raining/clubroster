@@ -1,0 +1,356 @@
+import { useEffect, useState } from "react";
+import { apiFetch, type RosterItem, type SearchMember, type SessionEvent } from "../api";
+
+function formatMembershipBadge(status: string): string {
+  if (status === "active") return "Active Member";
+  if (status === "guest") return "Walk-Up Guest";
+  if (status === "expired") return "Expired Member";
+  return `Membership: ${status}`;
+}
+
+export function CoachView() {
+  const [events, setEvents] = useState<SessionEvent[]>([]);
+  const [selectedEventId, setSelectedEventId] = useState<string>("");
+  const [roster, setRoster] = useState<RosterItem[]>([]);
+  const [enableCheckin, setEnableCheckin] = useState(true);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [walkupOpen, setWalkupOpen] = useState(false);
+  const [walkupTab, setWalkupTab] = useState<"member" | "guest">("member");
+
+  // Search existing members
+  const [searchQ, setSearchQ] = useState("");
+  const [searchResults, setSearchResults] = useState<SearchMember[]>([]);
+  const [guestFirst, setGuestFirst] = useState("");
+  const [guestLast, setGuestLast] = useState("");
+  const [guestEmail, setGuestEmail] = useState("");
+  const [guestWaiver, setGuestWaiver] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+
+  const loadEvents = async () => {
+    setLoading(true);
+    try {
+      const [eventsData, settingsData] = await Promise.all([
+        apiFetch<{ events: SessionEvent[] }>("/api/v1/events"),
+        apiFetch<{ settings: { enableCoachCheckin: boolean } }>("/api/v1/settings").catch(() => ({
+          settings: { enableCoachCheckin: true },
+        })),
+      ]);
+      setEvents(eventsData.events);
+      setEnableCheckin(settingsData.settings.enableCoachCheckin);
+      const urlEvent = new URLSearchParams(window.location.search).get("eventId");
+      if (urlEvent && eventsData.events.some((e) => e.id === urlEvent)) {
+        setSelectedEventId(urlEvent);
+      } else if (!selectedEventId && eventsData.events.length > 0) {
+        setSelectedEventId(eventsData.events[0].id);
+      }
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const loadRoster = async (eventId: string) => {
+    if (!eventId) return;
+    try {
+      const data = await apiFetch<{ roster: RosterItem[] }>(`/api/v1/events/${eventId}/roster`);
+      setRoster(data.roster);
+      setError("");
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  useEffect(() => {
+    void loadEvents();
+  }, []);
+
+  useEffect(() => {
+    if (selectedEventId) void loadRoster(selectedEventId);
+  }, [selectedEventId]);
+
+  useEffect(() => {
+    if (!walkupOpen || walkupTab !== "member") return;
+    const timer = setTimeout(() => {
+      void apiFetch<{ members: SearchMember[] }>(
+        `/api/v1/members/search?q=${encodeURIComponent(searchQ)}`,
+      )
+        .then((d) => setSearchResults(d.members))
+        .catch(() => {});
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [walkupOpen, walkupTab, searchQ]);
+
+  const toggleCheckIn = async (item: RosterItem) => {
+    try {
+      await apiFetch(`/api/v1/events/${selectedEventId}/roster/${item.registrationId}/checkin`, {
+        method: "PATCH",
+        body: JSON.stringify({ checkedIn: !item.checkedIn }),
+      });
+      await loadRoster(selectedEventId);
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  const addExistingMember = async (member: SearchMember) => {
+    setSubmitting(true);
+    try {
+      await apiFetch(`/api/v1/events/${selectedEventId}/roster/walkup`, {
+        method: "POST",
+        body: JSON.stringify({ userId: member.id, compPayment: true }),
+      });
+      setWalkupOpen(false);
+      setSearchQ("");
+      await loadRoster(selectedEventId);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const addWalkupGuest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSubmitting(true);
+    try {
+      await apiFetch(`/api/v1/events/${selectedEventId}/roster/walkup`, {
+        method: "POST",
+        body: JSON.stringify({
+          firstName: guestFirst,
+          lastName: guestLast,
+          ...(guestEmail.trim() ? { email: guestEmail.trim() } : {}),
+          guestWaiverSigned: guestWaiver,
+          compPayment: true,
+        }),
+      });
+      setGuestFirst("");
+      setGuestLast("");
+      setGuestEmail("");
+      setGuestWaiver(false);
+      setWalkupOpen(false);
+      await loadRoster(selectedEventId);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const selectedEvent = events.find((e) => e.id === selectedEventId);
+  const checkedInCount = roster.filter((r) => r.checkedIn).length;
+
+  return (
+    <div className="container" style={{ maxWidth: 720 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, marginBottom: 14, flexWrap: "wrap" }}>
+        <div>
+          <h1 style={{ margin: 0, fontSize: 24 }}>Coach Poolside Deck</h1>
+          <div className="muted">
+            {enableCheckin
+              ? "Tap athletes to check in, or add walk-ups mid-session."
+              : "View registered athletes or add walk-ups mid-session."}
+          </div>
+        </div>
+        <button
+          type="button"
+          className="btn btn-lg"
+          disabled={!selectedEventId}
+          onClick={() => setWalkupOpen(true)}
+        >
+          + Add Athlete
+        </button>
+      </div>
+
+      {error && <div className="alert-err" style={{ marginBottom: 14 }}>{error}</div>}
+
+      <div className="card" style={{ marginBottom: 16 }}>
+        <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 6 }}>
+          Active Session
+        </label>
+        {loading ? (
+          <div className="muted">Loading sessions...</div>
+        ) : (
+          <select
+            className="select"
+            value={selectedEventId}
+            onChange={(e) => setSelectedEventId(e.target.value)}
+          >
+            {events.map((ev) => (
+              <option key={ev.id} value={ev.id}>
+                {ev.title} — {new Date(ev.startsAt).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}
+              </option>
+            ))}
+          </select>
+        )}
+        {selectedEvent && (
+          <div style={{ display: "flex", gap: 14, marginTop: 10, flexWrap: "wrap", fontSize: 14 }}>
+            <span><strong>Location:</strong> {selectedEvent.location}</span>
+            <span><strong>Registered:</strong> {roster.length}</span>
+            {enableCheckin && <span><strong>Checked In:</strong> {checkedInCount} / {roster.length}</span>}
+            {selectedEvent.priceCents > 0 && (
+              <span className="badge badge-amber">Paid: ${(selectedEvent.priceCents / 100).toFixed(0)}</span>
+            )}
+          </div>
+        )}
+      </div>
+
+      <div className="grid">
+        {roster.length === 0 ? (
+          <div className="card muted">No athletes on this roster yet. Tap &ldquo;+ Add Athlete&rdquo; to add walk-ups.</div>
+        ) : (
+          roster.map((item) => (
+            <div key={item.registrationId} className={`roster-row ${enableCheckin && item.checkedIn ? "checked" : ""}`}>
+              <div>
+                <div style={{ fontWeight: 700, fontSize: 16 }}>{item.name}</div>
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 5 }}>
+                  <span
+                    className={`badge ${
+                      item.membershipStatus === "active"
+                        ? "badge-green"
+                        : item.membershipStatus === "guest"
+                          ? "badge-blue"
+                          : "badge-red"
+                    }`}
+                  >
+                    {formatMembershipBadge(item.membershipStatus)}
+                  </span>
+                  <span className={`badge ${item.hasWaiver ? "badge-green" : "badge-amber"}`}>
+                    {item.hasWaiver ? "Waiver OK" : "Needs Waiver"}
+                  </span>
+                  {item.addedByCoach && <span className="badge badge-slate">Walk-up</span>}
+                  {item.paymentStatus !== "free" && (
+                    <span className="badge badge-amber">{item.paymentStatus}</span>
+                  )}
+                </div>
+              </div>
+              {enableCheckin && (
+                <button
+                  type="button"
+                  className={`btn ${item.checkedIn ? "btn-green" : "btn-outline"}`}
+                  style={{ minWidth: 112, padding: "11px 14px" }}
+                  onClick={() => void toggleCheckIn(item)}
+                >
+                  {item.checkedIn ? "Checked In" : "Check In"}
+                </button>
+              )}
+            </div>
+          ))
+        )}
+      </div>
+
+      {walkupOpen && (
+        <div className="modal-bg" onClick={(e) => e.target === e.currentTarget && setWalkupOpen(false)}>
+          <div className="modal-panel">
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+              <h2 style={{ margin: 0, fontSize: 20 }}>Add Athlete to Session</h2>
+              <button type="button" className="btn btn-outline" onClick={() => setWalkupOpen(false)}>Close</button>
+            </div>
+
+            <div className="tabs">
+              <button
+                type="button"
+                className={`tab ${walkupTab === "member" ? "active" : ""}`}
+                onClick={() => setWalkupTab("member")}
+              >
+                Club Member
+              </button>
+              <button
+                type="button"
+                className={`tab ${walkupTab === "guest" ? "active" : ""}`}
+                onClick={() => setWalkupTab("guest")}
+              >
+                Walk-Up Guest
+              </button>
+            </div>
+
+            {walkupTab === "member" ? (
+              <div className="grid">
+                <input
+                  className="input"
+                  placeholder="Type athlete name or email..."
+                  value={searchQ}
+                  onChange={(e) => setSearchQ(e.target.value)}
+                  autoFocus
+                />
+                <div className="grid" style={{ maxHeight: 300, overflowY: "auto" }}>
+                  {searchResults.map((m) => (
+                    <div
+                      key={m.id}
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        padding: 10,
+                        border: "1px solid #e2e8f0",
+                        borderRadius: 8,
+                        gap: 8,
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontWeight: 700 }}>{m.firstName} {m.lastName}</div>
+                        <div className="muted" style={{ fontSize: 12 }}>{m.email}</div>
+                        <span
+                          className={`badge ${m.membershipStatus === "active" ? "badge-green" : "badge-red"}`}
+                          style={{ marginTop: 4 }}
+                        >
+                          {formatMembershipBadge(m.membershipStatus)}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn"
+                        disabled={submitting}
+                        onClick={() => void addExistingMember(m)}
+                      >
+                        {enableCheckin ? "Add & Check In" : "Add to Roster"}
+                      </button>
+                    </div>
+                  ))}
+                  {searchResults.length === 0 && (
+                    <div className="muted">No matching club members found.</div>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <form className="grid" onSubmit={(e) => void addWalkupGuest(e)}>
+                <input
+                  className="input"
+                  placeholder="First name"
+                  value={guestFirst}
+                  onChange={(e) => setGuestFirst(e.target.value)}
+                  required
+                />
+                <input
+                  className="input"
+                  placeholder="Last name"
+                  value={guestLast}
+                  onChange={(e) => setGuestLast(e.target.value)}
+                  required
+                />
+                <input
+                  className="input"
+                  type="email"
+                  placeholder="Email address (optional)"
+                  value={guestEmail}
+                  onChange={(e) => setGuestEmail(e.target.value)}
+                />
+                <label style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 14 }}>
+                  <input
+                    type="checkbox"
+                    checked={guestWaiver}
+                    onChange={(e) => setGuestWaiver(e.target.checked)}
+                  />
+                  Guest signed poolside waiver (optional)
+                </label>
+                <button type="submit" className="btn btn-lg" disabled={submitting}>
+                  {enableCheckin ? "Add Guest & Check In" : "Add Guest to Roster"}
+                </button>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

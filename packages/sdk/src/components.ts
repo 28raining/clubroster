@@ -1,0 +1,1021 @@
+import { defaultClient, type ClubEvent, type ClubUser } from "./client.js";
+
+const BASE_STYLES = `
+  .cr-wrap { font-family: var(--cr-font, inherit); color: var(--cr-text, #0f172a); }
+  .cr-card {
+    background: var(--cr-surface, #ffffff);
+    border: 1px solid var(--cr-border, #e2e8f0);
+    border-radius: var(--cr-radius, 12px);
+    padding: 18px 20px;
+    box-shadow: 0 1px 2px rgba(15,23,42,0.04);
+  }
+  .cr-btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    background: var(--cr-accent, #0284c7); color: #fff; border: 1px solid transparent;
+    border-radius: 8px; padding: 9px 16px; font-weight: 600; font-size: 14px;
+    cursor: pointer; text-decoration: none; transition: opacity 0.15s;
+  }
+  .cr-btn:hover { opacity: 0.92; }
+  .cr-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+  .cr-btn-outline {
+    background: transparent; color: var(--cr-text, #0f172a);
+    border: 1px solid var(--cr-border, #cbd5e1);
+  }
+  .cr-btn-danger { background: #dc2626; }
+  .cr-btn-success { background: #059669; }
+  .cr-badge {
+    display: inline-block; font-size: 11px; font-weight: 700; text-transform: uppercase;
+    letter-spacing: 0.05em; padding: 3px 9px; border-radius: 999px;
+    background: #f1f5f9; color: #475569;
+  }
+  .cr-cat-swim { background: #dbeafe; color: #1d4ed8; }
+  .cr-cat-bike { background: #dcfce7; color: #15803d; }
+  .cr-cat-run { background: #ffedd5; color: #c2410c; }
+  .cr-cat-clinic { background: #f3e8ff; color: #7e22ce; }
+  .cr-cat-social { background: #fce7f3; color: #be185d; }
+  .cr-cat-race { background: #fee2e2; color: #b91c1c; }
+  .cr-cat-other { background: #f1f5f9; color: #475569; }
+  .cr-badge-paid { background: #fef3c7; color: #92400e; }
+  .cr-badge-active { background: #dcfce7; color: #166534; }
+  .cr-badge-warn { background: #fee2e2; color: #991b1b; }
+  .cr-hidden-pill {
+    display: inline-block; font-style: italic; font-size: 13px;
+    background: #f1f5f9; color: #64748b; padding: 1px 8px; border-radius: 6px;
+  }
+  .cr-input {
+    width: 100%; box-sizing: border-box; padding: 10px 12px; font-size: 14px;
+    border: 1px solid var(--cr-border, #cbd5e1); border-radius: 8px; background: #fff;
+    font-family: inherit;
+  }
+  .cr-grid { display: grid; gap: 16px; }
+  .cr-muted { color: var(--cr-muted, #64748b); font-size: 14px; }
+  .cr-modal-backdrop {
+    position: fixed; inset: 0; background: rgba(15,23,42,0.55);
+    display: flex; align-items: center; justify-content: center; z-index: 9999; padding: 16px;
+  }
+  .cr-modal {
+    background: #fff; color: #0f172a; border-radius: 14px; max-width: 420px; width: 100%;
+    padding: 24px; box-shadow: 0 20px 50px rgba(15,23,42,0.25);
+  }
+  .cr-alert { padding: 10px 12px; border-radius: 8px; font-size: 13px; margin-top: 10px; }
+  .cr-alert-error { background: #fef2f2; color: #991b1b; border: 1px solid #fecaca; }
+  .cr-alert-ok { background: #f0fdf4; color: #166534; border: 1px solid #bbf7d0; }
+  .cr-toggle-group {
+    display: inline-flex; border: 1px solid var(--cr-border, #cbd5e1);
+    border-radius: 8px; overflow: hidden; background: #fff;
+  }
+  .cr-toggle-btn {
+    border: none; background: transparent; padding: 6px 12px; font-size: 13px;
+    font-weight: 600; color: #475569; cursor: pointer;
+  }
+  .cr-toggle-btn.active { background: var(--cr-accent, #0284c7); color: #fff; }
+  .cr-cal-grid-wrap { margin-top: 28px; }
+  .cr-cal-grid {
+    display: grid; grid-template-columns: repeat(7, minmax(0, 1fr));
+    border-top: 1px solid var(--cr-border, #e2e8f0);
+    border-left: 1px solid var(--cr-border, #e2e8f0);
+    border-radius: 10px; overflow: hidden; background: #fff;
+  }
+  .cr-cal-dow {
+    padding: 8px 6px; text-align: center; font-size: 12px; font-weight: 700;
+    color: #64748b; background: #f8fafc;
+    border-right: 1px solid var(--cr-border, #e2e8f0);
+    border-bottom: 1px solid var(--cr-border, #e2e8f0);
+  }
+  .cr-cal-cell {
+    min-height: 88px; padding: 6px;
+    border-right: 1px solid var(--cr-border, #e2e8f0);
+    border-bottom: 1px solid var(--cr-border, #e2e8f0);
+    display: flex; flex-direction: column; gap: 4px;
+  }
+  .cr-cal-cell.outside { background: #f8fafc; color: #94a3b8; }
+  .cr-cal-cell.today { background: #f0f9ff; }
+  .cr-cal-day { font-size: 12px; font-weight: 700; }
+  .cr-cal-pill {
+    font-size: 11px; font-weight: 600; padding: 2px 6px; border-radius: 5px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block;
+    text-decoration: none;
+  }
+`;
+
+function injectGlobalStylesOnce() {
+  if (document.getElementById("clubroster-sdk-styles")) return;
+  const style = document.createElement("style");
+  style.id = "clubroster-sdk-styles";
+  style.textContent = BASE_STYLES;
+  document.head.appendChild(style);
+}
+
+function escapeHtml(str: string): string {
+  return str
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function categoryClass(category: string): string {
+  const known = new Set(["swim", "bike", "run", "clinic", "social", "race", "other"]);
+  const slug = known.has(category) ? category : "other";
+  return `cr-cat-${slug}`;
+}
+
+function formatPrice(cents: number): string {
+  if (cents === 0) return "Free for Members";
+  return `$${(cents / 100).toFixed(cents % 100 === 0 ? 0 : 2)}`;
+}
+
+function formatDateTime(iso: string): string {
+  const d = new Date(iso);
+  return d.toLocaleString(undefined, {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
+function toSafeCheckoutTarget(url: string): string {
+  if (url.includes("/api/v1/billing/mock-checkout/")) {
+    try {
+      const u = new URL(url);
+      return `${u.pathname}${u.search}`;
+    } catch {
+      return url;
+    }
+  }
+  return url;
+}
+
+export function openLoginModal(onSuccess?: () => void, prefillEmail = "") {
+  injectGlobalStylesOnce();
+  const existing = document.getElementById("cr-login-modal");
+  if (existing) existing.remove();
+
+  const backdrop = document.createElement("div");
+  backdrop.id = "cr-login-modal";
+  backdrop.className = "cr-modal-backdrop";
+
+  let step: "email" | "code" = "email";
+  let email = prefillEmail;
+  let message = "";
+  let error = "";
+
+  const render = () => {
+    backdrop.innerHTML = `
+      <div class="cr-modal">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+          <h3 style="margin:0;font-size:19px;">Member Sign In</h3>
+          <button type="button" data-close style="background:none;border:none;font-size:20px;cursor:pointer;color:#64748b;">&times;</button>
+        </div>
+        ${
+          step === "email"
+            ? `
+          <p class="cr-muted" style="margin-top:0;">Enter your email — we'll send a magic link and 6-digit code. You'll stay signed in for 90 days.</p>
+          <form data-email-form>
+            <input class="cr-input" type="email" name="email" placeholder="you@example.com" value="${escapeHtml(email)}" required autofocus />
+            <div style="margin-top:12px;display:flex;gap:8px;justify-content:flex-end;">
+              <button type="submit" class="cr-btn" style="width:100%;">Send Magic Link &amp; Code</button>
+            </div>
+          </form>
+        `
+            : `
+          <p class="cr-muted" style="margin-top:0;">Check <strong>${escapeHtml(email)}</strong>! Click the link in your email or paste the 6-digit code below:</p>
+          <form data-code-form>
+            <input class="cr-input" type="text" inputmode="numeric" pattern="\\d{6}" maxlength="6" name="code" placeholder="123456" style="font-size:22px;letter-spacing:0.25em;text-align:center;" required autofocus />
+            <div style="margin-top:12px;display:flex;gap:8px;">
+              <button type="button" data-back class="cr-btn cr-btn-outline">Back</button>
+              <button type="submit" class="cr-btn" style="flex:1;">Verify Code</button>
+            </div>
+          </form>
+        `
+        }
+        ${message ? `<div class="cr-alert cr-alert-ok">${escapeHtml(message)}</div>` : ""}
+        ${error ? `<div class="cr-alert cr-alert-error">${escapeHtml(error)}</div>` : ""}
+      </div>
+    `;
+
+    backdrop.querySelector("[data-close]")?.addEventListener("click", () => backdrop.remove());
+    backdrop.addEventListener("click", (e) => {
+      if (e.target === backdrop) backdrop.remove();
+    });
+
+    backdrop.querySelector("[data-email-form]")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const form = e.currentTarget as HTMLFormElement;
+      email = new FormData(form).get("email")?.toString().trim() ?? "";
+      error = "";
+      try {
+        await defaultClient.requestMagicLink(email);
+        step = "code";
+        message = "Magic link & 6-digit code sent!";
+        render();
+      } catch (err) {
+        error = (err as Error).message;
+        render();
+      }
+    });
+
+    backdrop.querySelector("[data-back]")?.addEventListener("click", () => {
+      step = "email";
+      error = "";
+      message = "";
+      render();
+    });
+
+    backdrop.querySelector("[data-code-form]")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const form = e.currentTarget as HTMLFormElement;
+      const code = new FormData(form).get("code")?.toString().trim() ?? "";
+      error = "";
+      try {
+        await defaultClient.verifyCode(email, code);
+        backdrop.remove();
+        onSuccess?.();
+      } catch (err) {
+        error = (err as Error).message;
+        render();
+      }
+    });
+  };
+
+  render();
+  document.body.appendChild(backdrop);
+}
+
+/** <cr-auth> — Navbar authentication widget */
+class CrAuthElement extends HTMLElement {
+  private unsub?: () => void;
+
+  connectedCallback() {
+    injectGlobalStylesOnce();
+    this.unsub = defaultClient.onAuthChange(() => void this.render());
+    void this.render();
+  }
+
+  disconnectedCallback() {
+    this.unsub?.();
+  }
+
+  async render() {
+    const auth = await defaultClient.getMe().catch(() => ({ authenticated: false, user: null }));
+    if (!auth.authenticated || !auth.user) {
+      this.innerHTML = `<button type="button" class="cr-btn" data-signin>Member Sign In</button>`;
+      this.querySelector("[data-signin]")?.addEventListener("click", () => openLoginModal());
+      return;
+    }
+
+    const u = auth.user;
+    const roleLinks: string[] = [];
+    if (u.role === "coach" || u.role === "admin") {
+      roleLinks.push(`<a href="/coach" class="cr-btn cr-btn-outline" style="padding:6px 10px;font-size:13px;">Coach Deck</a>`);
+    }
+    if (u.role === "admin") {
+      roleLinks.push(`<a href="/admin" class="cr-btn cr-btn-outline" style="padding:6px 10px;font-size:13px;">Admin</a>`);
+    }
+
+    this.innerHTML = `
+      <div class="cr-wrap" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <span style="font-size:14px;font-weight:600;">${escapeHtml(u.firstName)}</span>
+        <span class="cr-badge ${u.membershipStatus === "active" ? "cr-badge-active" : "cr-badge-warn"}">${escapeHtml(u.membershipStatus)}</span>
+        ${roleLinks.join("")}
+        <button type="button" class="cr-btn cr-btn-outline" style="padding:6px 10px;font-size:13px;" data-logout>Sign Out</button>
+      </div>
+    `;
+    this.querySelector("[data-logout]")?.addEventListener("click", () => void defaultClient.logout());
+  }
+}
+
+/** <cr-calendar category="swim" limit="10" filters="true" grid="true"> — Workout calendar & monthly grid */
+class CrCalendarElement extends HTMLElement {
+  private unsub?: () => void;
+  private activeCategory = "";
+  private showMineOnly = false;
+  private gridMonthOffset = 0;
+
+  connectedCallback() {
+    injectGlobalStylesOnce();
+    this.activeCategory = this.getAttribute("category") ?? "";
+    this.unsub = defaultClient.onAuthChange(() => void this.render());
+    void this.render();
+  }
+
+  disconnectedCallback() {
+    this.unsub?.();
+  }
+
+  async render() {
+    this.innerHTML = `<div class="cr-wrap cr-muted">Loading upcoming sessions...</div>`;
+    const limit = Number(this.getAttribute("limit") ?? "0");
+    const showFilters = this.getAttribute("filters") !== "false";
+    const showGrid = this.getAttribute("grid") !== "false" && showFilters;
+
+    try {
+      const [auth, allEvents] = await Promise.all([
+        defaultClient.getMe().catch(() => ({ authenticated: false, user: null })),
+        defaultClient.listEvents(this.activeCategory || undefined),
+      ]);
+
+      const filtered = this.showMineOnly
+        ? allEvents.filter((ev) => Boolean(ev.myRegistration))
+        : allEvents;
+      const items = limit > 0 ? filtered.slice(0, limit) : filtered;
+      const myCount = allEvents.filter((ev) => Boolean(ev.myRegistration)).length;
+
+      const filterBar = showFilters
+        ? `
+        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;justify-content:space-between;margin-bottom:16px;">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            ${["", "swim", "bike", "run", "clinic"]
+              .map((cat) => {
+                const isSelected = this.activeCategory === cat;
+                const catChipClass = cat ? categoryClass(cat) : "";
+                return `
+                  <button
+                    type="button"
+                    data-cat="${cat}"
+                    class="cr-btn ${isSelected ? "" : "cr-btn-outline"}"
+                    style="padding:6px 12px;font-size:13px;${!isSelected && cat ? "border-color:#e2e8f0;" : ""}"
+                  >
+                    ${cat ? `<span class="cr-badge ${catChipClass}" style="padding:1px 6px;">${cat}</span>` : "All Sessions"}
+                  </button>
+                `;
+              })
+              .join("")}
+          </div>
+          <div class="cr-toggle-group" role="group" aria-label="Filter registered events">
+            <button type="button" data-scope="all" class="cr-toggle-btn ${!this.showMineOnly ? "active" : ""}">All Events</button>
+            <button type="button" data-scope="mine" class="cr-toggle-btn ${this.showMineOnly ? "active" : ""}">
+              My Registered${auth.authenticated ? ` (${myCount})` : ""}
+            </button>
+          </div>
+        </div>
+      `
+        : "";
+
+      const emptyText = this.showMineOnly
+        ? auth.authenticated
+          ? "You haven't registered for any matching sessions yet."
+          : "Sign in to view your registered sessions."
+        : "No upcoming sessions scheduled.";
+
+      const cards = items.map((ev) => this.renderEventCard(ev, auth.user)).join("");
+      const gridHtml = showGrid ? this.renderMonthlyGrid(filtered, auth.user) : "";
+
+      this.innerHTML = `
+        <div class="cr-wrap">
+          ${filterBar}
+          <div class="cr-grid">${cards || `<div class="cr-card cr-muted">${escapeHtml(emptyText)}</div>`}</div>
+          ${gridHtml}
+        </div>
+      `;
+
+      this.querySelectorAll("[data-cat]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          this.activeCategory = btn.getAttribute("data-cat") ?? "";
+          void this.render();
+        });
+      });
+
+      this.querySelectorAll("[data-scope]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          this.showMineOnly = btn.getAttribute("data-scope") === "mine";
+          void this.render();
+        });
+      });
+
+      this.querySelector("[data-prev-month]")?.addEventListener("click", () => {
+        this.gridMonthOffset -= 1;
+        void this.render();
+      });
+
+      this.querySelector("[data-next-month]")?.addEventListener("click", () => {
+        this.gridMonthOffset += 1;
+        void this.render();
+      });
+
+      this.querySelectorAll("[data-open-signin]").forEach((btn) => {
+        btn.addEventListener("click", () => openLoginModal());
+      });
+
+      this.querySelectorAll("[data-register]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const eventId = btn.getAttribute("data-register")!;
+          const currentAuth = await defaultClient.getMe();
+          if (!currentAuth.authenticated) {
+            openLoginModal(() => void this.handleRegister(eventId, btn as HTMLButtonElement));
+            return;
+          }
+          await this.handleRegister(eventId, btn as HTMLButtonElement);
+        });
+      });
+
+      this.querySelectorAll("[data-cancel]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const eventId = btn.getAttribute("data-cancel")!;
+          (btn as HTMLButtonElement).disabled = true;
+          try {
+            await defaultClient.cancelRegistration(eventId);
+            await this.render();
+          } catch (err) {
+            alert((err as Error).message);
+            (btn as HTMLButtonElement).disabled = false;
+          }
+        });
+      });
+    } catch (err) {
+      this.innerHTML = `<div class="cr-alert cr-alert-error">${escapeHtml((err as Error).message)}</div>`;
+    }
+  }
+
+  private async handleRegister(eventId: string, btn: HTMLButtonElement) {
+    btn.disabled = true;
+    btn.textContent = "Registering...";
+    try {
+      const res = await defaultClient.registerEvent(eventId);
+      if (res.requiresPayment && res.checkoutUrl) {
+        window.location.href = toSafeCheckoutTarget(res.checkoutUrl);
+        return;
+      }
+      await this.render();
+    } catch (err) {
+      alert((err as Error).message);
+      btn.disabled = false;
+      await this.render();
+    }
+  }
+
+  private renderEventCard(ev: ClubEvent, user: ClubUser | null): string {
+    const reg = ev.myRegistration;
+    const isHidden = !user || ev.detailsHidden;
+
+    const whenHtml = isHidden
+      ? `<span class="cr-hidden-pill">Hidden</span>`
+      : escapeHtml(ev.startsAt ? formatDateTime(ev.startsAt) : "TBD");
+    const whereHtml = isHidden
+      ? `<span class="cr-hidden-pill">Hidden</span>`
+      : escapeHtml(ev.location ?? "TBD");
+    const rosterHtml = isHidden
+      ? `<span class="cr-hidden-pill">Hidden</span>`
+      : escapeHtml(
+          ev.capacity == null
+            ? `${ev.confirmedCount ?? 0} going`
+            : ev.spotsRemaining === 0
+              ? `Full (${ev.confirmedCount ?? 0}/${ev.capacity}) • Waitlist open`
+              : `${ev.confirmedCount ?? 0} registered (${ev.spotsRemaining} of ${ev.capacity} spots left)`,
+        );
+
+    let actionHtml = "";
+    if (reg && reg.status === "confirmed") {
+      actionHtml = `
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span class="cr-badge cr-badge-active">&#10003; Registered</span>
+          <button type="button" class="cr-btn cr-btn-outline" style="padding:6px 12px;font-size:13px;" data-cancel="${ev.id}">Cancel</button>
+        </div>
+      `;
+    } else if (reg && reg.status === "waitlisted") {
+      actionHtml = `
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span class="cr-badge cr-badge-paid">Waitlisted</span>
+          <button type="button" class="cr-btn cr-btn-outline" style="padding:6px 12px;font-size:13px;" data-cancel="${ev.id}">Leave Waitlist</button>
+        </div>
+      `;
+    } else if (user && ev.membershipRequired && user.membershipStatus !== "active" && user.role === "member") {
+      actionHtml = `<a href="/join.html" class="cr-btn cr-btn-outline">Renew Membership to Register</a>`;
+    } else {
+      const label =
+        ev.priceCents > 0
+          ? `Register & Pay (${formatPrice(ev.priceCents)})`
+          : ev.spotsRemaining === 0
+            ? "Join Waitlist"
+            : "Register";
+      actionHtml = `<button type="button" class="cr-btn" data-register="${ev.id}">${label}</button>`;
+    }
+
+    return `
+      <div class="cr-card" id="event-${ev.id}" style="display:flex;flex-direction:column;gap:10px;">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
+          <div>
+            <div style="display:flex;gap:6px;align-items:center;margin-bottom:6px;flex-wrap:wrap;">
+              <span class="cr-badge ${categoryClass(ev.category)}">${escapeHtml(ev.category)}</span>
+              <span class="cr-badge ${ev.priceCents > 0 ? "cr-badge-paid" : "cr-badge-active"}">${formatPrice(ev.priceCents)}</span>
+            </div>
+            <h3 style="margin:0;font-size:18px;">${escapeHtml(ev.title)}</h3>
+          </div>
+          <div>${actionHtml}</div>
+        </div>
+        <div class="cr-muted" style="display:flex;gap:16px;flex-wrap:wrap;align-items:center;">
+          <span><strong>When:</strong> ${whenHtml}</span>
+          <span><strong>Where:</strong> ${whereHtml}</span>
+          <span><strong>Roster:</strong> ${rosterHtml}</span>
+        </div>
+        ${ev.description ? `<p style="margin:0;font-size:14px;line-height:1.55;color:#334155;">${escapeHtml(ev.description)}</p>` : ""}
+      </div>
+    `;
+  }
+
+  private renderMonthlyGrid(events: ClubEvent[], user: ClubUser | null): string {
+    if (!user) {
+      return `
+        <div class="cr-cal-grid-wrap cr-card" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+          <div>
+            <h3 style="margin:0 0 4px;font-size:18px;">Monthly Calendar Grid</h3>
+            <div class="cr-muted">Session dates and locations are <span class="cr-hidden-pill">Hidden</span> until you sign in.</div>
+          </div>
+          <button type="button" class="cr-btn" data-open-signin>Sign In to View Calendar Grid</button>
+        </div>
+      `;
+    }
+
+    const now = new Date();
+    const viewDate = new Date(now.getFullYear(), now.getMonth() + this.gridMonthOffset, 1);
+    const year = viewDate.getFullYear();
+    const month = viewDate.getMonth();
+    const monthLabel = viewDate.toLocaleString(undefined, { month: "long", year: "numeric" });
+
+    const firstWeekday = new Date(year, month, 1).getDay();
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+    const totalCells = Math.ceil((firstWeekday + daysInMonth) / 7) * 7;
+
+    const eventsByDayKey = new Map<string, ClubEvent[]>();
+    for (const ev of events) {
+      if (!ev.startsAt) continue;
+      const d = new Date(ev.startsAt);
+      const key = `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+      const list = eventsByDayKey.get(key) ?? [];
+      list.push(ev);
+      eventsByDayKey.set(key, list);
+    }
+
+    const todayKey = `${now.getFullYear()}-${now.getMonth()}-${now.getDate()}`;
+    const cells: string[] = [];
+
+    for (let i = 0; i < totalCells; i += 1) {
+      const cellDate = new Date(year, month, i - firstWeekday + 1);
+      const isOutside = cellDate.getMonth() !== month;
+      const key = `${cellDate.getFullYear()}-${cellDate.getMonth()}-${cellDate.getDate()}`;
+      const isToday = key === todayKey;
+      const dayEvents = eventsByDayKey.get(key) ?? [];
+
+      const pills = dayEvents
+        .map((ev) => {
+          const check = ev.myRegistration?.status === "confirmed" ? "&#10003; " : "";
+          const timeStr = ev.startsAt
+            ? new Date(ev.startsAt).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
+            : "";
+          return `<a href="#event-${ev.id}" class="cr-cal-pill ${categoryClass(ev.category)}" title="${escapeHtml(`${ev.title} (${timeStr})`)}">${check}${escapeHtml(ev.title)}</a>`;
+        })
+        .join("");
+
+      cells.push(`
+        <div class="cr-cal-cell ${isOutside ? "outside" : ""} ${isToday ? "today" : ""}">
+          <div class="cr-cal-day">${cellDate.getDate()}</div>
+          ${pills}
+        </div>
+      `);
+    }
+
+    return `
+      <div class="cr-cal-grid-wrap">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px;flex-wrap:wrap;">
+          <h2 style="margin:0;font-size:22px;">Monthly Calendar — ${escapeHtml(monthLabel)}</h2>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="cr-btn cr-btn-outline" style="padding:6px 12px;font-size:13px;" data-prev-month>&larr; Prev</button>
+            <button type="button" class="cr-btn cr-btn-outline" style="padding:6px 12px;font-size:13px;" data-next-month>Next &rarr;</button>
+          </div>
+        </div>
+        <div class="cr-cal-grid">
+          ${["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+            .map((d) => `<div class="cr-cal-dow">${d}</div>`)
+            .join("")}
+          ${cells.join("")}
+        </div>
+      </div>
+    `;
+  }
+}
+
+/** <cr-join> — Membership tier picker, waiver, and Stripe Checkout */
+class CrJoinElement extends HTMLElement {
+  connectedCallback() {
+    injectGlobalStylesOnce();
+    void this.render();
+  }
+
+  async render() {
+    this.innerHTML = `<div class="cr-wrap cr-muted">Loading membership options...</div>`;
+    try {
+      const types = await defaultClient.listMemberTypes();
+      this.innerHTML = `
+        <form class="cr-wrap cr-card cr-grid" data-join-form>
+          <div>
+            <label style="font-weight:600;display:block;margin-bottom:8px;">1. Select Membership Tier</label>
+            <div class="cr-grid" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr));">
+              ${types
+                .map(
+                  (t, idx) => `
+                <label class="cr-card" style="cursor:pointer;display:block;">
+                  <input type="radio" name="memberTypeSlug" value="${escapeHtml(t.slug)}" ${idx === 0 ? "checked" : ""} />
+                  <strong style="margin-left:6px;">${escapeHtml(t.name)}</strong>
+                  <div style="font-size:20px;font-weight:700;margin:6px 0;">$${(t.priceCents / 100).toFixed(0)}<span class="cr-muted">/${escapeHtml(t.billingInterval)}</span></div>
+                  <div class="cr-muted">${escapeHtml(t.description)}</div>
+                </label>
+              `,
+                )
+                .join("")}
+            </div>
+          </div>
+
+          <div class="cr-grid" style="grid-template-columns:repeat(auto-fit,minmax(220px,1fr));">
+            <div>
+              <label style="font-weight:600;display:block;margin-bottom:4px;">First Name</label>
+              <input class="cr-input" name="firstName" required />
+            </div>
+            <div>
+              <label style="font-weight:600;display:block;margin-bottom:4px;">Last Name</label>
+              <input class="cr-input" name="lastName" required />
+            </div>
+            <div>
+              <label style="font-weight:600;display:block;margin-bottom:4px;">Email</label>
+              <input class="cr-input" type="email" name="email" required />
+            </div>
+            <div>
+              <label style="font-weight:600;display:block;margin-bottom:4px;">Phone</label>
+              <input class="cr-input" name="phone" placeholder="(555) 555-0199" />
+            </div>
+            <div>
+              <label style="font-weight:600;display:block;margin-bottom:4px;">USAT # (optional)</label>
+              <input class="cr-input" name="usatNumber" />
+            </div>
+            <div>
+              <label style="font-weight:600;display:block;margin-bottom:4px;">Emergency Contact</label>
+              <input class="cr-input" name="emergencyContact" placeholder="Name & phone" required />
+            </div>
+          </div>
+
+          <label style="display:flex;gap:10px;align-items:flex-start;font-size:14px;background:#f8fafc;padding:12px;border-radius:8px;border:1px solid #e2e8f0;">
+            <input type="checkbox" name="waiverAccepted" required style="margin-top:3px;" />
+            <span>I accept the club <strong>Member Joining Agreement &amp; Liability Waiver (2026-v1)</strong> for swim, bike, and run activities.</span>
+          </label>
+
+          <div>
+            <button type="submit" class="cr-btn" style="font-size:16px;padding:12px 24px;">Continue to Checkout</button>
+          </div>
+          <div data-join-status></div>
+        </form>
+      `;
+
+      this.querySelector("[data-join-form]")?.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const form = e.currentTarget as HTMLFormElement;
+        const fd = new FormData(form);
+        const statusEl = this.querySelector("[data-join-status]")!;
+        statusEl.innerHTML = `<div class="cr-muted">Creating checkout session...</div>`;
+        try {
+          const res = await defaultClient.joinClub({
+            memberTypeSlug: String(fd.get("memberTypeSlug")),
+            firstName: String(fd.get("firstName")),
+            lastName: String(fd.get("lastName")),
+            email: String(fd.get("email")),
+            phone: String(fd.get("phone") || ""),
+            waiverAccepted: true,
+            customFields: {
+              usatNumber: String(fd.get("usatNumber") || ""),
+              emergencyContact: String(fd.get("emergencyContact") || ""),
+            },
+          });
+          if (res.checkoutUrl) {
+            window.location.href = toSafeCheckoutTarget(res.checkoutUrl);
+          } else {
+            statusEl.innerHTML = `<div class="cr-alert cr-alert-ok">Membership activated! You can now sign in with your email magic link.</div>`;
+          }
+        } catch (err) {
+          statusEl.innerHTML = `<div class="cr-alert cr-alert-error">${escapeHtml((err as Error).message)}</div>`;
+        }
+      });
+    } catch (err) {
+      this.innerHTML = `<div class="cr-alert cr-alert-error">${escapeHtml((err as Error).message)}</div>`;
+    }
+  }
+}
+
+/** <cr-announcements limit="5"> — Club announcements feed (content hidden when signed out) */
+class CrAnnouncementsElement extends HTMLElement {
+  private unsub?: () => void;
+
+  connectedCallback() {
+    injectGlobalStylesOnce();
+    this.unsub = defaultClient.onAuthChange(() => void this.render());
+    void this.render();
+  }
+
+  disconnectedCallback() {
+    this.unsub?.();
+  }
+
+  async render() {
+    const limit = Number(this.getAttribute("limit") ?? "10");
+    try {
+      const items = (await defaultClient.listAnnouncements()).slice(0, limit);
+      if (items.length === 0) {
+        this.innerHTML = `<div class="cr-card cr-muted">No announcements yet.</div>`;
+        return;
+      }
+      this.innerHTML = `
+        <div class="cr-wrap cr-grid">
+          ${items
+            .map(
+              (a) => `
+            <article class="cr-card">
+              <div class="cr-muted" style="font-size:12px;margin-bottom:4px;">${escapeHtml(formatDateTime(a.sentAt ?? a.createdAt))}</div>
+              <h3 style="margin:0 0 10px;font-size:19px;">${escapeHtml(a.subject)}</h3>
+              ${
+                a.bodyHidden || !a.bodyHtml
+                  ? `<div class="cr-muted" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                      <span class="cr-hidden-pill">Hidden</span>
+                      <span>Sign in to read this announcement.</span>
+                      <button type="button" class="cr-btn cr-btn-outline" style="padding:4px 10px;font-size:12px;" data-ann-signin>Sign In</button>
+                    </div>`
+                  : `<div style="font-size:15px;line-height:1.6;color:#334155;">${a.bodyHtml}</div>`
+              }
+            </article>
+          `,
+            )
+            .join("")}
+        </div>
+      `;
+      this.querySelectorAll("[data-ann-signin]").forEach((btn) => {
+        btn.addEventListener("click", () => openLoginModal());
+      });
+    } catch (err) {
+      this.innerHTML = `<div class="cr-alert cr-alert-error">${escapeHtml((err as Error).message)}</div>`;
+    }
+  }
+}
+
+/** <cr-contact> — Contact Us email form */
+class CrContactElement extends HTMLElement {
+  connectedCallback() {
+    injectGlobalStylesOnce();
+    void this.render();
+  }
+
+  async render() {
+    const auth = await defaultClient.getMe().catch(() => ({ authenticated: false, user: null }));
+    const preName = auth.user ? `${auth.user.firstName} ${auth.user.lastName}` : "";
+    const preEmail = auth.user?.email ?? "";
+
+    this.innerHTML = `
+      <form class="cr-wrap cr-card cr-grid" data-contact-form style="max-width:680px;">
+        <div class="cr-grid" style="grid-template-columns:repeat(auto-fit,minmax(220px,1fr));">
+          <div>
+            <label style="font-weight:600;display:block;margin-bottom:4px;">Your Name</label>
+            <input class="cr-input" name="name" value="${escapeHtml(preName)}" placeholder="Alex Morgan" required />
+          </div>
+          <div>
+            <label style="font-weight:600;display:block;margin-bottom:4px;">Your Email</label>
+            <input class="cr-input" type="email" name="email" value="${escapeHtml(preEmail)}" placeholder="you@example.com" required />
+          </div>
+        </div>
+        <div>
+          <label style="font-weight:600;display:block;margin-bottom:4px;">Subject</label>
+          <input class="cr-input" name="subject" placeholder="Question about Masters Swim or Membership" required />
+        </div>
+        <div>
+          <label style="font-weight:600;display:block;margin-bottom:4px;">Message</label>
+          <textarea class="cr-input" name="message" rows="5" placeholder="How can our board or coaches help?" required></textarea>
+        </div>
+        <div>
+          <button type="submit" class="cr-btn" style="padding:11px 22px;">Send Message</button>
+        </div>
+        <div data-contact-status></div>
+      </form>
+    `;
+
+    this.querySelector("[data-contact-form]")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const form = e.currentTarget as HTMLFormElement;
+      const btn = form.querySelector("button[type=submit]") as HTMLButtonElement;
+      const statusEl = this.querySelector("[data-contact-status]")!;
+      const fd = new FormData(form);
+      btn.disabled = true;
+      btn.textContent = "Sending...";
+      try {
+        const res = await defaultClient.sendContactMessage({
+          name: String(fd.get("name") || ""),
+          email: String(fd.get("email") || ""),
+          subject: String(fd.get("subject") || ""),
+          message: String(fd.get("message") || ""),
+        });
+        form.reset();
+        statusEl.innerHTML = `<div class="cr-alert cr-alert-ok">${escapeHtml(res.message)}</div>`;
+      } catch (err) {
+        statusEl.innerHTML = `<div class="cr-alert cr-alert-error">${escapeHtml((err as Error).message)}</div>`;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Send Message";
+      }
+    });
+  }
+}
+
+/** <cr-member-profile> — Signed-in member profile, mailing lists & billing portal */
+class CrMemberProfileElement extends HTMLElement {
+  private unsub?: () => void;
+
+  connectedCallback() {
+    injectGlobalStylesOnce();
+    this.unsub = defaultClient.onAuthChange(() => void this.render());
+    void this.render();
+  }
+
+  disconnectedCallback() {
+    this.unsub?.();
+  }
+
+  async render() {
+    const auth = await defaultClient.getMe(true).catch(() => ({ authenticated: false, user: null }));
+    if (!auth.authenticated || !auth.user) {
+      this.innerHTML = `
+        <div class="cr-wrap cr-card">
+          <h3 style="margin-top:0;">Members-Only Area</h3>
+          <p class="cr-muted">Sign in with your email magic link to manage your profile, email preferences, billing, and view the member directory.</p>
+          <button type="button" class="cr-btn" data-signin>Sign In with Magic Link</button>
+        </div>
+      `;
+      this.querySelector("[data-signin]")?.addEventListener("click", () => openLoginModal());
+      return;
+    }
+
+    const u = auth.user;
+    const lists = await defaultClient.listMailingLists().catch(() => []);
+
+    this.innerHTML = `
+      <div class="cr-wrap cr-grid">
+        <div class="cr-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
+            <div>
+              <h3 style="margin:0;">${escapeHtml(u.firstName)} ${escapeHtml(u.lastName)}</h3>
+              <div class="cr-muted">${escapeHtml(u.email)}</div>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <span class="cr-badge ${u.membershipStatus === "active" ? "cr-badge-active" : "cr-badge-warn"}">Membership: ${escapeHtml(u.membershipStatus)}</span>
+              <button type="button" class="cr-btn cr-btn-outline" data-portal>Manage Billing</button>
+            </div>
+          </div>
+          <form data-profile-form style="margin-top:16px;" class="cr-grid">
+            <div class="cr-grid" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr));">
+              <div>
+                <label style="font-weight:600;display:block;margin-bottom:4px;">Phone</label>
+                <input class="cr-input" name="phone" value="${escapeHtml(u.phone ?? "")}" />
+              </div>
+              <div>
+                <label style="font-weight:600;display:block;margin-bottom:4px;">USAT #</label>
+                <input class="cr-input" name="usatNumber" value="${escapeHtml(String(u.customFields?.usatNumber ?? ""))}" />
+              </div>
+              <div>
+                <label style="font-weight:600;display:block;margin-bottom:4px;">Emergency Contact</label>
+                <input class="cr-input" name="emergencyContact" value="${escapeHtml(String(u.customFields?.emergencyContact ?? ""))}" />
+              </div>
+            </div>
+            <label style="display:flex;gap:8px;align-items:center;font-size:14px;">
+              <input type="checkbox" name="directoryOptIn" ${u.directoryOptIn ? "checked" : ""} />
+              Show my name and email in the members-only directory
+            </label>
+            <div><button type="submit" class="cr-btn">Save Profile</button></div>
+            <div data-save-msg></div>
+          </form>
+        </div>
+
+        <div class="cr-card">
+          <h3 style="margin-top:0;">Email Announcement Lists</h3>
+          <p class="cr-muted" style="margin-top:0;">Full announcement bodies are delivered directly to your inbox.</p>
+          <div class="cr-grid">
+            ${lists
+              .map(
+                (l) => `
+              <label style="display:flex;justify-content:space-between;align-items:center;gap:12px;padding:8px 0;border-bottom:1px solid #f1f5f9;">
+                <div>
+                  <strong>${escapeHtml(l.name)}</strong>
+                  <div class="cr-muted">${escapeHtml(l.description)}</div>
+                </div>
+                <input type="checkbox" data-list-slug="${escapeHtml(l.slug)}" ${l.subscribed ? "checked" : ""} />
+              </label>
+            `,
+              )
+              .join("")}
+          </div>
+        </div>
+      </div>
+    `;
+
+    this.querySelector("[data-portal]")?.addEventListener("click", async () => {
+      try {
+        const url = await defaultClient.openBillingPortal();
+        window.location.href = url;
+      } catch (err) {
+        alert((err as Error).message);
+      }
+    });
+
+    this.querySelector("[data-profile-form]")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.currentTarget as HTMLFormElement);
+      const msg = this.querySelector("[data-save-msg]")!;
+      try {
+        await defaultClient.updateProfile({
+          phone: String(fd.get("phone") || ""),
+          directoryOptIn: fd.get("directoryOptIn") === "on",
+          customFields: {
+            usatNumber: String(fd.get("usatNumber") || ""),
+            emergencyContact: String(fd.get("emergencyContact") || ""),
+          },
+        });
+        msg.innerHTML = `<div class="cr-alert cr-alert-ok">Profile saved.</div>`;
+      } catch (err) {
+        msg.innerHTML = `<div class="cr-alert cr-alert-error">${escapeHtml((err as Error).message)}</div>`;
+      }
+    });
+
+    this.querySelectorAll("[data-list-slug]").forEach((cb) => {
+      cb.addEventListener("change", async () => {
+        const el = cb as HTMLInputElement;
+        await defaultClient.toggleMailingList(el.dataset.listSlug!, el.checked);
+      });
+    });
+  }
+}
+
+/** <cr-directory> — Active members-only directory */
+class CrDirectoryElement extends HTMLElement {
+  private unsub?: () => void;
+
+  connectedCallback() {
+    injectGlobalStylesOnce();
+    this.unsub = defaultClient.onAuthChange(() => void this.render());
+    void this.render();
+  }
+
+  disconnectedCallback() {
+    this.unsub?.();
+  }
+
+  async render(q = "") {
+    const auth = await defaultClient.getMe().catch(() => ({ authenticated: false, user: null }));
+    if (!auth.authenticated) {
+      this.innerHTML = `<div class="cr-card cr-muted">Sign in as an active member to view the club directory.</div>`;
+      return;
+    }
+    try {
+      const members = await defaultClient.listDirectory(q);
+      this.innerHTML = `
+        <div class="cr-wrap cr-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px;">
+            <h3 style="margin:0;">Member Directory (${members.length})</h3>
+            <input class="cr-input" style="max-width:260px;" placeholder="Filter by name..." value="${escapeHtml(q)}" data-dir-search />
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px;">
+            ${members
+              .map(
+                (m) => `
+              <div style="padding:10px 12px;border:1px solid #e2e8f0;border-radius:8px;">
+                <div style="font-weight:600;">${escapeHtml(m.firstName)} ${escapeHtml(m.lastName)}</div>
+                <div class="cr-muted" style="font-size:13px;">${escapeHtml(m.email)}</div>
+              </div>
+            `,
+              )
+              .join("")}
+          </div>
+        </div>
+      `;
+      const input = this.querySelector("[data-dir-search]") as HTMLInputElement | null;
+      input?.addEventListener("change", () => void this.render(input.value));
+    } catch (err) {
+      this.innerHTML = `<div class="cr-alert cr-alert-error">${escapeHtml((err as Error).message)}</div>`;
+    }
+  }
+}
+
+let loginTriggerBound = false;
+
+export function registerClubRosterComponents() {
+  if (!customElements.get("cr-auth")) customElements.define("cr-auth", CrAuthElement);
+  if (!customElements.get("cr-calendar")) customElements.define("cr-calendar", CrCalendarElement);
+  if (!customElements.get("cr-join")) customElements.define("cr-join", CrJoinElement);
+  if (!customElements.get("cr-announcements")) customElements.define("cr-announcements", CrAnnouncementsElement);
+  if (!customElements.get("cr-contact")) customElements.define("cr-contact", CrContactElement);
+  if (!customElements.get("cr-member-profile")) customElements.define("cr-member-profile", CrMemberProfileElement);
+  if (!customElements.get("cr-directory")) customElements.define("cr-directory", CrDirectoryElement);
+
+  if (!loginTriggerBound && typeof document !== "undefined") {
+    loginTriggerBound = true;
+    document.addEventListener("click", (e) => {
+      const target = (e.target as HTMLElement | null)?.closest("[data-cr-login-email]") as HTMLElement | null;
+      if (target) {
+        e.preventDefault();
+        openLoginModal(undefined, target.getAttribute("data-cr-login-email") ?? "");
+      }
+    });
+  }
+}
