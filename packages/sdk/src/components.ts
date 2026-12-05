@@ -287,18 +287,36 @@ class CrAuthElement extends HTMLElement {
   }
 }
 
+const CALENDAR_FILTER_CATEGORIES = ["swim", "bike", "run", "clinic"] as const;
+
 /** <cr-calendar category="swim" limit="10" filters="true" grid="true"> — Workout calendar & monthly grid */
 class CrCalendarElement extends HTMLElement {
   private unsub?: () => void;
-  private activeCategory = "";
+  private fixedCategory = "";
+  private selectedCategories = new Set<string>(CALENDAR_FILTER_CATEGORIES);
   private showMineOnly = false;
   private gridMonthOffset = 0;
+  private auth: { authenticated: boolean; user: ClubUser | null } = { authenticated: false, user: null };
+  private allEvents: ClubEvent[] = [];
+  private hasLoaded = false;
+  private shellMounted = false;
+  private loadSeq = 0;
 
   connectedCallback() {
     injectGlobalStylesOnce();
-    this.activeCategory = this.getAttribute("category") ?? "";
-    this.unsub = defaultClient.onAuthChange(() => void this.render());
-    void this.render();
+    this.fixedCategory = (this.getAttribute("category") ?? "").trim();
+    if (this.fixedCategory) {
+      this.selectedCategories = new Set(
+        this.fixedCategory
+          .split(",")
+          .map((c) => c.trim())
+          .filter(Boolean),
+      );
+    } else {
+      this.selectedCategories = new Set<string>(CALENDAR_FILTER_CATEGORIES);
+    }
+    this.unsub = defaultClient.onAuthChange(() => void this.loadData());
+    void this.loadData();
   }
 
   disconnectedCallback() {
@@ -306,100 +324,153 @@ class CrCalendarElement extends HTMLElement {
   }
 
   async render() {
-    this.innerHTML = `<div class="cr-wrap cr-muted">Loading upcoming sessions...</div>`;
-    const limit = Number(this.getAttribute("limit") ?? "0");
-    const showFilters = this.getAttribute("filters") !== "false";
-    const showGrid = this.getAttribute("grid") !== "false" && showFilters;
+    await this.loadData();
+  }
+
+  private async loadData() {
+    const seq = ++this.loadSeq;
+    if (!this.hasLoaded) {
+      this.innerHTML = `<div class="cr-wrap cr-muted">Loading upcoming sessions...</div>`;
+    }
 
     try {
       const [auth, allEvents] = await Promise.all([
         defaultClient.getMe().catch(() => ({ authenticated: false, user: null })),
-        defaultClient.listEvents(this.activeCategory || undefined),
+        defaultClient.listEvents(this.fixedCategory || undefined),
       ]);
+      if (seq !== this.loadSeq) return;
 
-      const filtered = this.showMineOnly
-        ? allEvents.filter((ev) => Boolean(ev.myRegistration))
-        : allEvents;
-      const items = limit > 0 ? filtered.slice(0, limit) : filtered;
-      const myCount = allEvents.filter((ev) => Boolean(ev.myRegistration)).length;
+      this.auth = auth;
+      this.allEvents = allEvents;
+      this.hasLoaded = true;
+      this.renderView();
+    } catch (err) {
+      if (seq !== this.loadSeq) return;
+      this.shellMounted = false;
+      this.innerHTML = `<div class="cr-alert cr-alert-error">${escapeHtml((err as Error).message)}</div>`;
+    }
+  }
 
-      const filterBar = showFilters
-        ? `
-        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;justify-content:space-between;margin-bottom:16px;">
-          <div style="display:flex;gap:6px;flex-wrap:wrap;">
-            ${["", "swim", "bike", "run", "clinic"]
-              .map((cat) => {
-                const isSelected = this.activeCategory === cat;
-                const catChipClass = cat ? categoryClass(cat) : "";
-                return `
-                  <button
-                    type="button"
-                    data-cat="${cat}"
-                    class="cr-btn ${isSelected ? "" : "cr-btn-outline"}"
-                    style="padding:6px 12px;font-size:13px;${!isSelected && cat ? "border-color:#e2e8f0;" : ""}"
-                  >
-                    ${cat ? `<span class="cr-badge ${catChipClass}" style="padding:1px 6px;">${cat}</span>` : "All Sessions"}
-                  </button>
-                `;
-              })
-              .join("")}
-          </div>
-          <div class="cr-toggle-group" role="group" aria-label="Filter registered events">
-            <button type="button" data-scope="all" class="cr-toggle-btn ${!this.showMineOnly ? "active" : ""}">All Events</button>
-            <button type="button" data-scope="mine" class="cr-toggle-btn ${this.showMineOnly ? "active" : ""}">
-              My Registered${auth.authenticated ? ` (${myCount})` : ""}
-            </button>
-          </div>
+  private ensureShell(showFilters: boolean) {
+    if (this.shellMounted) return;
+
+    const filterBar = showFilters
+      ? `
+      <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;justify-content:space-between;margin-bottom:16px;">
+        <div style="display:flex;gap:6px;flex-wrap:wrap;" role="group" aria-label="Filter session types">
+          ${CALENDAR_FILTER_CATEGORIES.map((cat) => {
+            const catChipClass = categoryClass(cat);
+            return `
+              <button
+                type="button"
+                data-cat="${cat}"
+                aria-pressed="true"
+                class="cr-btn"
+                style="padding:6px 12px;font-size:13px;"
+              >
+                <span class="cr-badge ${catChipClass}" style="padding:1px 6px;">${cat}</span>
+              </button>
+            `;
+          }).join("")}
         </div>
-      `
-        : "";
-
-      const emptyText = this.showMineOnly
-        ? auth.authenticated
-          ? "You haven't registered for any matching sessions yet."
-          : "Sign in to view your registered sessions."
-        : "No upcoming sessions scheduled.";
-
-      const cards = items.map((ev) => this.renderEventCard(ev, auth.user)).join("");
-      const gridHtml = showGrid ? this.renderMonthlyGrid(filtered, auth.user) : "";
-
-      this.innerHTML = `
-        <div class="cr-wrap">
-          ${filterBar}
-          <div class="cr-grid">${cards || `<div class="cr-card cr-muted">${escapeHtml(emptyText)}</div>`}</div>
-          ${gridHtml}
+        <div class="cr-toggle-group" role="group" aria-label="Filter registered events">
+          <button type="button" data-scope="all" class="cr-toggle-btn active">All Events</button>
+          <button type="button" data-scope="mine" class="cr-toggle-btn">My Registered</button>
         </div>
-      `;
+      </div>
+    `
+      : "";
 
-      this.querySelectorAll("[data-cat]").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          this.activeCategory = btn.getAttribute("data-cat") ?? "";
-          void this.render();
-        });
+    this.innerHTML = `
+      <div class="cr-wrap">
+        ${filterBar}
+        <div class="cr-grid" data-cr-list></div>
+        <div data-cr-month-grid></div>
+      </div>
+    `;
+
+    this.querySelectorAll<HTMLButtonElement>("[data-cat]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const cat = btn.getAttribute("data-cat") ?? "";
+        if (!cat) return;
+        if (this.selectedCategories.has(cat)) {
+          this.selectedCategories.delete(cat);
+        } else {
+          this.selectedCategories.add(cat);
+        }
+        this.renderView();
+      });
+    });
+
+    this.querySelectorAll<HTMLButtonElement>("[data-scope]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        this.showMineOnly = btn.getAttribute("data-scope") === "mine";
+        this.renderView();
+      });
+    });
+
+    this.shellMounted = true;
+  }
+
+  private renderView() {
+    const limit = Number(this.getAttribute("limit") ?? "0");
+    const showFilters = this.getAttribute("filters") !== "false";
+    const showGrid = this.getAttribute("grid") !== "false" && showFilters;
+
+    this.ensureShell(showFilters);
+
+    const allFourSelected = CALENDAR_FILTER_CATEGORIES.every((c) => this.selectedCategories.has(c));
+    const categoryFiltered = showFilters
+      ? this.allEvents.filter((ev) => {
+          if (this.selectedCategories.has(ev.category)) return true;
+          // Include non-standard categories (e.g., social/race/other) when all 4 defaults are selected
+          return allFourSelected && !(CALENDAR_FILTER_CATEGORIES as readonly string[]).includes(ev.category);
+        })
+      : this.allEvents;
+
+    const isActivelyRegistered = (ev: ClubEvent) =>
+      ev.myRegistration?.status === "confirmed" || ev.myRegistration?.status === "waitlisted";
+
+    const filtered = this.showMineOnly
+      ? categoryFiltered.filter(isActivelyRegistered)
+      : categoryFiltered;
+    const items = limit > 0 ? filtered.slice(0, limit) : filtered;
+    const myCount = categoryFiltered.filter(isActivelyRegistered).length;
+
+    if (showFilters) {
+      this.querySelectorAll<HTMLButtonElement>("[data-cat]").forEach((btn) => {
+        const cat = btn.getAttribute("data-cat") ?? "";
+        const isSelected = this.selectedCategories.has(cat);
+        btn.setAttribute("aria-pressed", String(isSelected));
+        btn.className = `cr-btn ${isSelected ? "" : "cr-btn-outline"}`.trim();
+        btn.style.borderColor = isSelected ? "" : "#e2e8f0";
+        btn.style.opacity = isSelected ? "" : "0.65";
       });
 
-      this.querySelectorAll("[data-scope]").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          this.showMineOnly = btn.getAttribute("data-scope") === "mine";
-          void this.render();
-        });
-      });
+      const allBtn = this.querySelector<HTMLButtonElement>('[data-scope="all"]');
+      const mineBtn = this.querySelector<HTMLButtonElement>('[data-scope="mine"]');
+      if (allBtn) allBtn.classList.toggle("active", !this.showMineOnly);
+      if (mineBtn) {
+        mineBtn.classList.toggle("active", this.showMineOnly);
+        mineBtn.textContent = `My Registered${this.auth.authenticated ? ` (${myCount})` : ""}`;
+      }
+    }
 
-      this.querySelector("[data-prev-month]")?.addEventListener("click", () => {
-        this.gridMonthOffset -= 1;
-        void this.render();
-      });
+    const emptyText =
+      showFilters && this.selectedCategories.size === 0
+        ? "Select at least one session type above to view sessions."
+        : this.showMineOnly
+          ? this.auth.authenticated
+            ? "You haven't registered for any matching sessions yet."
+            : "Sign in to view your registered sessions."
+          : "No upcoming sessions scheduled.";
 
-      this.querySelector("[data-next-month]")?.addEventListener("click", () => {
-        this.gridMonthOffset += 1;
-        void this.render();
-      });
+    const listEl = this.querySelector<HTMLElement>("[data-cr-list]");
+    if (listEl) {
+      const cards = items.map((ev) => this.renderEventCard(ev, this.auth.user)).join("");
+      listEl.innerHTML = cards || `<div class="cr-card cr-muted">${escapeHtml(emptyText)}</div>`;
 
-      this.querySelectorAll("[data-open-signin]").forEach((btn) => {
-        btn.addEventListener("click", () => openLoginModal());
-      });
-
-      this.querySelectorAll("[data-register]").forEach((btn) => {
+      listEl.querySelectorAll("[data-register]").forEach((btn) => {
         btn.addEventListener("click", async () => {
           const eventId = btn.getAttribute("data-register")!;
           const currentAuth = await defaultClient.getMe();
@@ -411,21 +482,42 @@ class CrCalendarElement extends HTMLElement {
         });
       });
 
-      this.querySelectorAll("[data-cancel]").forEach((btn) => {
+      listEl.querySelectorAll("[data-cancel]").forEach((btn) => {
         btn.addEventListener("click", async () => {
           const eventId = btn.getAttribute("data-cancel")!;
-          (btn as HTMLButtonElement).disabled = true;
+          const button = btn as HTMLButtonElement;
+          const prevText = button.textContent ?? "Unregister";
+          button.disabled = true;
+          button.textContent = prevText === "Leave Waitlist" ? "Leaving..." : "Unregistering...";
           try {
             await defaultClient.cancelRegistration(eventId);
-            await this.render();
+            await this.loadData();
           } catch (err) {
             alert((err as Error).message);
-            (btn as HTMLButtonElement).disabled = false;
+            button.disabled = false;
+            button.textContent = prevText;
           }
         });
       });
-    } catch (err) {
-      this.innerHTML = `<div class="cr-alert cr-alert-error">${escapeHtml((err as Error).message)}</div>`;
+    }
+
+    const gridWrapEl = this.querySelector<HTMLElement>("[data-cr-month-grid]");
+    if (gridWrapEl) {
+      gridWrapEl.innerHTML = showGrid ? this.renderMonthlyGrid(filtered, this.auth.user) : "";
+
+      gridWrapEl.querySelector("[data-prev-month]")?.addEventListener("click", () => {
+        this.gridMonthOffset -= 1;
+        this.renderView();
+      });
+
+      gridWrapEl.querySelector("[data-next-month]")?.addEventListener("click", () => {
+        this.gridMonthOffset += 1;
+        this.renderView();
+      });
+
+      gridWrapEl.querySelectorAll("[data-open-signin]").forEach((btn) => {
+        btn.addEventListener("click", () => openLoginModal());
+      });
     }
   }
 
@@ -438,11 +530,11 @@ class CrCalendarElement extends HTMLElement {
         window.location.href = toSafeCheckoutTarget(res.checkoutUrl);
         return;
       }
-      await this.render();
+      await this.loadData();
     } catch (err) {
       alert((err as Error).message);
       btn.disabled = false;
-      await this.render();
+      await this.loadData();
     }
   }
 
@@ -471,7 +563,7 @@ class CrCalendarElement extends HTMLElement {
       actionHtml = `
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <span class="cr-badge cr-badge-active">&#10003; Registered</span>
-          <button type="button" class="cr-btn cr-btn-outline" style="padding:6px 12px;font-size:13px;" data-cancel="${ev.id}">Cancel</button>
+          <button type="button" class="cr-btn cr-btn-outline" style="padding:6px 12px;font-size:13px;" data-cancel="${ev.id}">Unregister</button>
         </div>
       `;
     } else if (reg && reg.status === "waitlisted") {

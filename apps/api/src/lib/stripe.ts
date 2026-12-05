@@ -48,7 +48,7 @@ export function createBillingProvider(config: AppConfig): BillingProvider {
     async createMembershipCheckout(params) {
       if (!stripe) {
         const sessionId = `mock_cs_mem_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-        const checkoutUrl = `${config.APP_URL}/api/v1/billing/mock-checkout/${sessionId}?redirect=${encodeURIComponent(params.successUrl)}`;
+        const checkoutUrl = `${config.APP_URL}/api/v1/billing/mock-checkout/${sessionId}?redirect=${encodeURIComponent(params.successUrl)}&cancel=${encodeURIComponent(params.cancelUrl)}`;
         return { sessionId, checkoutUrl, mode: "mock" };
       }
 
@@ -88,7 +88,7 @@ export function createBillingProvider(config: AppConfig): BillingProvider {
     async createEventCheckout(params) {
       if (!stripe) {
         const sessionId = `mock_cs_evt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-        const checkoutUrl = `${config.APP_URL}/api/v1/billing/mock-checkout/${sessionId}?redirect=${encodeURIComponent(params.successUrl)}`;
+        const checkoutUrl = `${config.APP_URL}/api/v1/billing/mock-checkout/${sessionId}?redirect=${encodeURIComponent(params.successUrl)}&cancel=${encodeURIComponent(params.cancelUrl)}`;
         return { sessionId, checkoutUrl, mode: "mock" };
       }
 

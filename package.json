@@ -2,7 +2,7 @@
   "name": "clubroster",
   "version": "0.1.0",
   "private": true,
-  "description": "Minimal, open-source, self-hosted club management backend, SDK, and admin/coach console.",
+  "description": "Open-source, self-hosted club management for the modern agent era.",
   "license": "MIT",
   "packageManager": "pnpm@12.21.0",
   "scripts": {

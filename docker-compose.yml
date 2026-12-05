@@ -1,0 +1,44 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: clubroster
+      POSTGRES_USER: clubroster
+      POSTGRES_PASSWORD: clubroster
+    volumes:
+      - local_demo_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U clubroster -d clubroster"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  clubroster:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "3000:3000"
+    environment:
+      NODE_ENV: development
+      PORT: "3000"
+      HOST: 0.0.0.0
+      APP_URL: http://localhost:3000
+      CLUB_NAME: The Demo Club
+      CLUB_SHORT_NAME: TDC
+      CLUB_DOMAIN: localhost
+      DATABASE_URL: postgres://clubroster:clubroster@postgres:5432/clubroster
+      EMAIL_PROVIDER: console
+      SERVE_DEMO_SITE: "true"
+      STATIC_SITE_DIR: /app/examples/demo-club
+      CONSOLE_DIST_DIR: /app/apps/console/dist
+      SDK_DIST_DIR: /app/packages/sdk/dist
+    volumes:
+      - ./examples/demo-club:/app/examples/demo-club:ro
+    command: ["sh", "-c", "node dist/seed.js && node dist/server.js"]
+
+volumes:
+  local_demo_pgdata:

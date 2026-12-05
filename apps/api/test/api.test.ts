@@ -123,7 +123,7 @@ describe("ClubRoster API End-to-End Integration", () => {
       method: "POST",
       url: "/api/v1/auth/api-keys",
       headers: { cookie: admin.cookie },
-      payload: { name: "SVTC Migration Script" },
+      payload: { name: "Member Migration Script" },
     });
     expect(keyRes.statusCode).toBe(201);
     const apiKey = keyRes.json().apiKey as string;

@@ -150,7 +150,7 @@ docker compose -f deploy/docker-compose.yml exec backup /usr/local/bin/backup.sh
    openssl rand -hex 24   # use for POSTGRES_PASSWORD
    ```
    Set `CLUB_NAME`, `CLUB_SHORT_NAME`, `CLUB_DOMAIN`, `APP_URL=https://yourclub.org`, Stripe keys, Email keys, and Backup settings.
-3. Point `CLUB_SITE_DIR` in `.env` at your club's own static HTML directory (for example, a separate Git repo cloned to `/home/deploy/svtc-website/site` — or leave default `../examples/demo-club` while testing).
+3. Point `CLUB_SITE_DIR` in `.env` at your club's own static HTML directory (for example, a separate Git repo cloned to `/home/deploy/myclub-website/site` — or leave default `../examples/demo-club` while testing).
 4. Deploy:
    ```bash
    ./deploy/scripts/deploy.sh
@@ -175,10 +175,10 @@ docker compose -f deploy/docker-compose.yml exec backup /usr/local/bin/backup.sh
 
 ## 7. Building Your Club's Custom Website (Separate Repo Pattern)
 
-Keep your real club's HTML in its **own small Git repo** (e.g., `svtc-website`) so you never have to fork ClubRoster:
+Keep your real club's HTML in its **own small Git repo** (e.g., `myclub-website`) so you never have to fork ClubRoster:
 
 ```text
-svtc-website/
+myclub-website/
 ├── index.html
 ├── about.html
 ├── calendar.html
@@ -189,15 +189,15 @@ svtc-website/
 └── assets/logo.png
 ```
 
-Copy `examples/demo-club/` as a starting template, give your AI coding agent `docs/HTML_GUIDELINES.md` + `AGENTS.md`, and deploy HTML edits simply by running `git pull` inside `/home/deploy/svtc-website` on the VM (Caddy serves the updated HTML instantly with zero downtime!).
+Copy `examples/demo-club/` as a starting template, give your AI coding agent `docs/HTML_GUIDELINES.md` + `AGENTS.md`, and deploy HTML edits simply by running `git pull` inside `/home/deploy/myclub-website` on the VM (Caddy serves the updated HTML instantly with zero downtime!).
 
 ---
 
-## 8. Migrating Members from ClubExpress (Using an LLM + Admin API)
+## 8. Migrating Existing Members (Using an LLM + Admin API)
 
 ClubRoster intentionally omits a brittle CSV importer UI. Instead:
-1. Export your members CSV from ClubExpress (`Control Panel → Club → Data Export`).
-2. In ClubRoster `/admin → API Keys`, create a temporary key (e.g., `"ClubExpress Migration"`).
+1. Export your existing members CSV from your current club platform.
+2. In ClubRoster `/admin → API Keys`, create a temporary key (e.g., `"Member Migration"`).
 3. Inspect the OpenAPI spec at `https://yourclub.org/api/openapi.json` (specifically `POST /api/v1/admin/members`, which is **idempotent by email** — safe to re-run!).
-4. Have an LLM write a 30-line Node/Python script to read your ClubExpress CSV and `POST` each active/expired member (including custom fields like USAT # and emergency contact, plus expiration dates) with header `X-API-Key: cr_live_...`.
+4. Have an LLM write a 30-line Node/Python script to read your exported CSV and `POST` each active/expired member (including custom fields like emergency contact or league IDs, plus expiration dates) with header `X-API-Key: cr_live_...`.
 5. Revoke the temporary API key once migration is verified.

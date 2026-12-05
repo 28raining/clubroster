@@ -432,7 +432,7 @@ export function registerCommsRoutes(
     },
   );
 
-  // Email bounce webhook (replaces ClubExpress "Bad Emails")
+  // Email bounce webhook (flags undeliverable member emails automatically)
   app.post(
     "/api/v1/comms/webhooks/bounce",
     {

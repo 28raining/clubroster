@@ -283,13 +283,31 @@ export function registerBillingRoutes(
     },
   );
 
-  // Built-in local dev / demo mock checkout completion route (disabled when live Stripe key is configured)
+  const toSafeRedirectPath = (raw: string | undefined, fallback: string): string => {
+    if (!raw) return fallback;
+    if (raw.startsWith("/") && !raw.startsWith("//")) return raw;
+    try {
+      const parsed = new URL(raw);
+      return `${parsed.pathname}${parsed.search}`;
+    } catch {
+      return fallback;
+    }
+  };
+
+  const escapeHtml = (str: string): string =>
+    str
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+
+  // Built-in local dev / demo mock checkout screen & completion routes (disabled when live Stripe key is configured)
   app.get(
     "/api/v1/billing/mock-checkout/:sessionId",
     {
       schema: {
         tags: ["billing"],
-        summary: "Complete a local mock checkout session (active only when STRIPE_SECRET_KEY is not set)",
+        summary: "Render local mock checkout page in browser, or auto-complete for JSON API clients (active only when STRIPE_SECRET_KEY is not set)",
       },
     },
     async (req, reply) => {
@@ -298,7 +316,146 @@ export function registerBillingRoutes(
       }
 
       const { sessionId } = req.params as { sessionId: string };
-      const redirect = (req.query as { redirect?: string }).redirect;
+      const query = req.query as { redirect?: string; cancel?: string };
+      const wantsHtml =
+        (req.headers.accept ?? "").includes("text/html") || Boolean(query.redirect);
+
+      if (wantsHtml) {
+        const [tx] = await db
+          .select()
+          .from(transactions)
+          .where(eq(transactions.stripeSessionId, sessionId))
+          .limit(1);
+
+        if (!tx) {
+          return reply.code(404).send({ error: "Mock checkout session not found" });
+        }
+
+        const [payer] = tx.userId
+          ? await db.select().from(users).where(eq(users.id, tx.userId)).limit(1)
+          : [];
+
+        const defaultReturn = tx.type === "membership" ? "/members.html?joined=1" : "/calendar.html";
+        const defaultCancel = tx.type === "membership" ? "/join.html" : "/calendar.html";
+        const successPath = toSafeRedirectPath(query.redirect, defaultReturn);
+        const cancelPath = toSafeRedirectPath(query.cancel, defaultCancel);
+        const amountStr = `$${(tx.amountCents / 100).toFixed(2)}`;
+        const alreadyPaid = tx.status === "succeeded";
+
+        reply.type("text/html; charset=utf-8");
+        return reply.send(`<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Test Checkout — ${escapeHtml(config.CLUB_NAME)}</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f8fafc; color: #0f172a; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px 16px; }
+    .card { width: 100%; max-width: 460px; background: #fff; border: 1px solid #e2e8f0; border-radius: 16px; box-shadow: 0 12px 32px rgba(15,23,42,0.08); overflow: hidden; }
+    .banner { background: #fef3c7; color: #92400e; border-bottom: 1px solid #fde68a; padding: 10px 20px; font-size: 12px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; display: flex; justify-content: space-between; align-items: center; }
+    .body { padding: 24px; display: grid; gap: 18px; }
+    .club { font-size: 13px; font-weight: 600; color: #64748b; }
+    .amount { font-size: 34px; font-weight: 800; letter-spacing: -0.02em; margin: 4px 0 0; }
+    .summary { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 14px; display: grid; gap: 8px; font-size: 14px; }
+    .row { display: flex; justify-content: space-between; gap: 12px; }
+    .muted { color: #64748b; }
+    .card-box { border: 1px solid #cbd5e1; border-radius: 10px; padding: 12px 14px; background: #fff; display: grid; gap: 6px; font-size: 14px; }
+    .btn { width: 100%; padding: 12px 16px; border-radius: 10px; border: 0; background: #0284c7; color: #fff; font-weight: 700; font-size: 15px; cursor: pointer; text-align: center; text-decoration: none; display: inline-block; }
+    .btn:hover { opacity: 0.94; }
+    .btn:disabled { opacity: 0.6; cursor: not-allowed; }
+    .btn-outline { background: transparent; color: #475569; border: 1px solid #cbd5e1; font-weight: 600; font-size: 14px; }
+    .note { font-size: 12px; color: #64748b; line-height: 1.5; margin: 0; }
+    .err { background: #fef2f2; color: #991b1b; border: 1px solid #fecaca; border-radius: 8px; padding: 10px 12px; font-size: 13px; display: none; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="banner">
+      <span>Local Dev &bull; Mock Checkout</span>
+      <span>No Real Charge</span>
+    </div>
+    <div class="body">
+      <div>
+        <div class="club">${escapeHtml(config.CLUB_NAME)}</div>
+        <div class="amount">${escapeHtml(amountStr)} <span style="font-size:15px;font-weight:600;color:#64748b;">USD</span></div>
+      </div>
+
+      <div class="summary">
+        <div class="row">
+          <span class="muted">Item</span>
+          <strong style="text-align:right;">${escapeHtml(tx.description)}</strong>
+        </div>
+        ${payer ? `<div class="row"><span class="muted">Account</span><span>${escapeHtml(payer.email)}</span></div>` : ""}
+        <div class="row">
+          <span class="muted">Total due</span>
+          <strong>${escapeHtml(amountStr)}</strong>
+        </div>
+      </div>
+
+      ${
+        alreadyPaid
+          ? `
+        <div style="background:#f0fdf4;border:1px solid #bbf7d0;color:#166534;border-radius:10px;padding:12px 14px;font-size:14px;font-weight:600;">
+          &#10003; This payment has already been completed.
+        </div>
+        <a class="btn" href="${escapeHtml(successPath)}">Return to Site</a>
+      `
+          : `
+        <div class="card-box">
+          <div style="font-size:12px;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:0.04em;">Simulated Test Card</div>
+          <div style="display:flex;justify-content:space-between;font-family:ui-monospace,monospace;">
+            <span>VISA &bull;&bull;&bull;&bull; &bull;&bull;&bull;&bull; &bull;&bull;&bull;&bull; 4242</span>
+            <span class="muted">12/30 &bull; 424</span>
+          </div>
+        </div>
+
+        <div id="err" class="err"></div>
+
+        <div style="display:grid;gap:10px;">
+          <button type="button" id="pay-btn" class="btn">Pay ${escapeHtml(amountStr)} (Simulate Success)</button>
+          <a class="btn btn-outline" href="${escapeHtml(cancelPath)}">Cancel &amp; Return</a>
+        </div>
+
+        <p class="note">
+          <code>STRIPE_SECRET_KEY</code> is not set in <code>.env</code>, so ClubRoster shows this local mock checkout screen. Add a Stripe test or live key to use real Stripe Checkout.
+        </p>
+      `
+      }
+    </div>
+  </div>
+
+  <script>
+    const payBtn = document.getElementById("pay-btn");
+    const errEl = document.getElementById("err");
+    if (payBtn) {
+      payBtn.addEventListener("click", async () => {
+        payBtn.disabled = true;
+        payBtn.textContent = "Processing payment...";
+        if (errEl) errEl.style.display = "none";
+        try {
+          const res = await fetch(${JSON.stringify(`/api/v1/billing/mock-checkout/${encodeURIComponent(sessionId)}/complete`)}, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ redirect: ${JSON.stringify(successPath)} }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || "Payment failed");
+          window.location.href = data.redirect || ${JSON.stringify(successPath)};
+        } catch (err) {
+          if (errEl) {
+            errEl.textContent = err.message || "Payment failed";
+            errEl.style.display = "block";
+          }
+          payBtn.disabled = false;
+          payBtn.textContent = ${JSON.stringify(`Pay ${amountStr} (Simulate Success)`)};
+        }
+      });
+    }
+  </script>
+</body>
+</html>`);
+      }
 
       const tx = await fulfillCheckoutSession(
         { db, config, emailSender },
@@ -314,19 +471,47 @@ export function registerBillingRoutes(
         return reply.code(404).send({ error: "Mock checkout session not found" });
       }
 
-      if (redirect) {
-        if (redirect.startsWith("/") && !redirect.startsWith("//")) {
-          return reply.redirect(redirect);
-        }
-        try {
-          const parsed = new URL(redirect);
-          return reply.redirect(`${parsed.pathname}${parsed.search}`);
-        } catch {
-          // ignore malformed redirect
-        }
+      return reply.send({ ok: true, status: "succeeded", transactionId: tx.id });
+    },
+  );
+
+  app.post(
+    "/api/v1/billing/mock-checkout/:sessionId/complete",
+    {
+      schema: {
+        tags: ["billing"],
+        summary: "Complete a local mock checkout session from the mock checkout screen",
+      },
+    },
+    async (req, reply) => {
+      if (billing.isLiveStripe()) {
+        return reply.code(404).send({ error: "Mock checkout is disabled in live Stripe mode." });
       }
 
-      return reply.send({ ok: true, status: "succeeded", transactionId: tx.id });
+      const { sessionId } = req.params as { sessionId: string };
+      const body = (req.body ?? {}) as { redirect?: string };
+
+      const tx = await fulfillCheckoutSession(
+        { db, config, emailSender },
+        {
+          stripeSessionId: sessionId,
+          stripeCustomerId: `mock_cus_${sessionId.slice(-8)}`,
+          stripeSubscriptionId: sessionId.includes("_mem_") ? `mock_sub_${sessionId.slice(-8)}` : null,
+          stripePaymentIntentId: `mock_pi_${sessionId.slice(-8)}`,
+        },
+      );
+
+      if (!tx) {
+        return reply.code(404).send({ error: "Mock checkout session not found" });
+      }
+
+      const fallback = tx.type === "membership" ? "/members.html?joined=1" : "/calendar.html";
+      return reply.send({
+        ok: true,
+        status: "succeeded",
+        transactionId: tx.id,
+        redirect: toSafeRedirectPath(body.redirect, fallback),
+      });
     },
   );
 

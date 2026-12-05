@@ -15,7 +15,7 @@
 3. Customize appearance via `--cr-*` CSS variables rather than modifying `packages/sdk`.
 4. Link coaches to `/coach` and board admins to `/admin`.
 
-## Rules When Migrating Data (e.g., from ClubExpress)
+## Rules When Migrating Data from a Previous Platform
 1. Never add a one-off CSV importer to ClubRoster core.
 2. Generate an Admin API key in `/admin → API Keys`.
 3. Write a small script that reads the exported CSV and calls `POST /api/v1/admin/members` with `X-API-Key: cr_live_...`. That endpoint is idempotent by `email` and accepts `status`, `expiresAt`, `role`, `customFields` (JSONB), and `waiverAcceptedAt`.

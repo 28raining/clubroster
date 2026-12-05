@@ -482,13 +482,13 @@ export function AdminView() {
           <form className="card" onSubmit={(e) => void handleCreateApiKey(e)}>
             <h3 style={{ marginTop: 0 }}>Admin API Keys</h3>
             <p className="muted" style={{ marginTop: 0 }}>
-              Use an Admin API key with an LLM or script (e.g., migrating a ClubExpress CSV into <code>POST /api/v1/admin/members</code>).
+              Use an Admin API key with an LLM or script (e.g., migrating an exported member CSV into <code>POST /api/v1/admin/members</code>).
             </p>
             <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
               <input
                 className="input"
                 style={{ maxWidth: 320 }}
-                placeholder="Key name (e.g., SVTC Migration Script)"
+                placeholder="Key name (e.g., Member Migration Script)"
                 value={newKeyName}
                 onChange={(e) => setNewKeyName(e.target.value)}
                 required
