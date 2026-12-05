@@ -1,34 +1,18 @@
 services:
-  postgres:
-    image: postgres:16-alpine
-    restart: unless-stopped
-    environment:
-      POSTGRES_DB: clubroster
-      POSTGRES_USER: clubroster
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-clubroster-change-me}
-    volumes:
-      - pgdata:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U clubroster -d clubroster"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-
   api:
     build:
       context: ..
       dockerfile: apps/api/Dockerfile
     restart: unless-stopped
-    depends_on:
-      postgres:
-        condition: service_healthy
     env_file:
       - ../.env
     environment:
       NODE_ENV: production
-      PORT: 3000
+      PORT: "3000"
       SERVE_DEMO_SITE: "false"
-      DATABASE_URL: postgres://clubroster:${POSTGRES_PASSWORD:-clubroster-change-me}@postgres:5432/clubroster
+      DATABASE_URL: file:/app/data/clubroster.db
+    volumes:
+      - clubroster_data:/app/data
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/api/v1/health || exit 1"]
       interval: 15s
@@ -52,27 +36,27 @@ services:
       - caddy_config:/config
 
   backup:
-    image: postgres:16-alpine
+    image: alpine:3.21
     restart: unless-stopped
     depends_on:
-      postgres:
-        condition: service_healthy
+      - api
     env_file:
       - ../.env
     environment:
-      DATABASE_URL: postgres://clubroster:${POSTGRES_PASSWORD:-clubroster-change-me}@postgres:5432/clubroster
+      SQLITE_DB_PATH: /app/data/clubroster.db
       BACKUP_DIR: /backups
     volumes:
+      - clubroster_data:/app/data:ro
       - ./scripts/backup.sh:/usr/local/bin/backup.sh:ro
       - ../backups:/backups
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
-        apk add --no-cache openssl aws-cli >/dev/null 2>&1 || true
+        apk add --no-cache sqlite openssl aws-cli >/dev/null 2>&1 || true
         echo "0 3 * * * /usr/local/bin/backup.sh >> /var/log/backup.log 2>&1" | crontab -
         crond -f -l 8
 
 volumes:
-  pgdata:
+  clubroster_data:
   caddy_data:
   caddy_config:

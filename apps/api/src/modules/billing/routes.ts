@@ -1,4 +1,4 @@
-import type { FastifyInstance } from "fastify";
+import type { Hono } from "hono";
 import { desc, eq } from "drizzle-orm";
 import { JoinCheckoutSchema } from "@clubroster/shared";
 import type { Database } from "../../db/index.js";
@@ -14,7 +14,13 @@ import {
   users,
   waiverAcceptances,
 } from "../../db/schema.js";
-import { requireAuth, requireRole } from "../../lib/auth-context.js";
+import {
+  getClientIp,
+  readJsonBody,
+  requireAuth,
+  requireRole,
+  type AppEnv,
+} from "../../lib/auth-context.js";
 import { ensureDefaultMailingSubscriptions } from "../members/routes.js";
 import { logAudit } from "../../lib/audit.js";
 
@@ -110,7 +116,7 @@ async function fulfillCheckoutSession(
 }
 
 export function registerBillingRoutes(
-  app: FastifyInstance,
+  app: Hono<AppEnv>,
   deps: {
     db: Database;
     config: AppConfig;
@@ -120,168 +126,156 @@ export function registerBillingRoutes(
 ) {
   const { db, config, billing, emailSender } = deps;
 
-  app.post(
-    "/api/v1/billing/join",
-    {
-      schema: {
-        tags: ["billing"],
-        summary: "Join or renew club membership with waiver acceptance and Stripe Checkout",
-      },
-    },
-    async (req, reply) => {
-      const parsed = JoinCheckoutSchema.safeParse(req.body);
-      if (!parsed.success) {
-        return reply.code(400).send({ error: "Invalid join request", details: parsed.error.flatten() });
-      }
-      const data = parsed.data;
+  app.post("/api/v1/billing/join", async (c) => {
+    const body = await readJsonBody(c);
+    const parsed = JoinCheckoutSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: "Invalid join request", details: parsed.error.flatten() }, 400);
+    }
+    const data = parsed.data;
 
-      const [memberType] = await db
-        .select()
-        .from(memberTypes)
-        .where(eq(memberTypes.slug, data.memberTypeSlug))
-        .limit(1);
+    const [memberType] = await db
+      .select()
+      .from(memberTypes)
+      .where(eq(memberTypes.slug, data.memberTypeSlug))
+      .limit(1);
 
-      if (!memberType || !memberType.active) {
-        return reply.code(404).send({ error: "Membership type not found" });
-      }
+    if (!memberType || !memberType.active) {
+      return c.json({ error: "Membership type not found" }, 404);
+    }
 
-      // Upsert user record
-      const [existingUser] = await db.select().from(users).where(eq(users.email, data.email)).limit(1);
-      let userId: string;
-      let stripeCustomerId: string | null = existingUser?.stripeCustomerId ?? null;
+    const [existingUser] = await db.select().from(users).where(eq(users.email, data.email)).limit(1);
+    let userId: string;
+    const stripeCustomerId: string | null = existingUser?.stripeCustomerId ?? null;
 
-      if (existingUser) {
-        userId = existingUser.id;
-        await db
-          .update(users)
-          .set({
-            firstName: data.firstName,
-            lastName: data.lastName,
-            phone: data.phone ?? existingUser.phone,
-            customFields: data.customFields
-              ? { ...existingUser.customFields, ...data.customFields }
-              : existingUser.customFields,
-            updatedAt: new Date(),
-          })
-          .where(eq(users.id, existingUser.id));
-      } else {
-        const [inserted] = await db
-          .insert(users)
-          .values({
-            email: data.email,
-            firstName: data.firstName,
-            lastName: data.lastName,
-            phone: data.phone ?? null,
-            role: "member",
-            customFields: data.customFields ?? {},
-          })
-          .returning();
-        userId = inserted.id;
-      }
-
-      // Record timestamped waiver acceptance
-      await db.insert(waiverAcceptances).values({
-        userId,
-        waiverVersion: data.waiverVersion,
-        ipAddress: req.ip,
-      });
-
-      const isFreeTier = memberType.priceCents === 0;
-      const now = new Date();
-      const nextYear = new Date(now.getTime() + 1000 * 60 * 60 * 24 * 365);
-
+    if (existingUser) {
+      userId = existingUser.id;
       await db
-        .insert(memberships)
+        .update(users)
+        .set({
+          firstName: data.firstName,
+          lastName: data.lastName,
+          phone: data.phone ?? existingUser.phone,
+          customFields: data.customFields
+            ? { ...existingUser.customFields, ...data.customFields }
+            : existingUser.customFields,
+          updatedAt: new Date(),
+        })
+        .where(eq(users.id, existingUser.id));
+    } else {
+      const [inserted] = await db
+        .insert(users)
         .values({
-          userId,
+          email: data.email,
+          firstName: data.firstName,
+          lastName: data.lastName,
+          phone: data.phone ?? null,
+          role: "member",
+          customFields: data.customFields ?? {},
+        })
+        .returning();
+      userId = inserted.id;
+    }
+
+    await db.insert(waiverAcceptances).values({
+      userId,
+      waiverVersion: data.waiverVersion,
+      ipAddress: getClientIp(c),
+    });
+
+    const isFreeTier = memberType.priceCents === 0;
+    const now = new Date();
+    const nextYear = new Date(now.getTime() + 1000 * 60 * 60 * 24 * 365);
+
+    await db
+      .insert(memberships)
+      .values({
+        userId,
+        memberTypeId: memberType.id,
+        status: isFreeTier ? "active" : "pending",
+        startsAt: isFreeTier ? now : null,
+        expiresAt: isFreeTier ? nextYear : null,
+      })
+      .onConflictDoUpdate({
+        target: memberships.userId,
+        set: {
           memberTypeId: memberType.id,
           status: isFreeTier ? "active" : "pending",
-          startsAt: isFreeTier ? now : null,
-          expiresAt: isFreeTier ? nextYear : null,
-        })
-        .onConflictDoUpdate({
-          target: memberships.userId,
-          set: {
-            memberTypeId: memberType.id,
-            status: isFreeTier ? "active" : "pending",
-            updatedAt: now,
-          },
-        });
+          updatedAt: now,
+        },
+      });
 
-      if (isFreeTier) {
-        await ensureDefaultMailingSubscriptions(db, userId);
-        return reply.code(201).send({
+    if (isFreeTier) {
+      await ensureDefaultMailingSubscriptions(db, userId);
+      return c.json(
+        {
           ok: true,
           status: "active",
           checkoutUrl: null,
-        });
-      }
-
-      const successUrl = data.successUrl ?? `${config.APP_URL}/members.html?joined=1`;
-      const cancelUrl = data.cancelUrl ?? `${config.APP_URL}/join.html`;
-
-      const checkout = await billing.createMembershipCheckout({
-        email: data.email,
-        memberTypeName: memberType.name,
-        priceCents: memberType.priceCents,
-        billingInterval: memberType.billingInterval,
-        stripePriceId: memberType.stripePriceId,
-        stripeCustomerId,
-        promoCode: data.promoCode,
-        metadata: {
-          kind: "membership",
-          userId,
-          memberTypeSlug: memberType.slug,
         },
-        successUrl,
-        cancelUrl,
-      });
+        201,
+      );
+    }
 
-      await db.insert(transactions).values({
+    const successUrl = data.successUrl ?? `${config.APP_URL}/members.html?joined=1`;
+    const cancelUrl = data.cancelUrl ?? `${config.APP_URL}/join.html`;
+
+    const checkout = await billing.createMembershipCheckout({
+      email: data.email,
+      memberTypeName: memberType.name,
+      priceCents: memberType.priceCents,
+      billingInterval: memberType.billingInterval,
+      stripePriceId: memberType.stripePriceId,
+      stripeCustomerId,
+      promoCode: data.promoCode,
+      metadata: {
+        kind: "membership",
         userId,
-        type: "membership",
-        amountCents: memberType.priceCents,
-        status: "pending",
-        stripeSessionId: checkout.sessionId,
-        description: `Membership: ${memberType.name}`,
-      });
+        memberTypeSlug: memberType.slug,
+      },
+      successUrl,
+      cancelUrl,
+    });
 
-      return reply.code(201).send({
+    await db.insert(transactions).values({
+      userId,
+      type: "membership",
+      amountCents: memberType.priceCents,
+      status: "pending",
+      stripeSessionId: checkout.sessionId,
+      description: `Membership: ${memberType.name}`,
+    });
+
+    return c.json(
+      {
         ok: true,
         status: "pending_payment",
         checkoutUrl: checkout.checkoutUrl,
         checkoutMode: checkout.mode,
         sessionId: checkout.sessionId,
-      });
-    },
-  );
-
-  app.post(
-    "/api/v1/billing/portal",
-    {
-      schema: {
-        tags: ["billing"],
-        summary: "Create a Stripe Customer Portal link for the signed-in member",
       },
-    },
-    async (req, reply) => {
-      const actor = requireAuth(req, reply);
-      if (!actor) return;
+      201,
+    );
+  });
 
-      const [user] = await db.select().from(users).where(eq(users.id, actor.userId)).limit(1);
-      if (!user) return reply.code(404).send({ error: "User not found" });
+  app.post("/api/v1/billing/portal", async (c) => {
+    const auth = requireAuth(c);
+    if ("error" in auth) return auth.error;
+    const { actor } = auth;
 
-      if (billing.isLiveStripe() && !user.stripeCustomerId) {
-        return reply.code(400).send({ error: "No Stripe billing profile found for this account." });
-      }
+    const [user] = await db.select().from(users).where(eq(users.id, actor.userId)).limit(1);
+    if (!user) return c.json({ error: "User not found" }, 404);
 
-      const portal = await billing.createPortalSession({
-        stripeCustomerId: user.stripeCustomerId ?? "mock_cus",
-        returnUrl: `${config.APP_URL}/members.html`,
-      });
-      return reply.send({ url: portal.url });
-    },
-  );
+    if (billing.isLiveStripe() && !user.stripeCustomerId) {
+      return c.json({ error: "No Stripe billing profile found for this account." }, 400);
+    }
+
+    const portal = await billing.createPortalSession({
+      stripeCustomerId: user.stripeCustomerId ?? "mock_cus",
+      returnUrl: `${config.APP_URL}/members.html`,
+    });
+    return c.json({ url: portal.url });
+  });
 
   const toSafeRedirectPath = (raw: string | undefined, fallback: string): string => {
     if (!raw) return fallback;
@@ -301,49 +295,40 @@ export function registerBillingRoutes(
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;");
 
-  // Built-in local dev / demo mock checkout screen & completion routes (disabled when live Stripe key is configured)
-  app.get(
-    "/api/v1/billing/mock-checkout/:sessionId",
-    {
-      schema: {
-        tags: ["billing"],
-        summary: "Render local mock checkout page in browser, or auto-complete for JSON API clients (active only when STRIPE_SECRET_KEY is not set)",
-      },
-    },
-    async (req, reply) => {
-      if (billing.isLiveStripe()) {
-        return reply.code(404).send({ error: "Mock checkout is disabled in live Stripe mode." });
+  app.get("/api/v1/billing/mock-checkout/:sessionId", async (c) => {
+    if (billing.isLiveStripe()) {
+      return c.json({ error: "Mock checkout is disabled in live Stripe mode." }, 404);
+    }
+
+    const sessionId = c.req.param("sessionId");
+    const redirect = c.req.query("redirect");
+    const cancel = c.req.query("cancel");
+    const wantsHtml =
+      (c.req.header("accept") ?? "").includes("text/html") || Boolean(redirect);
+
+    if (wantsHtml) {
+      const [tx] = await db
+        .select()
+        .from(transactions)
+        .where(eq(transactions.stripeSessionId, sessionId))
+        .limit(1);
+
+      if (!tx) {
+        return c.json({ error: "Mock checkout session not found" }, 404);
       }
 
-      const { sessionId } = req.params as { sessionId: string };
-      const query = req.query as { redirect?: string; cancel?: string };
-      const wantsHtml =
-        (req.headers.accept ?? "").includes("text/html") || Boolean(query.redirect);
+      const [payer] = tx.userId
+        ? await db.select().from(users).where(eq(users.id, tx.userId)).limit(1)
+        : [];
 
-      if (wantsHtml) {
-        const [tx] = await db
-          .select()
-          .from(transactions)
-          .where(eq(transactions.stripeSessionId, sessionId))
-          .limit(1);
+      const defaultReturn = tx.type === "membership" ? "/members.html?joined=1" : "/calendar.html";
+      const defaultCancel = tx.type === "membership" ? "/join.html" : "/calendar.html";
+      const successPath = toSafeRedirectPath(redirect, defaultReturn);
+      const cancelPath = toSafeRedirectPath(cancel, defaultCancel);
+      const amountStr = `$${(tx.amountCents / 100).toFixed(2)}`;
+      const alreadyPaid = tx.status === "succeeded";
 
-        if (!tx) {
-          return reply.code(404).send({ error: "Mock checkout session not found" });
-        }
-
-        const [payer] = tx.userId
-          ? await db.select().from(users).where(eq(users.id, tx.userId)).limit(1)
-          : [];
-
-        const defaultReturn = tx.type === "membership" ? "/members.html?joined=1" : "/calendar.html";
-        const defaultCancel = tx.type === "membership" ? "/join.html" : "/calendar.html";
-        const successPath = toSafeRedirectPath(query.redirect, defaultReturn);
-        const cancelPath = toSafeRedirectPath(query.cancel, defaultCancel);
-        const amountStr = `$${(tx.amountCents / 100).toFixed(2)}`;
-        const alreadyPaid = tx.status === "succeeded";
-
-        reply.type("text/html; charset=utf-8");
-        return reply.send(`<!doctype html>
+      return c.html(`<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
@@ -372,7 +357,7 @@ export function registerBillingRoutes(
 <body>
   <div class="card">
     <div class="banner">
-      <span>Local Dev &bull; Mock Checkout</span>
+      <span>Demo &bull; Mock Checkout</span>
       <span>No Real Charge</span>
     </div>
     <div class="body">
@@ -418,7 +403,7 @@ export function registerBillingRoutes(
         </div>
 
         <p class="note">
-          <code>STRIPE_SECRET_KEY</code> is not set in <code>.env</code>, so ClubRoster shows this local mock checkout screen. Add a Stripe test or live key to use real Stripe Checkout.
+          <code>STRIPE_SECRET_KEY</code> is not set, so ClubRoster shows this mock checkout screen. Add a Stripe test or live key to use real Stripe Checkout.
         </p>
       `
       }
@@ -455,183 +440,154 @@ export function registerBillingRoutes(
   </script>
 </body>
 </html>`);
-      }
+    }
 
-      const tx = await fulfillCheckoutSession(
+    const tx = await fulfillCheckoutSession(
+      { db, config, emailSender },
+      {
+        stripeSessionId: sessionId,
+        stripeCustomerId: `mock_cus_${sessionId.slice(-8)}`,
+        stripeSubscriptionId: sessionId.includes("_mem_") ? `mock_sub_${sessionId.slice(-8)}` : null,
+        stripePaymentIntentId: `mock_pi_${sessionId.slice(-8)}`,
+      },
+    );
+
+    if (!tx) {
+      return c.json({ error: "Mock checkout session not found" }, 404);
+    }
+
+    return c.json({ ok: true, status: "succeeded", transactionId: tx.id });
+  });
+
+  app.post("/api/v1/billing/mock-checkout/:sessionId/complete", async (c) => {
+    if (billing.isLiveStripe()) {
+      return c.json({ error: "Mock checkout is disabled in live Stripe mode." }, 404);
+    }
+
+    const sessionId = c.req.param("sessionId");
+    const body = await readJsonBody<{ redirect?: string }>(c);
+
+    const tx = await fulfillCheckoutSession(
+      { db, config, emailSender },
+      {
+        stripeSessionId: sessionId,
+        stripeCustomerId: `mock_cus_${sessionId.slice(-8)}`,
+        stripeSubscriptionId: sessionId.includes("_mem_") ? `mock_sub_${sessionId.slice(-8)}` : null,
+        stripePaymentIntentId: `mock_pi_${sessionId.slice(-8)}`,
+      },
+    );
+
+    if (!tx) {
+      return c.json({ error: "Mock checkout session not found" }, 404);
+    }
+
+    const fallback = tx.type === "membership" ? "/members.html?joined=1" : "/calendar.html";
+    return c.json({
+      ok: true,
+      status: "succeeded",
+      transactionId: tx.id,
+      redirect: toSafeRedirectPath(body.redirect, fallback),
+    });
+  });
+
+  app.post("/api/v1/billing/webhook", async (c) => {
+    const signature = c.req.header("stripe-signature");
+    if (!signature) {
+      return c.json({ error: "Missing stripe-signature header" }, 400);
+    }
+
+    const raw = await c.req.text();
+    if (!raw) {
+      return c.json({ error: "Missing raw request body" }, 400);
+    }
+
+    let event;
+    try {
+      event = await billing.verifyWebhookEvent(raw, signature);
+    } catch (err) {
+      return c.json(
+        { error: `Webhook signature verification failed: ${(err as Error).message}` },
+        400,
+      );
+    }
+    if (!event) {
+      return c.json({ error: "Stripe webhook secret is not configured" }, 400);
+    }
+
+    if (event.type === "checkout.session.completed") {
+      const session = event.data.object as {
+        id: string;
+        customer?: string | null;
+        subscription?: string | null;
+        payment_intent?: string | null;
+      };
+      await fulfillCheckoutSession(
         { db, config, emailSender },
         {
-          stripeSessionId: sessionId,
-          stripeCustomerId: `mock_cus_${sessionId.slice(-8)}`,
-          stripeSubscriptionId: sessionId.includes("_mem_") ? `mock_sub_${sessionId.slice(-8)}` : null,
-          stripePaymentIntentId: `mock_pi_${sessionId.slice(-8)}`,
+          stripeSessionId: session.id,
+          stripeCustomerId: typeof session.customer === "string" ? session.customer : null,
+          stripeSubscriptionId:
+            typeof session.subscription === "string" ? session.subscription : null,
+          stripePaymentIntentId:
+            typeof session.payment_intent === "string" ? session.payment_intent : null,
         },
       );
-
-      if (!tx) {
-        return reply.code(404).send({ error: "Mock checkout session not found" });
-      }
-
-      return reply.send({ ok: true, status: "succeeded", transactionId: tx.id });
-    },
-  );
-
-  app.post(
-    "/api/v1/billing/mock-checkout/:sessionId/complete",
-    {
-      schema: {
-        tags: ["billing"],
-        summary: "Complete a local mock checkout session from the mock checkout screen",
-      },
-    },
-    async (req, reply) => {
-      if (billing.isLiveStripe()) {
-        return reply.code(404).send({ error: "Mock checkout is disabled in live Stripe mode." });
-      }
-
-      const { sessionId } = req.params as { sessionId: string };
-      const body = (req.body ?? {}) as { redirect?: string };
-
-      const tx = await fulfillCheckoutSession(
-        { db, config, emailSender },
-        {
-          stripeSessionId: sessionId,
-          stripeCustomerId: `mock_cus_${sessionId.slice(-8)}`,
-          stripeSubscriptionId: sessionId.includes("_mem_") ? `mock_sub_${sessionId.slice(-8)}` : null,
-          stripePaymentIntentId: `mock_pi_${sessionId.slice(-8)}`,
-        },
-      );
-
-      if (!tx) {
-        return reply.code(404).send({ error: "Mock checkout session not found" });
-      }
-
-      const fallback = tx.type === "membership" ? "/members.html?joined=1" : "/calendar.html";
-      return reply.send({
-        ok: true,
-        status: "succeeded",
-        transactionId: tx.id,
-        redirect: toSafeRedirectPath(body.redirect, fallback),
-      });
-    },
-  );
-
-  // Live Stripe Webhook handler
-  app.post(
-    "/api/v1/billing/webhook",
-    {
-      config: { rawBody: true },
-      schema: {
-        tags: ["billing"],
-        summary: "Stripe webhook endpoint for subscription renewals, expirations, and paid sessions",
-      },
-    },
-    async (req, reply) => {
-      const signature = req.headers["stripe-signature"];
-      if (typeof signature !== "string") {
-        return reply.code(400).send({ error: "Missing stripe-signature header" });
-      }
-
-      const raw = (req as unknown as { rawBody?: Buffer }).rawBody;
-      if (!raw) {
-        return reply.code(400).send({ error: "Missing raw request body" });
-      }
-
-      let event;
-      try {
-        event = billing.verifyWebhookEvent(raw, signature);
-      } catch (err) {
-        return reply.code(400).send({ error: `Webhook signature verification failed: ${(err as Error).message}` });
-      }
-      if (!event) {
-        return reply.code(400).send({ error: "Stripe webhook secret is not configured" });
-      }
-
-      if (event.type === "checkout.session.completed") {
-        const session = event.data.object as {
-          id: string;
-          customer?: string | null;
-          subscription?: string | null;
-          payment_intent?: string | null;
-        };
-        await fulfillCheckoutSession(
-          { db, config, emailSender },
-          {
-            stripeSessionId: session.id,
-            stripeCustomerId: typeof session.customer === "string" ? session.customer : null,
-            stripeSubscriptionId:
-              typeof session.subscription === "string" ? session.subscription : null,
-            stripePaymentIntentId:
-              typeof session.payment_intent === "string" ? session.payment_intent : null,
-          },
-        );
-      } else if (
-        event.type === "customer.subscription.deleted" ||
-        event.type === "customer.subscription.updated"
-      ) {
-        const sub = event.data.object as {
-          id: string;
-          status: string;
-          current_period_end?: number;
-        };
-        const mappedStatus =
-          sub.status === "active" || sub.status === "trialing"
-            ? "active"
-            : sub.status === "canceled"
-              ? "canceled"
-              : "expired";
-        await db
-          .update(memberships)
-          .set({
-            status: mappedStatus,
-            expiresAt: sub.current_period_end
-              ? new Date(sub.current_period_end * 1000)
-              : undefined,
-            updatedAt: new Date(),
-          })
-          .where(eq(memberships.stripeSubscriptionId, sub.id));
-      }
-
-      await logAudit(db, {
-        action: `stripe.${event.type}`,
-        targetType: "stripe_event",
-        targetId: event.id,
-      });
-
-      return reply.send({ received: true });
-    },
-  );
-
-  app.get(
-    "/api/v1/admin/transactions",
-    {
-      schema: {
-        tags: ["admin"],
-        summary: "List recent membership and event payment transactions (admin only)",
-      },
-    },
-    async (req, reply) => {
-      const actor = requireRole(req, reply, ["admin"]);
-      if (!actor) return;
-
-      const rows = await db
-        .select({
-          id: transactions.id,
-          type: transactions.type,
-          amountCents: transactions.amountCents,
-          currency: transactions.currency,
-          status: transactions.status,
-          description: transactions.description,
-          createdAt: transactions.createdAt,
-          userEmail: users.email,
-          userFirstName: users.firstName,
-          userLastName: users.lastName,
+    } else if (
+      event.type === "customer.subscription.deleted" ||
+      event.type === "customer.subscription.updated"
+    ) {
+      const sub = event.data.object as {
+        id: string;
+        status: string;
+        current_period_end?: number;
+      };
+      const mappedStatus =
+        sub.status === "active" || sub.status === "trialing"
+          ? "active"
+          : sub.status === "canceled"
+            ? "canceled"
+            : "expired";
+      await db
+        .update(memberships)
+        .set({
+          status: mappedStatus,
+          expiresAt: sub.current_period_end ? new Date(sub.current_period_end * 1000) : undefined,
+          updatedAt: new Date(),
         })
-        .from(transactions)
-        .leftJoin(users, eq(users.id, transactions.userId))
-        .orderBy(desc(transactions.createdAt))
-        .limit(200);
+        .where(eq(memberships.stripeSubscriptionId, sub.id));
+    }
 
-      return reply.send({ transactions: rows });
-    },
-  );
+    await logAudit(db, {
+      action: `stripe.${event.type}`,
+      targetType: "stripe_event",
+      targetId: event.id,
+    });
+
+    return c.json({ received: true });
+  });
+
+  app.get("/api/v1/admin/transactions", async (c) => {
+    const auth = requireRole(c, ["admin"]);
+    if ("error" in auth) return auth.error;
+
+    const rows = await db
+      .select({
+        id: transactions.id,
+        type: transactions.type,
+        amountCents: transactions.amountCents,
+        currency: transactions.currency,
+        status: transactions.status,
+        description: transactions.description,
+        createdAt: transactions.createdAt,
+        userEmail: users.email,
+        userFirstName: users.firstName,
+        userLastName: users.lastName,
+      })
+      .from(transactions)
+      .leftJoin(users, eq(users.id, transactions.userId))
+      .orderBy(desc(transactions.createdAt))
+      .limit(200);
+
+    return c.json({ transactions: rows });
+  });
 }

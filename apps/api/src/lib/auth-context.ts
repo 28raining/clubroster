@@ -1,4 +1,5 @@
-import type { FastifyRequest, FastifyReply } from "fastify";
+import type { Context } from "hono";
+import { getCookie, setCookie } from "hono/cookie";
 import { and, eq, gt, isNull } from "drizzle-orm";
 import type { Database } from "../db/index.js";
 import { apiKeys, memberships, sessions, users } from "../db/schema.js";
@@ -18,13 +19,41 @@ export interface AuthActor {
   viaApiKey?: boolean;
 }
 
-declare module "fastify" {
-  interface FastifyRequest {
+export type AppEnv = {
+  Variables: {
     actor: AuthActor | null;
+  };
+};
+
+export type AppContext = Context<AppEnv>;
+
+export function isSecureCookie(config: AppConfig): boolean {
+  return config.APP_URL.startsWith("https://");
+}
+
+export function getClientIp(c: AppContext): string | null {
+  return (
+    c.req.header("cf-connecting-ip") ??
+    c.req.header("x-forwarded-for")?.split(",")[0]?.trim() ??
+    null
+  );
+}
+
+export async function readJsonBody<T = Record<string, unknown>>(c: AppContext): Promise<T> {
+  try {
+    const text = await c.req.text();
+    if (!text.trim()) return {} as T;
+    return JSON.parse(text) as T;
+  } catch {
+    return {} as T;
   }
 }
 
-async function loadActorByUserId(db: Database, userId: string, viaApiKey = false): Promise<AuthActor | null> {
+async function loadActorByUserId(
+  db: Database,
+  userId: string,
+  viaApiKey = false,
+): Promise<AuthActor | null> {
   const [row] = await db
     .select({
       id: users.id,
@@ -59,20 +88,19 @@ async function loadActorByUserId(db: Database, userId: string, viaApiKey = false
 }
 
 export async function resolveAuthActor(
-  req: FastifyRequest,
-  reply: FastifyReply,
+  c: AppContext,
   db: Database,
   config: AppConfig,
 ): Promise<AuthActor | null> {
+  const authHeader = c.req.header("authorization");
+
   // 1. Admin API key (X-API-Key or Authorization: ApiKey ...)
   const rawApiKey =
-    (typeof req.headers["x-api-key"] === "string" ? req.headers["x-api-key"].trim() : null) ??
-    (req.headers.authorization?.startsWith("ApiKey ")
-      ? req.headers.authorization.slice("ApiKey ".length).trim()
-      : null);
+    c.req.header("x-api-key")?.trim() ??
+    (authHeader?.startsWith("ApiKey ") ? authHeader.slice("ApiKey ".length).trim() : null);
 
   if (rawApiKey) {
-    const keyHash = sha256(rawApiKey);
+    const keyHash = await sha256(rawApiKey);
     const [keyRow] = await db
       .select()
       .from(apiKeys)
@@ -80,10 +108,7 @@ export async function resolveAuthActor(
       .limit(1);
 
     if (keyRow) {
-      await db
-        .update(apiKeys)
-        .set({ lastUsedAt: new Date() })
-        .where(eq(apiKeys.id, keyRow.id));
+      await db.update(apiKeys).set({ lastUsedAt: new Date() }).where(eq(apiKeys.id, keyRow.id));
 
       if (keyRow.createdBy) {
         const actor = await loadActorByUserId(db, keyRow.createdBy, true);
@@ -103,9 +128,9 @@ export async function resolveAuthActor(
   }
 
   // 2. Bearer token (for future iOS/Android apps and programmatic clients)
-  if (req.headers.authorization?.startsWith("Bearer ")) {
-    const token = req.headers.authorization.slice("Bearer ".length).trim();
-    const payload = verifyBearerToken(token, config.JWT_SECRET);
+  if (authHeader?.startsWith("Bearer ")) {
+    const token = authHeader.slice("Bearer ".length).trim();
+    const payload = await verifyBearerToken(token, config.JWT_SECRET);
     if (payload) {
       return loadActorByUserId(db, payload.sub);
     }
@@ -113,9 +138,9 @@ export async function resolveAuthActor(
   }
 
   // 3. Long-lived sliding HTTP-only session cookie
-  const cookieToken = req.cookies?.[SESSION_COOKIE_NAME];
+  const cookieToken = getCookie(c, SESSION_COOKIE_NAME);
   if (cookieToken) {
-    const tokenHash = sha256(cookieToken);
+    const tokenHash = await sha256(cookieToken);
     const now = new Date();
     const [session] = await db
       .select()
@@ -124,17 +149,16 @@ export async function resolveAuthActor(
       .limit(1);
 
     if (session) {
-      // Sliding refresh if older than 24h since last_seen_at
       if (now.getTime() - session.lastSeenAt.getTime() > 1000 * 60 * 60 * 24) {
         const nextExpiry = new Date(now.getTime() + SESSION_TTL_MS);
         await db
           .update(sessions)
           .set({ lastSeenAt: now, expiresAt: nextExpiry })
           .where(eq(sessions.id, session.id));
-        reply.setCookie(SESSION_COOKIE_NAME, cookieToken, {
+        setCookie(c, SESSION_COOKIE_NAME, cookieToken, {
           httpOnly: true,
-          sameSite: "lax",
-          secure: config.NODE_ENV === "production",
+          sameSite: "Lax",
+          secure: isSecureCookie(config),
           path: "/",
           expires: nextExpiry,
         });
@@ -146,24 +170,22 @@ export async function resolveAuthActor(
   return null;
 }
 
-export function requireAuth(req: FastifyRequest, reply: FastifyReply): AuthActor | null {
-  if (!req.actor) {
-    reply.code(401).send({ error: "Authentication required" });
-    return null;
+export function requireAuth(c: AppContext): { actor: AuthActor } | { error: Response } {
+  const actor = c.get("actor");
+  if (!actor) {
+    return { error: c.json({ error: "Authentication required" }, 401) };
   }
-  return req.actor;
+  return { actor };
 }
 
 export function requireRole(
-  req: FastifyRequest,
-  reply: FastifyReply,
+  c: AppContext,
   allowed: Array<AuthActor["role"]>,
-): AuthActor | null {
-  const actor = requireAuth(req, reply);
-  if (!actor) return null;
-  if (!allowed.includes(actor.role)) {
-    reply.code(403).send({ error: `Requires role: ${allowed.join(" or ")}` });
-    return null;
+): { actor: AuthActor } | { error: Response } {
+  const auth = requireAuth(c);
+  if ("error" in auth) return auth;
+  if (!allowed.includes(auth.actor.role)) {
+    return { error: c.json({ error: `Requires role: ${allowed.join(" or ")}` }, 403) };
   }
-  return actor;
+  return auth;
 }

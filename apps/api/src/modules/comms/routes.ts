@@ -1,4 +1,4 @@
-import type { FastifyInstance } from "fastify";
+import type { Hono } from "hono";
 import { and, asc, desc, eq } from "drizzle-orm";
 import { BounceWebhookSchema, ContactFormSchema, CreateAnnouncementSchema } from "@clubroster/shared";
 import type { Database } from "../../db/index.js";
@@ -14,7 +14,7 @@ import {
   memberships,
   users,
 } from "../../db/schema.js";
-import { requireAuth, requireRole } from "../../lib/auth-context.js";
+import { readJsonBody, requireAuth, requireRole, type AppEnv } from "../../lib/auth-context.js";
 import { randomToken } from "../../lib/crypto.js";
 import { logAudit } from "../../lib/audit.js";
 
@@ -156,7 +156,7 @@ export async function dispatchAnnouncement(
 }
 
 export function registerCommsRoutes(
-  app: FastifyInstance,
+  app: Hono<AppEnv>,
   deps: {
     db: Database;
     config: AppConfig;
@@ -166,106 +166,79 @@ export function registerCommsRoutes(
 ) {
   const { db, config, queue } = deps;
 
-  app.get(
-    "/api/v1/comms/lists",
-    {
-      schema: {
-        tags: ["comms"],
-        summary: "List club mailing lists (with current member's subscription status when signed in)",
-      },
-    },
-    async (req, reply) => {
-      const lists = await db.select().from(mailingLists).orderBy(asc(mailingLists.name));
-      if (!req.actor) {
-        return reply.send({ lists: lists.map((l) => ({ ...l, subscribed: null })) });
-      }
+  app.get("/api/v1/comms/lists", async (c) => {
+    const actor = c.get("actor");
+    const lists = await db.select().from(mailingLists).orderBy(asc(mailingLists.name));
+    if (!actor) {
+      return c.json({ lists: lists.map((l) => ({ ...l, subscribed: null })) });
+    }
 
-      const subs = await db
-        .select()
-        .from(mailingListSubscriptions)
-        .where(eq(mailingListSubscriptions.userId, req.actor.userId));
-      const subMap = new Map(subs.map((s) => [s.mailingListId, s.subscribed]));
+    const subs = await db
+      .select()
+      .from(mailingListSubscriptions)
+      .where(eq(mailingListSubscriptions.userId, actor.userId));
+    const subMap = new Map(subs.map((s) => [s.mailingListId, s.subscribed]));
 
-      return reply.send({
-        lists: lists.map((l) => ({
-          ...l,
-          subscribed: subMap.get(l.id) ?? false,
-        })),
+    return c.json({
+      lists: lists.map((l) => ({
+        ...l,
+        subscribed: subMap.get(l.id) ?? false,
+      })),
+    });
+  });
+
+  app.patch("/api/v1/comms/lists/:slug", async (c) => {
+    const auth = requireAuth(c);
+    if ("error" in auth) return auth.error;
+    const { actor } = auth;
+
+    const slug = c.req.param("slug");
+    const { subscribed } = await readJsonBody<{ subscribed?: boolean }>(c);
+    if (typeof subscribed !== "boolean") {
+      return c.json({ error: "Boolean subscribed field is required" }, 400);
+    }
+
+    const [list] = await db.select().from(mailingLists).where(eq(mailingLists.slug, slug)).limit(1);
+    if (!list) return c.json({ error: "Mailing list not found" }, 404);
+
+    await db
+      .insert(mailingListSubscriptions)
+      .values({
+        mailingListId: list.id,
+        userId: actor.userId,
+        subscribed,
+        unsubscribeToken: randomToken(24),
+      })
+      .onConflictDoUpdate({
+        target: [mailingListSubscriptions.mailingListId, mailingListSubscriptions.userId],
+        set: { subscribed, updatedAt: new Date() },
       });
-    },
-  );
 
-  app.patch(
-    "/api/v1/comms/lists/:slug",
-    {
-      schema: {
-        tags: ["comms"],
-        summary: "Subscribe or unsubscribe the signed-in member from a mailing list",
-      },
-    },
-    async (req, reply) => {
-      const actor = requireAuth(req, reply);
-      if (!actor) return;
+    return c.json({ ok: true, slug, subscribed });
+  });
 
-      const { slug } = req.params as { slug: string };
-      const { subscribed } = (req.body ?? {}) as { subscribed?: boolean };
-      if (typeof subscribed !== "boolean") {
-        return reply.code(400).send({ error: "Boolean subscribed field is required" });
-      }
+  app.get("/api/v1/comms/unsubscribe/:token", async (c) => {
+    const token = c.req.param("token");
+    const [sub] = await db
+      .select({
+        id: mailingListSubscriptions.id,
+        listName: mailingLists.name,
+      })
+      .from(mailingListSubscriptions)
+      .innerJoin(mailingLists, eq(mailingLists.id, mailingListSubscriptions.mailingListId))
+      .where(eq(mailingListSubscriptions.unsubscribeToken, token))
+      .limit(1);
 
-      const [list] = await db.select().from(mailingLists).where(eq(mailingLists.slug, slug)).limit(1);
-      if (!list) return reply.code(404).send({ error: "Mailing list not found" });
+    if (!sub) {
+      return c.html("<h1>Unsubscribe link not found</h1>", 404);
+    }
 
-      await db
-        .insert(mailingListSubscriptions)
-        .values({
-          mailingListId: list.id,
-          userId: actor.userId,
-          subscribed,
-          unsubscribeToken: randomToken(24),
-        })
-        .onConflictDoUpdate({
-          target: [mailingListSubscriptions.mailingListId, mailingListSubscriptions.userId],
-          set: { subscribed, updatedAt: new Date() },
-        });
+    await db
+      .update(mailingListSubscriptions)
+      .set({ subscribed: false, updatedAt: new Date() })
+      .where(eq(mailingListSubscriptions.id, sub.id));
 
-      return reply.send({ ok: true, slug, subscribed });
-    },
-  );
-
-  // 1-Click Unsubscribe link included in every mailing list email
-  app.get(
-    "/api/v1/comms/unsubscribe/:token",
-    {
-      schema: {
-        tags: ["comms"],
-        summary: "1-click unsubscribe from a mailing list category (no sign-in required)",
-      },
-    },
-    async (req, reply) => {
-      const { token } = req.params as { token: string };
-      const [sub] = await db
-        .select({
-          id: mailingListSubscriptions.id,
-          listName: mailingLists.name,
-        })
-        .from(mailingListSubscriptions)
-        .innerJoin(mailingLists, eq(mailingLists.id, mailingListSubscriptions.mailingListId))
-        .where(eq(mailingListSubscriptions.unsubscribeToken, token))
-        .limit(1);
-
-      if (!sub) {
-        reply.type("text/html");
-        return reply.code(404).send("<h1>Unsubscribe link not found</h1>");
-      }
-
-      await db
-        .update(mailingListSubscriptions)
-        .set({ subscribed: false, updatedAt: new Date() })
-        .where(eq(mailingListSubscriptions.id, sub.id));
-
-      reply.type("text/html");
-      return reply.send(`<!doctype html>
+    return c.html(`<!doctype html>
 <html lang="en">
 <head><meta charset="utf-8" /><title>Unsubscribed — ${config.CLUB_NAME}</title></head>
 <body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;max-width:520px;margin:64px auto;padding:0 20px;color:#0f172a;">
@@ -274,204 +247,177 @@ export function registerCommsRoutes(
   <p><a href="/">Return to ${config.CLUB_NAME}</a></p>
 </body>
 </html>`);
-    },
-  );
+  });
 
-  app.get(
-    "/api/v1/comms/announcements",
-    {
-      schema: {
-        tags: ["comms"],
-        summary: "List club announcements archive (body hidden until signed in)",
-      },
-    },
-    async (req, reply) => {
-      const isLoggedIn = Boolean(req.actor);
-      const rows = await db
-        .select({
-          id: announcements.id,
-          subject: announcements.subject,
-          bodyMarkdown: announcements.bodyMarkdown,
-          bodyHtml: announcements.bodyHtml,
-          audienceType: announcements.audienceType,
-          isPublicArchive: announcements.isPublicArchive,
-          recipientCount: announcements.recipientCount,
-          sentAt: announcements.sentAt,
-          createdAt: announcements.createdAt,
-        })
-        .from(announcements)
-        .where(isLoggedIn ? undefined : eq(announcements.isPublicArchive, true))
-        .orderBy(desc(announcements.createdAt))
-        .limit(50);
+  app.get("/api/v1/comms/announcements", async (c) => {
+    const isLoggedIn = Boolean(c.get("actor"));
+    const rows = await db
+      .select({
+        id: announcements.id,
+        subject: announcements.subject,
+        bodyMarkdown: announcements.bodyMarkdown,
+        bodyHtml: announcements.bodyHtml,
+        audienceType: announcements.audienceType,
+        isPublicArchive: announcements.isPublicArchive,
+        recipientCount: announcements.recipientCount,
+        sentAt: announcements.sentAt,
+        createdAt: announcements.createdAt,
+      })
+      .from(announcements)
+      .where(isLoggedIn ? undefined : eq(announcements.isPublicArchive, true))
+      .orderBy(desc(announcements.createdAt))
+      .limit(50);
 
-      return reply.send({
-        announcements: rows.map((a) =>
-          isLoggedIn
-            ? { ...a, bodyHidden: false }
-            : {
-                ...a,
-                bodyMarkdown: null,
-                bodyHtml: null,
-                bodyHidden: true,
-              },
-        ),
-      });
-    },
-  );
+    return c.json({
+      announcements: rows.map((a) =>
+        isLoggedIn
+          ? { ...a, bodyHidden: false }
+          : {
+              ...a,
+              bodyMarkdown: null,
+              bodyHtml: null,
+              bodyHidden: true,
+            },
+      ),
+    });
+  });
 
-  app.post(
-    "/api/v1/comms/contact",
-    {
-      schema: {
-        tags: ["comms"],
-        summary: "Send a Contact Us message from the club website to the club board email",
-      },
-    },
-    async (req, reply) => {
-      const parsed = ContactFormSchema.safeParse(req.body);
-      if (!parsed.success) {
-        return reply.code(400).send({ error: "Please complete all fields with a valid email.", details: parsed.error.flatten() });
-      }
-      const { name, email, subject, message } = parsed.data;
-      const recipient = config.EMAIL_REPLY_TO ?? config.EMAIL_FROM;
-      const escape = (s: string) =>
-        s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  app.post("/api/v1/comms/contact", async (c) => {
+    const body = await readJsonBody(c);
+    const parsed = ContactFormSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json(
+        { error: "Please complete all fields with a valid email.", details: parsed.error.flatten() },
+        400,
+      );
+    }
+    const { name, email, subject, message } = parsed.data;
+    const recipient = config.EMAIL_REPLY_TO ?? config.EMAIL_FROM;
+    const escape = (s: string) =>
+      s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
-      await deps.emailSender.send({
-        to: recipient,
-        replyTo: email,
-        subject: `[Contact Us] ${subject}`,
-        html: `
-          <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;max-width:600px;margin:0 auto;padding:20px;">
-            <h2 style="margin:0 0 12px;color:#0f172a;">New Contact Us Message — ${escape(config.CLUB_NAME)}</h2>
-            <p style="margin:0 0 6px;color:#475569;"><strong>From:</strong> ${escape(name)} (&lt;${escape(email)}&gt;)</p>
-            <p style="margin:0 0 16px;color:#475569;"><strong>Subject:</strong> ${escape(subject)}</p>
-            <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:16px;white-space:pre-wrap;line-height:1.6;color:#1e293b;">${escape(message)}</div>
-          </div>
-        `,
-        text: `Contact Us message for ${config.CLUB_NAME}\nFrom: ${name} <${email}>\nSubject: ${subject}\n\n${message}`,
-      });
+    await deps.emailSender.send({
+      to: recipient,
+      replyTo: email,
+      subject: `[Contact Us] ${subject}`,
+      html: `
+        <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;max-width:600px;margin:0 auto;padding:20px;">
+          <h2 style="margin:0 0 12px;color:#0f172a;">New Contact Us Message — ${escape(config.CLUB_NAME)}</h2>
+          <p style="margin:0 0 6px;color:#475569;"><strong>From:</strong> ${escape(name)} (&lt;${escape(email)}&gt;)</p>
+          <p style="margin:0 0 16px;color:#475569;"><strong>Subject:</strong> ${escape(subject)}</p>
+          <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:16px;white-space:pre-wrap;line-height:1.6;color:#1e293b;">${escape(message)}</div>
+        </div>
+      `,
+      text: `Contact Us message for ${config.CLUB_NAME}\nFrom: ${name} <${email}>\nSubject: ${subject}\n\n${message}`,
+    });
 
-      return reply.code(201).send({
+    return c.json(
+      {
         ok: true,
         message: "Message sent! A board member will reply to your email soon.",
-      });
-    },
-  );
-
-  app.post(
-    "/api/v1/comms/announcements",
-    {
-      schema: {
-        tags: ["comms"],
-        summary: "Create and send a full-body announcement email to a member segment (admin/coach)",
       },
-    },
-    async (req, reply) => {
-      const actor = requireRole(req, reply, ["coach", "admin"]);
-      if (!actor) return;
+      201,
+    );
+  });
 
-      const parsed = CreateAnnouncementSchema.safeParse(req.body);
-      if (!parsed.success) {
-        return reply.code(400).send({ error: "Invalid announcement", details: parsed.error.flatten() });
+  app.post("/api/v1/comms/announcements", async (c) => {
+    const auth = requireRole(c, ["coach", "admin"]);
+    if ("error" in auth) return auth.error;
+    const { actor } = auth;
+
+    const body = await readJsonBody(c);
+    const parsed = CreateAnnouncementSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: "Invalid announcement", details: parsed.error.flatten() }, 400);
+    }
+    const data = parsed.data;
+
+    let mailingListId: string | null = null;
+    if (data.audienceType === "mailing_list") {
+      if (!data.mailingListSlug) {
+        return c.json({ error: "mailingListSlug is required for mailing_list audience" }, 400);
       }
-      const data = parsed.data;
-
-      let mailingListId: string | null = null;
-      if (data.audienceType === "mailing_list") {
-        if (!data.mailingListSlug) {
-          return reply.code(400).send({ error: "mailingListSlug is required for mailing_list audience" });
-        }
-        const [list] = await db
-          .select()
-          .from(mailingLists)
-          .where(eq(mailingLists.slug, data.mailingListSlug))
-          .limit(1);
-        if (!list) return reply.code(404).send({ error: "Mailing list not found" });
-        mailingListId = list.id;
-      }
-
-      if (data.audienceType === "event_attendees" && !data.eventId) {
-        return reply.code(400).send({ error: "eventId is required for event_attendees audience" });
-      }
-
-      const bodyHtml = renderMarkdownToHtml(data.bodyMarkdown);
-      const [created] = await db
-        .insert(announcements)
-        .values({
-          subject: data.subject,
-          bodyMarkdown: data.bodyMarkdown,
-          bodyHtml,
-          audienceType: data.audienceType,
-          mailingListId,
-          eventId: data.eventId ?? null,
-          isPublicArchive: data.isPublicArchive,
-          sentBy: actor.viaApiKey ? null : actor.userId,
-        })
-        .returning();
-
-      if (data.sendNow) {
-        await queue.enqueueAnnouncement(created.id);
-      }
-
-      await logAudit(db, {
-        actorUserId: actor.viaApiKey ? null : actor.userId,
-        action: "announcement.created",
-        targetType: "announcement",
-        targetId: created.id,
-        metadata: { subject: created.subject, audienceType: created.audienceType },
-      });
-
-      const [refreshed] = await db
+      const [list] = await db
         .select()
-        .from(announcements)
-        .where(eq(announcements.id, created.id))
+        .from(mailingLists)
+        .where(eq(mailingLists.slug, data.mailingListSlug))
         .limit(1);
+      if (!list) return c.json({ error: "Mailing list not found" }, 404);
+      mailingListId = list.id;
+    }
 
-      return reply.code(201).send({ announcement: refreshed ?? created });
-    },
-  );
+    if (data.audienceType === "event_attendees" && !data.eventId) {
+      return c.json({ error: "eventId is required for event_attendees audience" }, 400);
+    }
+
+    const bodyHtml = renderMarkdownToHtml(data.bodyMarkdown);
+    const [created] = await db
+      .insert(announcements)
+      .values({
+        subject: data.subject,
+        bodyMarkdown: data.bodyMarkdown,
+        bodyHtml,
+        audienceType: data.audienceType,
+        mailingListId,
+        eventId: data.eventId ?? null,
+        isPublicArchive: data.isPublicArchive,
+        sentBy: actor.viaApiKey ? null : actor.userId,
+      })
+      .returning();
+
+    if (data.sendNow) {
+      await queue.enqueueAnnouncement(created.id);
+    }
+
+    await logAudit(db, {
+      actorUserId: actor.viaApiKey ? null : actor.userId,
+      action: "announcement.created",
+      targetType: "announcement",
+      targetId: created.id,
+      metadata: { subject: created.subject, audienceType: created.audienceType },
+    });
+
+    const [refreshed] = await db
+      .select()
+      .from(announcements)
+      .where(eq(announcements.id, created.id))
+      .limit(1);
+
+    return c.json({ announcement: refreshed ?? created }, 201);
+  });
 
   // Email bounce webhook (flags undeliverable member emails automatically)
-  app.post(
-    "/api/v1/comms/webhooks/bounce",
-    {
-      schema: {
-        tags: ["comms"],
-        summary: "Mark an email address as bounced so future announcements skip it",
-      },
-    },
-    async (req, reply) => {
-      if (config.EMAIL_WEBHOOK_SECRET) {
-        const provided = req.headers["x-webhook-secret"];
-        if (provided !== config.EMAIL_WEBHOOK_SECRET) {
-          return reply.code(401).send({ error: "Invalid webhook secret" });
-        }
+  app.post("/api/v1/comms/webhooks/bounce", async (c) => {
+    if (config.EMAIL_WEBHOOK_SECRET) {
+      const provided = c.req.header("x-webhook-secret");
+      if (provided !== config.EMAIL_WEBHOOK_SECRET) {
+        return c.json({ error: "Invalid webhook secret" }, 401);
       }
+    }
 
-      const parsed = BounceWebhookSchema.safeParse(req.body);
-      if (!parsed.success) {
-        return reply.code(400).send({ error: "Invalid bounce payload" });
-      }
+    const body = await readJsonBody(c);
+    const parsed = BounceWebhookSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: "Invalid bounce payload" }, 400);
+    }
 
-      const [updated] = await db
-        .update(users)
-        .set({
-          emailBounced: true,
-          emailBounceReason: parsed.data.reason,
-          updatedAt: new Date(),
-        })
-        .where(eq(users.email, parsed.data.email))
-        .returning();
+    const [updated] = await db
+      .update(users)
+      .set({
+        emailBounced: true,
+        emailBounceReason: parsed.data.reason,
+        updatedAt: new Date(),
+      })
+      .where(eq(users.email, parsed.data.email))
+      .returning();
 
-      await db.insert(emailDeliveries).values({
-        recipientEmail: parsed.data.email,
-        subject: "Bounce notification",
-        status: "bounced",
-        error: parsed.data.reason,
-      });
+    await db.insert(emailDeliveries).values({
+      recipientEmail: parsed.data.email,
+      subject: "Bounce notification",
+      status: "bounced",
+      error: parsed.data.reason,
+    });
 
-      return reply.send({ ok: true, matchedUser: Boolean(updated) });
-    },
-  );
+    return c.json({ ok: true, matchedUser: Boolean(updated) });
+  });
 }

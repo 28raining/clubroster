@@ -1,4 +1,10 @@
 node_modules
+dist-cf
+.wrangler
+data
+*.db
+*.db-wal
+*.db-shm
 .git
 .env
 .env.local

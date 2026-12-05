@@ -1,13 +1,16 @@
 # AGENTS.md — Instructions for AI Coding Agents Working with ClubRoster
 
 ## Repository Architecture
-- `apps/api`: Modular Fastify + TypeScript + Drizzle ORM + PostgreSQL 16 REST API (`/api/v1/{auth,members,events,billing,comms}`) with OpenAPI 3.1 at `/api/openapi.json`.
+- `apps/api`: Modular **Hono** + TypeScript + **Drizzle ORM (SQLite / Cloudflare D1)** + Web Crypto REST API (`/api/v1/{auth,members,events,billing,comms}`) with OpenAPI 3.1 at `/api/openapi.json`.
+  - `apps/api/src/worker.ts`: Cloudflare Workers + D1 + Workers Static Assets entrypoint (supports $0/mo Free Demo Club and $5/mo production clubs).
+  - `apps/api/src/server.ts`: Node.js / Docker / Google Cloud / VM entrypoint using `@hono/node-server` + `@libsql/client` local SQLite.
 - `apps/console`: Built-in React + Vite SPA for `/coach` (mobile poolside check-in & walk-up add) and `/admin` (board control panel).
 - `packages/sdk`: Zero-dependency browser client & Web Components bundled to `/sdk/clubroster.js`.
 - `packages/shared`: Shared Zod schemas & TypeScript contracts.
 - `examples/demo-club`: **The Demo Club** — strictly decoupled static HTML + CSS site demonstrating how any club builds its own frontend.
-- `deploy/`: Single-VM Docker Compose (Caddy + API + Postgres + nightly encrypted backup sidecar) & shell scripts.
-- `docs/`: Self-hosting guide (`SETUP_GUIDE.md`) and custom HTML guidelines (`HTML_GUIDELINES.md`).
+- `wrangler.jsonc` & `scripts/prepare-cf-assets.mjs`: Cloudflare Workers + D1 deployment config and static asset bundler.
+- `deploy/`: Optional single-VM Docker Compose (Caddy + API/SQLite + nightly AES-256 encrypted backup sidecar) & shell scripts.
+- `docs/`: Deployment & setup guide (`SETUP_GUIDE.md`) and custom HTML guidelines (`HTML_GUIDELINES.md`).
 
 ## Rules When Building a Custom Club Site
 1. Keep the club's website pure static HTML/CSS/images with `<script src="/sdk/clubroster.js" defer></script>`.
@@ -18,4 +21,4 @@
 ## Rules When Migrating Data from a Previous Platform
 1. Never add a one-off CSV importer to ClubRoster core.
 2. Generate an Admin API key in `/admin → API Keys`.
-3. Write a small script that reads the exported CSV and calls `POST /api/v1/admin/members` with `X-API-Key: cr_live_...`. That endpoint is idempotent by `email` and accepts `status`, `expiresAt`, `role`, `customFields` (JSONB), and `waiverAcceptedAt`.
+3. Write a small script that reads the exported CSV and calls `POST /api/v1/admin/members` with `X-API-Key: cr_live_...`. That endpoint is idempotent by `email` and accepts `status`, `expiresAt`, `role`, `customFields` (JSONB/JSON), and `waiverAcceptedAt`.

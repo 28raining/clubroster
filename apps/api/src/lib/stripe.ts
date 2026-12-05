@@ -34,11 +34,17 @@ export interface BillingProvider {
     stripeCustomerId: string;
     returnUrl: string;
   }): Promise<{ url: string }>;
-  verifyWebhookEvent(rawBody: Buffer, signature: string): Stripe.Event | null;
+  verifyWebhookEvent(rawBody: string, signature: string): Promise<Stripe.Event | null>;
 }
 
+const subtleCrypto = Stripe.createSubtleCryptoProvider();
+
 export function createBillingProvider(config: AppConfig): BillingProvider {
-  const stripe = config.STRIPE_SECRET_KEY ? new Stripe(config.STRIPE_SECRET_KEY) : null;
+  const stripe = config.STRIPE_SECRET_KEY
+    ? new Stripe(config.STRIPE_SECRET_KEY, {
+        httpClient: Stripe.createFetchHttpClient(),
+      })
+    : null;
 
   return {
     isLiveStripe() {
@@ -130,9 +136,15 @@ export function createBillingProvider(config: AppConfig): BillingProvider {
       return { url: portal.url };
     },
 
-    verifyWebhookEvent(rawBody, signature) {
+    async verifyWebhookEvent(rawBody, signature) {
       if (!stripe || !config.STRIPE_WEBHOOK_SECRET) return null;
-      return stripe.webhooks.constructEvent(rawBody, signature, config.STRIPE_WEBHOOK_SECRET);
+      return stripe.webhooks.constructEventAsync(
+        rawBody,
+        signature,
+        config.STRIPE_WEBHOOK_SECRET,
+        undefined,
+        subtleCrypto,
+      );
     },
   };
 }

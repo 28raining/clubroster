@@ -1,49 +1,73 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { Pool } from "pg";
 import { loadConfig } from "../src/config.js";
-import { runMigrations } from "../src/db/migrate.js";
-import { seedDemoClub } from "../src/seed.js";
-import { buildApp, type BuiltApp } from "../src/app.js";
+import { createNodeDb } from "../src/db/node.js";
+import { runMigrationsOnDb } from "../src/db/migrate.js";
+import { seedDemoClubOnDb } from "../src/seed.js";
+import { createClubRosterApp, type BuiltApp } from "../src/app.js";
 
-const TEST_DB_URL =
-  process.env.TEST_DATABASE_URL ??
-  process.env.DATABASE_URL ??
-  "postgres://clubroster:clubroster@localhost:5432/clubroster_test";
-
-async function resetDatabase(databaseUrl: string) {
-  const pool = new Pool({ connectionString: databaseUrl });
-  try {
-    await pool.query("DROP SCHEMA public CASCADE; CREATE SCHEMA public;");
-  } finally {
-    await pool.end();
-  }
+function extractCookieHeader(res: Response): string {
+  const headers = res.headers as Headers & { getSetCookie?: () => string[] };
+  const cookies =
+    typeof headers.getSetCookie === "function"
+      ? headers.getSetCookie()
+      : res.headers.get("set-cookie")
+        ? [res.headers.get("set-cookie")!]
+        : [];
+  return cookies.map((c) => c.split(";")[0]).join("; ");
 }
 
-function extractCookieHeader(setCookie: string | string[] | undefined): string {
-  if (!setCookie) return "";
-  const arr = Array.isArray(setCookie) ? setCookie : [setCookie];
-  return arr.map((c) => c.split(";")[0]).join("; ");
-}
-
-describe("ClubRoster API End-to-End Integration", () => {
+describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
   let built: BuiltApp;
 
+  async function inject(opts: {
+    method: string;
+    url: string;
+    headers?: Record<string, string>;
+    payload?: unknown;
+  }) {
+    const headers: Record<string, string> = { ...(opts.headers ?? {}) };
+    let body: string | undefined;
+    if (opts.payload !== undefined) {
+      headers["content-type"] = "application/json";
+      body = JSON.stringify(opts.payload);
+    }
+    const res = await built.app.request(opts.url, {
+      method: opts.method,
+      headers,
+      body,
+    });
+    const text = await res.text();
+    return {
+      statusCode: res.status,
+      headers: res.headers,
+      body: text,
+      cookieHeader: extractCookieHeader(res),
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      json: () => JSON.parse(text) as any,
+    };
+  }
+
   beforeAll(async () => {
-    await resetDatabase(TEST_DB_URL);
-    await runMigrations(TEST_DB_URL);
-    await seedDemoClub(TEST_DB_URL);
+    const { client, db } = createNodeDb(":memory:");
+    await runMigrationsOnDb(db);
+    await seedDemoClubOnDb(db);
 
     const config = loadConfig({
-      NODE_ENV: "test",
-      DATABASE_URL: TEST_DB_URL,
+      NODE_ENV: "production",
+      DATABASE_URL: ":memory:",
       APP_URL: "http://localhost:3000",
       CLUB_NAME: "The Demo Club",
       EMAIL_PROVIDER: "memory",
-      ENABLE_QUEUE: "false",
+      DEMO_MODE: "true",
+      ENABLE_DEV_INBOX: "true",
       SERVE_DEMO_SITE: "false",
     });
 
-    built = await buildApp(config);
+    built = createClubRosterApp({
+      db,
+      config,
+      onClose: () => client.close(),
+    });
   });
 
   afterAll(async () => {
@@ -52,7 +76,7 @@ describe("ClubRoster API End-to-End Integration", () => {
 
   async function signInAs(email: string, issueBearerToken = false) {
     built.emailSender.clearMemory();
-    const reqRes = await built.app.inject({
+    const reqRes = await inject({
       method: "POST",
       url: "/api/v1/auth/magic-link",
       payload: { email, redirectTo: "/calendar.html" },
@@ -66,27 +90,28 @@ describe("ClubRoster API End-to-End Integration", () => {
     expect(codeMatch).toBeTruthy();
     const code = codeMatch![1];
 
-    const verifyRes = await built.app.inject({
+    const verifyRes = await inject({
       method: "POST",
       url: "/api/v1/auth/verify-code",
       payload: { email, code, issueBearerToken },
     });
     expect(verifyRes.statusCode).toBe(200);
-    const cookie = extractCookieHeader(verifyRes.headers["set-cookie"]);
+    const cookie = verifyRes.cookieHeader;
     const body = verifyRes.json();
     return { cookie, bearerToken: body.bearerToken as string | undefined, user: body.user };
   }
 
   it("exposes health check, OpenAPI 3.1 spec, and subscribeable .ics calendar feed", async () => {
-    const health = await built.app.inject({ method: "GET", url: "/api/v1/health" });
+    const health = await inject({ method: "GET", url: "/api/v1/health" });
     expect(health.statusCode).toBe(200);
     expect(health.json().clubName).toBe("The Demo Club");
+    expect(health.json().demoMode).toBe(true);
 
-    const openapi = await built.app.inject({ method: "GET", url: "/api/openapi.json" });
+    const openapi = await inject({ method: "GET", url: "/api/openapi.json" });
     expect(openapi.statusCode).toBe(200);
     expect(openapi.json().openapi).toBe("3.1.0");
 
-    const ics = await built.app.inject({ method: "GET", url: "/api/v1/events/calendar.ics" });
+    const ics = await inject({ method: "GET", url: "/api/v1/events/calendar.ics" });
     expect(ics.statusCode).toBe(200);
     expect(ics.body).toContain("BEGIN:VCALENDAR");
     expect(ics.body).toContain("Masters Swim");
@@ -97,8 +122,7 @@ describe("ClubRoster API End-to-End Integration", () => {
     expect(cookie).toContain("cr_session=");
     expect(bearerToken).toBeTruthy();
 
-    // Cookie auth works
-    const meCookie = await built.app.inject({
+    const meCookie = await inject({
       method: "GET",
       url: "/api/v1/auth/me",
       headers: { cookie },
@@ -106,8 +130,7 @@ describe("ClubRoster API End-to-End Integration", () => {
     expect(meCookie.json().authenticated).toBe(true);
     expect(meCookie.json().user.membershipStatus).toBe("active");
 
-    // Bearer JWT auth works (for future native iOS/Android app)
-    const meBearer = await built.app.inject({
+    const meBearer = await inject({
       method: "GET",
       url: "/api/v1/auth/me",
       headers: { authorization: `Bearer ${bearerToken}` },
@@ -119,7 +142,7 @@ describe("ClubRoster API End-to-End Integration", () => {
   it("supports Admin API keys and idempotent member upsert for LLM-driven migrations", async () => {
     const admin = await signInAs("admin@thedemoclub.org");
 
-    const keyRes = await built.app.inject({
+    const keyRes = await inject({
       method: "POST",
       url: "/api/v1/auth/api-keys",
       headers: { cookie: admin.cookie },
@@ -129,8 +152,7 @@ describe("ClubRoster API End-to-End Integration", () => {
     const apiKey = keyRes.json().apiKey as string;
     expect(apiKey.startsWith("cr_live_")).toBe(true);
 
-    // Upsert new member using X-API-Key
-    const upsert1 = await built.app.inject({
+    const upsert1 = await inject({
       method: "POST",
       url: "/api/v1/admin/members",
       headers: { "x-api-key": apiKey },
@@ -145,8 +167,7 @@ describe("ClubRoster API End-to-End Integration", () => {
     expect(upsert1.statusCode).toBe(201);
     expect(upsert1.json().created).toBe(true);
 
-    // Re-running same email is idempotent (updates rather than duplicating)
-    const upsert2 = await built.app.inject({
+    const upsert2 = await inject({
       method: "POST",
       url: "/api/v1/admin/members",
       headers: { "x-api-key": apiKey },
@@ -161,8 +182,7 @@ describe("ClubRoster API End-to-End Integration", () => {
     expect(upsert2.json().created).toBe(false);
     expect(upsert2.json().userId).toBe(upsert1.json().userId);
 
-    // Export CSV works
-    const csvRes = await built.app.inject({
+    const csvRes = await inject({
       method: "GET",
       url: "/api/v1/admin/export/members?format=csv",
       headers: { "x-api-key": apiKey },
@@ -171,7 +191,7 @@ describe("ClubRoster API End-to-End Integration", () => {
     expect(csvRes.body).toContain("migrated.athlete@example.com");
   });
 
-  it("enforces membership gating, 1-click free swim registration, waitlist promotion, and paid session checkout", async () => {
+  it("enforces membership gating, free swim registration, waitlist promotion, and interactive paid checkout", async () => {
     const admin = await signInAs("admin@thedemoclub.org");
     const active1 = await signInAs("carlos.mendez@example.com");
     const active2 = await signInAs("priya.nair@example.com");
@@ -180,8 +200,7 @@ describe("ClubRoster API End-to-End Integration", () => {
     const startsAt = new Date(Date.now() + 1000 * 60 * 60 * 24).toISOString();
     const endsAt = new Date(Date.now() + 1000 * 60 * 60 * 25).toISOString();
 
-    // Create a 1-spot free swim to test waitlist promotion
-    const freeEvtRes = await built.app.inject({
+    const freeEvtRes = await inject({
       method: "POST",
       url: "/api/v1/events",
       headers: { cookie: admin.cookie },
@@ -199,8 +218,7 @@ describe("ClubRoster API End-to-End Integration", () => {
     expect(freeEvtRes.statusCode).toBe(201);
     const freeEventId = freeEvtRes.json().event.id as string;
 
-    // Expired member is blocked by membership gate
-    const blockedRes = await built.app.inject({
+    const blockedRes = await inject({
       method: "POST",
       url: `/api/v1/events/${freeEventId}/register`,
       headers: { cookie: expired.cookie },
@@ -208,8 +226,7 @@ describe("ClubRoster API End-to-End Integration", () => {
     expect(blockedRes.statusCode).toBe(403);
     expect(blockedRes.json().code).toBe("MEMBERSHIP_REQUIRED");
 
-    // Active member 1 registers in 1 click -> confirmed
-    const r1 = await built.app.inject({
+    const r1 = await inject({
       method: "POST",
       url: `/api/v1/events/${freeEventId}/register`,
       headers: { cookie: active1.cookie },
@@ -217,8 +234,7 @@ describe("ClubRoster API End-to-End Integration", () => {
     expect(r1.statusCode).toBe(201);
     expect(r1.json().registration.status).toBe("confirmed");
 
-    // Active member 2 registers -> waitlisted
-    const r2 = await built.app.inject({
+    const r2 = await inject({
       method: "POST",
       url: `/api/v1/events/${freeEventId}/register`,
       headers: { cookie: active2.cookie },
@@ -226,8 +242,7 @@ describe("ClubRoster API End-to-End Integration", () => {
     expect(r2.statusCode).toBe(201);
     expect(r2.json().registration.status).toBe("waitlisted");
 
-    // Active member 1 cancels -> active member 2 auto-promoted!
-    const cancelRes = await built.app.inject({
+    const cancelRes = await inject({
       method: "DELETE",
       url: `/api/v1/events/${freeEventId}/register`,
       headers: { cookie: active1.cookie },
@@ -235,8 +250,7 @@ describe("ClubRoster API End-to-End Integration", () => {
     expect(cancelRes.statusCode).toBe(200);
     expect(cancelRes.json().promotedRegistrationId).toBe(r2.json().registration.id);
 
-    // Paid session ($25 Open Water Clinic)
-    const paidEvtRes = await built.app.inject({
+    const paidEvtRes = await inject({
       method: "POST",
       url: "/api/v1/events",
       headers: { cookie: admin.cookie },
@@ -253,7 +267,7 @@ describe("ClubRoster API End-to-End Integration", () => {
     });
     const paidEventId = paidEvtRes.json().event.id as string;
 
-    const paidReg = await built.app.inject({
+    const paidReg = await inject({
       method: "POST",
       url: `/api/v1/events/${paidEventId}/register`,
       headers: { cookie: active1.cookie },
@@ -262,42 +276,55 @@ describe("ClubRoster API End-to-End Integration", () => {
     expect(paidReg.json().requiresPayment).toBe(true);
     const checkoutUrl = new URL(paidReg.json().checkoutUrl);
 
-    // Complete mock checkout -> confirms registration & marks paid
-    const completeRes = await built.app.inject({
+    // Browser visit renders interactive Mock Checkout page without auto-charging
+    const checkoutPage = await inject({
       method: "GET",
-      url: checkoutUrl.pathname,
+      url: `${checkoutUrl.pathname}${checkoutUrl.search}`,
+      headers: { accept: "text/html" },
+    });
+    expect(checkoutPage.statusCode).toBe(200);
+    expect(checkoutPage.body).toContain("Simulate Success");
+    expect(checkoutPage.body).toContain("$25.00");
+
+    // Clicking Pay completes mock checkout via POST
+    const completeRes = await inject({
+      method: "POST",
+      url: `${checkoutUrl.pathname}/complete`,
+      payload: { redirect: "/calendar.html" },
     });
     expect(completeRes.statusCode).toBe(200);
     expect(completeRes.json().status).toBe("succeeded");
 
-    const eventsList = await built.app.inject({
+    const eventsList = await inject({
       method: "GET",
       url: "/api/v1/events",
       headers: { cookie: active1.cookie },
     });
-    const paidEventInList = eventsList.json().events.find((e: { id: string }) => e.id === paidEventId);
+    const paidEventInList = eventsList
+      .json()
+      .events.find((e: { id: string }) => e.id === paidEventId);
     expect(paidEventInList.myRegistration.status).toBe("confirmed");
     expect(paidEventInList.myRegistration.paymentStatus).toBe("paid");
   });
 
   it("lets coaches check athletes in and add walk-ups (members & guests) mid-session", async () => {
     const coach = await signInAs("coach@thedemoclub.org");
-    const eventsRes = await built.app.inject({ method: "GET", url: "/api/v1/events" });
+    const eventsRes = await inject({ method: "GET", url: "/api/v1/events" });
     const swimEventId = eventsRes.json().events[0].id as string;
 
-    // Search for an expired member poolside
-    const searchRes = await built.app.inject({
+    const searchRes = await inject({
       method: "GET",
       url: "/api/v1/members/search?q=Owen",
       headers: { cookie: coach.cookie },
     });
     expect(searchRes.statusCode).toBe(200);
-    const owen = searchRes.json().members.find((m: { email: string }) => m.email === "owen.kim@example.com");
+    const owen = searchRes
+      .json()
+      .members.find((m: { email: string }) => m.email === "owen.kim@example.com");
     expect(owen).toBeTruthy();
     expect(owen.membershipStatus).toBe("expired");
 
-    // Coach adds Owen mid-session
-    const addMemberRes = await built.app.inject({
+    const addMemberRes = await inject({
       method: "POST",
       url: `/api/v1/events/${swimEventId}/roster/walkup`,
       headers: { cookie: coach.cookie },
@@ -306,8 +333,7 @@ describe("ClubRoster API End-to-End Integration", () => {
     expect(addMemberRes.statusCode).toBe(201);
     expect(addMemberRes.json().registration.checkedInAt).toBeTruthy();
 
-    // Coach adds a brand-new walk-up guest mid-session
-    const addGuestRes = await built.app.inject({
+    const addGuestRes = await inject({
       method: "POST",
       url: `/api/v1/events/${swimEventId}/roster/walkup`,
       headers: { cookie: coach.cookie },
@@ -320,20 +346,25 @@ describe("ClubRoster API End-to-End Integration", () => {
     });
     expect(addGuestRes.statusCode).toBe(201);
 
-    // Fetch live poolside roster
-    const rosterRes = await built.app.inject({
+    const rosterRes = await inject({
       method: "GET",
       url: `/api/v1/events/${swimEventId}/roster`,
       headers: { cookie: coach.cookie },
     });
     expect(rosterRes.statusCode).toBe(200);
-    const roster = rosterRes.json().roster as Array<{ name: string; checkedIn: boolean; addedByCoach: boolean; registrationId: string }>;
+    const roster = rosterRes.json().roster as Array<{
+      name: string;
+      checkedIn: boolean;
+      addedByCoach: boolean;
+      registrationId: string;
+    }>;
     expect(roster.some((r) => r.name === "Owen Kim" && r.checkedIn && r.addedByCoach)).toBe(true);
-    expect(roster.some((r) => r.name === "Taylor Walkup" && r.checkedIn && r.addedByCoach)).toBe(true);
+    expect(roster.some((r) => r.name === "Taylor Walkup" && r.checkedIn && r.addedByCoach)).toBe(
+      true,
+    );
 
-    // Toggle check-in off on first athlete
     const firstRegId = roster[0].registrationId;
-    const toggleRes = await built.app.inject({
+    const toggleRes = await inject({
       method: "PATCH",
       url: `/api/v1/events/${swimEventId}/roster/${firstRegId}/checkin`,
       headers: { cookie: coach.cookie },
@@ -346,8 +377,7 @@ describe("ClubRoster API End-to-End Integration", () => {
   it("sends full-body announcement emails inline, honors 1-click unsubscribe, and skips bounced addresses", async () => {
     const admin = await signInAs("admin@thedemoclub.org");
 
-    // Mark one address as bounced via webhook
-    const bounceRes = await built.app.inject({
+    const bounceRes = await inject({
       method: "POST",
       url: "/api/v1/comms/webhooks/bounce",
       payload: { email: "hannah.brooks@example.com", reason: "mailbox_full" },
@@ -356,7 +386,7 @@ describe("ClubRoster API End-to-End Integration", () => {
 
     built.emailSender.clearMemory();
     const uniqueBodyPhrase = "Lane 3 starts at 1:45 per 100m — bring fins and snorkel!";
-    const annRes = await built.app.inject({
+    const annRes = await inject({
       method: "POST",
       url: "/api/v1/comms/announcements",
       headers: { cookie: admin.cookie },
@@ -373,28 +403,23 @@ describe("ClubRoster API End-to-End Integration", () => {
 
     const sentEmails = built.emailSender.getSentMemory();
     expect(sentEmails.length).toBeGreaterThan(0);
-
-    // Bounced member was skipped
     expect(sentEmails.some((e) => e.to === "hannah.brooks@example.com")).toBe(false);
 
-    // Full body is rendered directly in HTML & plain text (no click-through truncation)
     const mayaMail = sentEmails.find((e) => e.to === "maya.chen@example.com");
     expect(mayaMail).toBeTruthy();
     expect(mayaMail!.html).toContain(uniqueBodyPhrase);
     expect(mayaMail!.html).toContain("<li>6x200 pull</li>");
     expect(mayaMail!.text).toContain(uniqueBodyPhrase);
 
-    // Extract 1-click unsubscribe URL and hit it
     const unsubMatch = mayaMail!.text.match(/Unsubscribe:\s*(http[^\s]+)/);
     expect(unsubMatch).toBeTruthy();
     const unsubPath = new URL(unsubMatch![1]).pathname;
-    const unsubRes = await built.app.inject({ method: "GET", url: unsubPath });
+    const unsubRes = await inject({ method: "GET", url: unsubPath });
     expect(unsubRes.statusCode).toBe(200);
     expect(unsubRes.body).toContain("unsubscribed");
 
-    // Second announcement to swim list skips Maya after 1-click unsubscribe
     built.emailSender.clearMemory();
-    await built.app.inject({
+    await inject({
       method: "POST",
       url: "/api/v1/comms/announcements",
       headers: { cookie: admin.cookie },
@@ -406,11 +431,13 @@ describe("ClubRoster API End-to-End Integration", () => {
         sendNow: true,
       },
     });
-    expect(built.emailSender.getSentMemory().some((e) => e.to === "maya.chen@example.com")).toBe(false);
+    expect(built.emailSender.getSentMemory().some((e) => e.to === "maya.chen@example.com")).toBe(
+      false,
+    );
   });
 
   it("supports new member join flow with waiver acceptance and mock Stripe activation", async () => {
-    const joinRes = await built.app.inject({
+    const joinRes = await inject({
       method: "POST",
       url: "/api/v1/billing/join",
       payload: {
@@ -425,11 +452,11 @@ describe("ClubRoster API End-to-End Integration", () => {
     expect(joinRes.statusCode).toBe(201);
     const checkoutUrl = new URL(joinRes.json().checkoutUrl);
 
-    const complete = await built.app.inject({ method: "GET", url: checkoutUrl.pathname });
+    const complete = await inject({ method: "GET", url: checkoutUrl.pathname });
     expect(complete.statusCode).toBe(200);
 
     const devon = await signInAs("new.triathlete@example.com");
-    const me = await built.app.inject({
+    const me = await inject({
       method: "GET",
       url: "/api/v1/auth/me",
       headers: { cookie: devon.cookie },
@@ -439,8 +466,7 @@ describe("ClubRoster API End-to-End Integration", () => {
   });
 
   it("hides event when/where/roster and announcement body when signed out, seeds Thursday swim, allows optional guest email/waiver, and sends Contact Us emails", async () => {
-    // 1. Unauthenticated events hide when/where/roster
-    const anonEvents = await built.app.inject({ method: "GET", url: "/api/v1/events" });
+    const anonEvents = await inject({ method: "GET", url: "/api/v1/events" });
     expect(anonEvents.statusCode).toBe(200);
     const anonThu = anonEvents
       .json()
@@ -451,16 +477,14 @@ describe("ClubRoster API End-to-End Integration", () => {
     expect(anonThu.location).toBeNull();
     expect(anonThu.confirmedCount).toBeNull();
 
-    // 2. Unauthenticated announcements show title but hide body
-    const anonAnn = await built.app.inject({ method: "GET", url: "/api/v1/comms/announcements" });
+    const anonAnn = await inject({ method: "GET", url: "/api/v1/comms/announcements" });
     expect(anonAnn.statusCode).toBe(200);
     expect(anonAnn.json().announcements[0].subject).toBeTruthy();
     expect(anonAnn.json().announcements[0].bodyHidden).toBe(true);
     expect(anonAnn.json().announcements[0].bodyHtml).toBeNull();
 
-    // 3. Authenticated member sees full Thursday Masters Swim roster (5 seeded swimmers) & announcement body
     const member = await signInAs("maya.chen@example.com");
-    const authEvents = await built.app.inject({
+    const authEvents = await inject({
       method: "GET",
       url: "/api/v1/events",
       headers: { cookie: member.cookie },
@@ -472,7 +496,7 @@ describe("ClubRoster API End-to-End Integration", () => {
     expect(authThu.location).toBeTruthy();
     expect(authThu.confirmedCount).toBeGreaterThanOrEqual(5);
 
-    const authAnn = await built.app.inject({
+    const authAnn = await inject({
       method: "GET",
       url: "/api/v1/comms/announcements",
       headers: { cookie: member.cookie },
@@ -480,9 +504,8 @@ describe("ClubRoster API End-to-End Integration", () => {
     expect(authAnn.json().announcements[0].bodyHidden).toBe(false);
     expect(authAnn.json().announcements[0].bodyHtml).toBeTruthy();
 
-    // 4. Coach can add a walk-up guest WITHOUT email and WITHOUT ticking waiver
     const coach = await signInAs("coach@thedemoclub.org");
-    const minimalGuest = await built.app.inject({
+    const minimalGuest = await inject({
       method: "POST",
       url: `/api/v1/events/${authThu.id}/roster/walkup`,
       headers: { cookie: coach.cookie },
@@ -495,9 +518,8 @@ describe("ClubRoster API End-to-End Integration", () => {
     expect(minimalGuest.json().registration.guestEmail).toBeNull();
     expect(minimalGuest.json().registration.guestWaiverSigned).toBe(false);
 
-    // 5. Contact Us endpoint sends email to club board
     built.emailSender.clearMemory();
-    const contactRes = await built.app.inject({
+    const contactRes = await inject({
       method: "POST",
       url: "/api/v1/comms/contact",
       payload: {
@@ -514,9 +536,8 @@ describe("ClubRoster API End-to-End Integration", () => {
     expect(contactMail).toBeTruthy();
     expect(contactMail!.replyTo).toBe("curious@example.com");
 
-    // 6. Site settings toggle for coach check-in
     const admin = await signInAs("admin@thedemoclub.org");
-    const disableRes = await built.app.inject({
+    const disableRes = await inject({
       method: "PATCH",
       url: "/api/v1/admin/settings",
       headers: { cookie: admin.cookie },
@@ -525,8 +546,7 @@ describe("ClubRoster API End-to-End Integration", () => {
     expect(disableRes.statusCode).toBe(200);
     expect(disableRes.json().settings.enableCoachCheckin).toBe(false);
 
-    // Check-in endpoint returns 403 while disabled
-    const blockedCheckin = await built.app.inject({
+    const blockedCheckin = await inject({
       method: "PATCH",
       url: `/api/v1/events/${authThu.id}/roster/${minimalGuest.json().registration.id}/checkin`,
       headers: { cookie: coach.cookie },
@@ -534,8 +554,7 @@ describe("ClubRoster API End-to-End Integration", () => {
     });
     expect(blockedCheckin.statusCode).toBe(403);
 
-    // Re-enable for clean default state
-    const enableRes = await built.app.inject({
+    const enableRes = await inject({
       method: "PATCH",
       url: "/api/v1/admin/settings",
       headers: { cookie: admin.cookie },
@@ -543,5 +562,16 @@ describe("ClubRoster API End-to-End Integration", () => {
     });
     expect(enableRes.statusCode).toBe(200);
     expect(enableRes.json().settings.enableCoachCheckin).toBe(true);
+  });
+
+  it("persists demo inbox emails in SQLite/D1 for free hosted Demo Club deployments", async () => {
+    const inboxRes = await inject({ method: "GET", url: "/api/v1/dev/inbox" });
+    expect(inboxRes.statusCode).toBe(200);
+    expect(inboxRes.json().source).toBe("database");
+    expect(inboxRes.json().messages.length).toBeGreaterThan(0);
+
+    const inboxHtml = await inject({ method: "GET", url: "/dev-inbox" });
+    expect(inboxHtml.statusCode).toBe(200);
+    expect(inboxHtml.body).toContain("Demo Email Inbox");
   });
 });

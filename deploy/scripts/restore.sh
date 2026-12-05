@@ -2,22 +2,19 @@
 set -eu
 
 if [ "$#" -lt 1 ]; then
-  echo "Usage: DATABASE_URL=... [BACKUP_ENCRYPTION_PASSPHRASE=...] $0 <backup-file.dump|backup-file.dump.enc>" >&2
+  echo "Usage: SQLITE_DB_PATH=... [BACKUP_ENCRYPTION_PASSPHRASE=...] $0 <backup-file.sqlite|backup-file.sqlite.enc>" >&2
   exit 1
 fi
 
 INPUT_FILE="$1"
+TARGET_DB="${SQLITE_DB_PATH:-./data/clubroster.db}"
+
 if [ ! -f "$INPUT_FILE" ]; then
   echo "ERROR: Backup file not found: $INPUT_FILE" >&2
   exit 1
 fi
 
-if [ -z "${DATABASE_URL:-}" ]; then
-  echo "ERROR: DATABASE_URL is required" >&2
-  exit 1
-fi
-
-TMP_DUMP="$INPUT_FILE"
+TMP_DB="$INPUT_FILE"
 CLEANUP_TMP=0
 
 case "$INPUT_FILE" in
@@ -26,21 +23,22 @@ case "$INPUT_FILE" in
       echo "ERROR: BACKUP_ENCRYPTION_PASSPHRASE is required to decrypt $INPUT_FILE" >&2
       exit 1
     fi
-    TMP_DUMP="$(mktemp /tmp/clubroster-restore-XXXXXX)"
+    TMP_DB="$(mktemp /tmp/clubroster-restore-XXXXXX)"
     CLEANUP_TMP=1
     echo "[restore] Decrypting $INPUT_FILE..."
     openssl enc -d -aes-256-cbc -pbkdf2 \
       -in "$INPUT_FILE" \
-      -out "$TMP_DUMP" \
+      -out "$TMP_DB" \
       -pass env:BACKUP_ENCRYPTION_PASSPHRASE
     ;;
 esac
 
-echo "[restore] Restoring PostgreSQL dump into target database..."
-pg_restore --clean --if-exists --no-owner --no-acl -d "$DATABASE_URL" "$TMP_DUMP"
+mkdir -p "$(dirname "$TARGET_DB")"
+echo "[restore] Restoring SQLite database into $TARGET_DB..."
+cp "$TMP_DB" "$TARGET_DB"
 
 if [ "$CLEANUP_TMP" -eq 1 ]; then
-  rm -f "$TMP_DUMP"
+  rm -f "$TMP_DB"
 fi
 
 echo "[restore] Database restored successfully."

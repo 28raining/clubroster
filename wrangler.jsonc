@@ -1,0 +1,38 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "clubroster-demo",
+  "main": "apps/api/src/worker.ts",
+  "compatibility_date": "2026-04-01",
+  "assets": {
+    "directory": "./dist-cf",
+    "binding": "ASSETS"
+  },
+  // Default variables configure the free hosted Demo Club on Cloudflare Workers Free + D1 Free.
+  // For a real club, override these (and set STRIPE_SECRET_KEY / STRIPE_WEBHOOK_SECRET /
+  // SESSION_SECRET / JWT_SECRET via `wrangler secret put ...`).
+  "vars": {
+    "NODE_ENV": "production",
+    "CLUB_NAME": "The Demo Club",
+    "CLUB_SHORT_NAME": "TDC",
+    "CLUB_DOMAIN": "demo.clubroster.org",
+    "EMAIL_PROVIDER": "memory",
+    "EMAIL_FROM": "The Demo Club <noreply@thedemoclub.local>",
+    "EMAIL_REPLY_TO": "board@thedemoclub.local",
+    "DEMO_MODE": "true",
+    "ENABLE_DEV_INBOX": "true",
+    "AUTO_SEED": "true"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "clubroster-db",
+      // Replace with your real D1 database_id from `npx wrangler d1 create clubroster-db`
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "apps/api/migrations"
+    }
+  ]
+  // Optional: enable Cloudflare Email Sending (Workers Paid $5/mo — 3,000 emails/mo included)
+  // "send_email": [
+  //   { "name": "SEND_EMAIL" }
+  // ]
+}

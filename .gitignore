@@ -1,5 +1,11 @@
 node_modules/
 dist/
+dist-cf/
+.wrangler/
+data/
+*.db
+*.db-wal
+*.db-shm
 .env
 .env.local
 *.log

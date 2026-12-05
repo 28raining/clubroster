@@ -3,19 +3,20 @@ set -eu
 
 BACKUP_DIR="${BACKUP_DIR:-./backups}"
 RETENTION_DAYS="${BACKUP_RETENTION_DAYS:-14}"
+SQLITE_DB_PATH="${SQLITE_DB_PATH:-./data/clubroster.db}"
 TIMESTAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 mkdir -p "$BACKUP_DIR"
 
-if [ -z "${DATABASE_URL:-}" ]; then
-  echo "ERROR: DATABASE_URL is required" >&2
+if [ ! -f "$SQLITE_DB_PATH" ]; then
+  echo "ERROR: SQLite database file not found at $SQLITE_DB_PATH" >&2
   exit 1
 fi
 
-RAW_FILE="${BACKUP_DIR}/clubroster-${TIMESTAMP}.dump"
+RAW_FILE="${BACKUP_DIR}/clubroster-${TIMESTAMP}.sqlite"
 FINAL_FILE="$RAW_FILE"
 
-echo "[backup] Dumping PostgreSQL database..."
-pg_dump --format=custom --no-owner --no-acl "$DATABASE_URL" -f "$RAW_FILE"
+echo "[backup] Creating consistent SQLite backup from $SQLITE_DB_PATH..."
+sqlite3 "$SQLITE_DB_PATH" ".backup '${RAW_FILE}'"
 
 if [ -n "${BACKUP_ENCRYPTION_PASSPHRASE:-}" ]; then
   ENC_FILE="${RAW_FILE}.enc"
@@ -31,7 +32,7 @@ fi
 echo "[backup] Created: $FINAL_FILE"
 
 if [ -n "${BACKUP_S3_BUCKET:-}" ]; then
-  echo "[backup] Uploading to S3 bucket: ${BACKUP_S3_BUCKET}..."
+  echo "[backup] Uploading to S3/R2 bucket: ${BACKUP_S3_BUCKET}..."
   ENDPOINT_ARG=""
   if [ -n "${BACKUP_S3_ENDPOINT:-}" ]; then
     ENDPOINT_ARG="--endpoint-url ${BACKUP_S3_ENDPOINT}"
@@ -42,5 +43,5 @@ if [ -n "${BACKUP_S3_BUCKET:-}" ]; then
 fi
 
 # Prune old local backups
-find "$BACKUP_DIR" -type f -name 'clubroster-*.dump*' -mtime +"$RETENTION_DAYS" -delete 2>/dev/null || true
+find "$BACKUP_DIR" -type f -name 'clubroster-*.sqlite*' -mtime +"$RETENTION_DAYS" -delete 2>/dev/null || true
 echo "[backup] Done."

@@ -1,0 +1,208 @@
+CREATE TABLE IF NOT EXISTS member_types (
+  id TEXT PRIMARY KEY,
+  slug TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  price_cents INTEGER NOT NULL DEFAULT 0,
+  billing_interval TEXT NOT NULL DEFAULT 'year',
+  stripe_price_id TEXT,
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS users (
+  id TEXT PRIMARY KEY,
+  email TEXT NOT NULL UNIQUE,
+  first_name TEXT NOT NULL,
+  last_name TEXT NOT NULL,
+  phone TEXT,
+  role TEXT NOT NULL DEFAULT 'member',
+  directory_opt_in INTEGER NOT NULL DEFAULT 1,
+  email_bounced INTEGER NOT NULL DEFAULT 0,
+  email_bounce_reason TEXT,
+  custom_fields TEXT NOT NULL DEFAULT '{}',
+  stripe_customer_id TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS users_role_idx ON users(role);
+
+CREATE TABLE IF NOT EXISTS memberships (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+  member_type_id TEXT REFERENCES member_types(id) ON DELETE SET NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  starts_at INTEGER,
+  expires_at INTEGER,
+  stripe_subscription_id TEXT,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS memberships_status_idx ON memberships(status);
+
+CREATE TABLE IF NOT EXISTS waiver_acceptances (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  waiver_version TEXT NOT NULL,
+  accepted_at INTEGER NOT NULL,
+  ip_address TEXT
+);
+CREATE INDEX IF NOT EXISTS waiver_user_idx ON waiver_acceptances(user_id);
+
+CREATE TABLE IF NOT EXISTS auth_tokens (
+  id TEXT PRIMARY KEY,
+  email TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  code_hash TEXT NOT NULL,
+  redirect_to TEXT,
+  expires_at INTEGER NOT NULL,
+  consumed_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS auth_tokens_email_idx ON auth_tokens(email);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  token_hash TEXT NOT NULL UNIQUE,
+  expires_at INTEGER NOT NULL,
+  last_seen_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sessions_user_idx ON sessions(user_id);
+
+CREATE TABLE IF NOT EXISTS api_keys (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  key_prefix TEXT NOT NULL,
+  key_hash TEXT NOT NULL UNIQUE,
+  created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+  last_used_at INTEGER,
+  revoked_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS events (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  category TEXT NOT NULL DEFAULT 'swim',
+  location TEXT NOT NULL,
+  starts_at INTEGER NOT NULL,
+  ends_at INTEGER NOT NULL,
+  capacity INTEGER,
+  price_cents INTEGER NOT NULL DEFAULT 0,
+  membership_required INTEGER NOT NULL DEFAULT 1,
+  coach_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  canceled_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS events_starts_at_idx ON events(starts_at);
+
+CREATE TABLE IF NOT EXISTS event_registrations (
+  id TEXT PRIMARY KEY,
+  event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+  user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  guest_name TEXT,
+  guest_email TEXT,
+  status TEXT NOT NULL DEFAULT 'confirmed',
+  checked_in_at INTEGER,
+  checked_in_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+  added_by_coach_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  guest_waiver_signed INTEGER NOT NULL DEFAULT 0,
+  payment_status TEXT NOT NULL DEFAULT 'free',
+  stripe_checkout_session_id TEXT,
+  notes TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS event_regs_event_idx ON event_registrations(event_id);
+CREATE INDEX IF NOT EXISTS event_regs_user_idx ON event_registrations(user_id);
+
+CREATE TABLE IF NOT EXISTS mailing_lists (
+  id TEXT PRIMARY KEY,
+  slug TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  default_subscribed INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS mailing_list_subscriptions (
+  id TEXT PRIMARY KEY,
+  mailing_list_id TEXT NOT NULL REFERENCES mailing_lists(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  subscribed INTEGER NOT NULL DEFAULT 1,
+  unsubscribe_token TEXT NOT NULL UNIQUE,
+  updated_at INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS mls_list_user_uidx ON mailing_list_subscriptions(mailing_list_id, user_id);
+
+CREATE TABLE IF NOT EXISTS announcements (
+  id TEXT PRIMARY KEY,
+  subject TEXT NOT NULL,
+  body_markdown TEXT NOT NULL,
+  body_html TEXT NOT NULL,
+  audience_type TEXT NOT NULL DEFAULT 'all_active',
+  mailing_list_id TEXT REFERENCES mailing_lists(id) ON DELETE SET NULL,
+  event_id TEXT REFERENCES events(id) ON DELETE SET NULL,
+  is_public_archive INTEGER NOT NULL DEFAULT 1,
+  sent_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+  recipient_count INTEGER NOT NULL DEFAULT 0,
+  sent_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS announcements_sent_at_idx ON announcements(sent_at);
+
+CREATE TABLE IF NOT EXISTS email_deliveries (
+  id TEXT PRIMARY KEY,
+  announcement_id TEXT REFERENCES announcements(id) ON DELETE CASCADE,
+  recipient_email TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'queued',
+  provider_message_id TEXT,
+  error TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS email_deliveries_ann_idx ON email_deliveries(announcement_id);
+
+CREATE TABLE IF NOT EXISTS transactions (
+  id TEXT PRIMARY KEY,
+  user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  event_id TEXT REFERENCES events(id) ON DELETE SET NULL,
+  type TEXT NOT NULL,
+  amount_cents INTEGER NOT NULL,
+  currency TEXT NOT NULL DEFAULT 'usd',
+  status TEXT NOT NULL DEFAULT 'pending',
+  stripe_session_id TEXT,
+  stripe_payment_intent_id TEXT,
+  description TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS transactions_user_idx ON transactions(user_id);
+
+CREATE TABLE IF NOT EXISTS audit_logs (
+  id TEXT PRIMARY KEY,
+  actor_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  action TEXT NOT NULL,
+  target_type TEXT NOT NULL,
+  target_id TEXT,
+  metadata TEXT NOT NULL DEFAULT '{}',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS audit_logs_created_idx ON audit_logs(created_at);
+
+CREATE TABLE IF NOT EXISTS club_settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL DEFAULT '{}',
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS dev_emails (
+  id TEXT PRIMARY KEY,
+  to_address TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  html TEXT NOT NULL,
+  text TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS dev_emails_created_idx ON dev_emails(created_at);

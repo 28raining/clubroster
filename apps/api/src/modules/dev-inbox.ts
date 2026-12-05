@@ -1,6 +1,10 @@
-import type { FastifyInstance } from "fastify";
+import type { Hono } from "hono";
+import { desc } from "drizzle-orm";
 import type { AppConfig } from "../config.js";
+import type { Database } from "../db/index.js";
+import { devEmails } from "../db/schema.js";
 import type { EmailSender } from "../lib/email.js";
+import type { AppEnv } from "../lib/auth-context.js";
 
 interface DevInboxMessage {
   id: string;
@@ -29,64 +33,6 @@ function extractHelpers(text: string): { code: string | null; magicVerifyPath: s
     code: codeMatch ? codeMatch[1] : null,
     magicVerifyPath,
   };
-}
-
-async function fetchMailpitMessages(smtpHost: string): Promise<DevInboxMessage[] | null> {
-  try {
-    const listRes = await fetch(`http://${smtpHost}:8025/api/v1/messages?limit=25`, {
-      signal: AbortSignal.timeout(1500),
-    });
-    if (!listRes.ok) return null;
-    const listData = (await listRes.json()) as {
-      messages?: Array<{
-        ID: string;
-        To?: Array<{ Address: string }>;
-        Subject: string;
-        Created: string;
-      }>;
-    };
-
-    const items = listData.messages ?? [];
-    const detailed = await Promise.all(
-      items.map(async (m): Promise<DevInboxMessage> => {
-        try {
-          const msgRes = await fetch(`http://${smtpHost}:8025/api/v1/message/${m.ID}`, {
-            signal: AbortSignal.timeout(1500),
-          });
-          if (msgRes.ok) {
-            const full = (await msgRes.json()) as { HTML?: string; Text?: string };
-            const text = full.Text ?? "";
-            const html = full.HTML ?? "";
-            const helpers = extractHelpers(`${m.Subject}\n${text}`);
-            return {
-              id: m.ID,
-              to: m.To?.map((t) => t.Address).join(", ") ?? "",
-              subject: m.Subject,
-              html,
-              text,
-              sentAt: m.Created,
-              ...helpers,
-            };
-          }
-        } catch {
-          // fall back to summary
-        }
-        return {
-          id: m.ID,
-          to: m.To?.map((t) => t.Address).join(", ") ?? "",
-          subject: m.Subject,
-          html: "",
-          text: "",
-          sentAt: m.Created,
-          code: null,
-          magicVerifyPath: null,
-        };
-      }),
-    );
-    return detailed;
-  } catch {
-    return null;
-  }
 }
 
 const DEV_INBOX_HTML = `<!doctype html>
@@ -120,86 +66,97 @@ const DEV_INBOX_HTML = `<!doctype html>
       <span style="margin-left:10px;font-size:13px;color:#94a3b8;">Auto-refreshes every 3s</span>
     </div>
     <div style="display:flex;gap:14px;align-items:center;">
-      <a href="/">&larr; Back to The Demo Club</a>
-      <button type="button" class="btn btn-outline" id="refresh-btn">Refresh</button>
+      <a href="/">Back to Demo Club</a>
+      <a href="/calendar.html">Calendar</a>
+      <a href="/coach">Coach Deck</a>
+      <a href="/admin">Admin</a>
     </div>
   </header>
-  <main id="inbox">
-    <div class="empty">Loading captured emails...</div>
+  <main id="inbox-root">
+    <div class="empty">Loading messages...</div>
   </main>
   <script>
+    const root = document.getElementById("inbox-root");
     function esc(s) {
       return String(s || "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
     }
     let lastHash = "";
-    async function loadInbox(force) {
+    async function load() {
       try {
-        const res = await fetch("/api/v1/dev/inbox");
+        const res = await fetch("/api/v1/dev/inbox", { cache: "no-store" });
         const data = await res.json();
-        const messages = data.messages || [];
-        const hash = JSON.stringify(messages.map(m => m.id));
-        if (!force && hash === lastHash) return;
+        const msgs = data.messages || [];
+        const hash = msgs.map((m) => m.id).join("|");
+        if (hash === lastHash && root.children.length > 0) return;
         lastHash = hash;
-
-        const root = document.getElementById("inbox");
-        if (messages.length === 0) {
-          root.innerHTML = '<div class="empty">No emails captured yet. Trigger a <strong>Member Sign In</strong> magic link or send an announcement from <strong>/admin</strong>.</div>';
+        if (msgs.length === 0) {
+          root.innerHTML = '<div class="empty">No emails yet. Request a magic link from the club site to see it appear here instantly!</div>';
           return;
         }
-        root.innerHTML = messages.map((m, idx) => {
-          const quickBar = (m.code || m.magicVerifyPath) ? (
-            '<div class="quick-bar">' +
-              (m.code ? '<span style="font-size:13px;font-weight:600;color:#0369a1;">6-Digit Code:</span><span class="code-pill">' + esc(m.code) + '</span>' : '') +
-              (m.magicVerifyPath ? '<a class="btn" href="' + esc(m.magicVerifyPath) + '">Sign In Now</a>' : '') +
-            '</div>'
-          ) : '';
-          return '<article class="card">' +
-            '<div class="card-head">' +
-              '<div><div class="meta"><strong>To:</strong> ' + esc(m.to) + ' &middot; ' + esc(new Date(m.sentAt).toLocaleString()) + '</div>' +
-              '<h2 class="subject">' + esc(m.subject) + '</h2></div>' +
-            '</div>' +
-            quickBar +
-            '<iframe class="email-frame" id="frame-' + idx + '" sandbox="allow-popups allow-top-navigation-by-user-activation"></iframe>' +
-          '</article>';
+        root.innerHTML = msgs.map((m) => {
+          const quickBar = (m.code || m.magicVerifyPath) ? \`
+            <div class="quick-bar">
+              \${m.code ? \`<span><strong>6-Digit Code:</strong></span><span class="code-pill">\${esc(m.code)}</span>\` : ""}
+              \${m.magicVerifyPath ? \`<a class="btn" href="\${esc(m.magicVerifyPath)}">Sign In via Magic Link &rarr;</a>\` : ""}
+            </div>
+          \` : "";
+          const frameSrc = esc(m.html || ("<pre style='padding:16px;font-family:sans-serif;white-space:pre-wrap;'>" + esc(m.text) + "</pre>"));
+          return \`
+            <article class="card">
+              <div class="card-head">
+                <div>
+                  <div class="meta"><strong>To:</strong> \${esc(m.to)} &middot; \${esc(new Date(m.sentAt).toLocaleString())}</div>
+                  <h2 class="subject">\${esc(m.subject)}</h2>
+                </div>
+              </div>
+              \${quickBar}
+              <iframe class="email-frame" sandbox="allow-same-origin" srcdoc="\${frameSrc}"></iframe>
+            </article>
+          \`;
         }).join("");
-
-        messages.forEach((m, idx) => {
-          const iframe = document.getElementById("frame-" + idx);
-          if (iframe) {
-            iframe.srcdoc = m.html || ('<pre style="font-family:sans-serif;padding:16px;white-space:pre-wrap;">' + esc(m.text) + '</pre>');
-            iframe.onload = () => {
-              try {
-                const h = iframe.contentDocument.body.scrollHeight;
-                if (h > 100) iframe.style.height = Math.min(h + 24, 640) + "px";
-              } catch {}
-            };
-          }
-        });
       } catch (err) {
-        document.getElementById("inbox").innerHTML = '<div class="empty">Error loading inbox: ' + esc(err.message) + '</div>';
+        root.innerHTML = '<div class="empty">Error loading inbox: ' + esc(err.message) + '</div>';
       }
     }
-    document.getElementById("refresh-btn").addEventListener("click", () => loadInbox(true));
-    loadInbox(true);
-    setInterval(() => loadInbox(false), 3000);
+    load();
+    setInterval(load, 3000);
   </script>
 </body>
 </html>`;
 
 export function registerDevInboxRoutes(
-  app: FastifyInstance,
-  deps: { config: AppConfig; emailSender: EmailSender },
+  app: Hono<AppEnv>,
+  deps: { db: Database; config: AppConfig; emailSender: EmailSender },
 ) {
-  const { config, emailSender } = deps;
-  if (config.NODE_ENV === "production") return;
+  const { db, config, emailSender } = deps;
+  const enabled = config.NODE_ENV !== "production" || config.DEMO_MODE || config.ENABLE_DEV_INBOX;
+  if (!enabled) return;
 
-  app.get("/api/v1/dev/inbox", async (_req, reply) => {
-    const mailpitMessages = await fetchMailpitMessages(config.SMTP_HOST);
-    if (mailpitMessages) {
-      return reply.send({ source: "mailpit", messages: mailpitMessages });
+  app.get("/api/v1/dev/inbox", async (c) => {
+    try {
+      const rows = await db
+        .select()
+        .from(devEmails)
+        .orderBy(desc(devEmails.createdAt))
+        .limit(25);
+
+      if (rows.length > 0) {
+        const messages: DevInboxMessage[] = rows.map((r) => ({
+          id: r.id,
+          to: r.toAddress,
+          subject: r.subject,
+          html: r.html,
+          text: r.text,
+          sentAt: r.createdAt.toISOString(),
+          ...extractHelpers(`${r.subject}\n${r.text}`),
+        }));
+        return c.json({ source: "database", messages });
+      }
+    } catch {
+      // Fall back to in-memory inbox if table is unavailable
     }
 
-    const mem = emailSender
+    const mem: DevInboxMessage[] = emailSender
       .getSentMemory()
       .slice()
       .reverse()
@@ -212,11 +169,8 @@ export function registerDevInboxRoutes(
         sentAt: m.sentAt,
         ...extractHelpers(`${m.subject}\n${m.text}`),
       }));
-    return reply.send({ source: "memory", messages: mem });
+    return c.json({ source: "memory", messages: mem });
   });
 
-  app.get("/dev-inbox", async (_req, reply) => {
-    reply.type("text/html; charset=utf-8");
-    return reply.send(DEV_INBOX_HTML);
-  });
+  app.get("/dev-inbox", (c) => c.html(DEV_INBOX_HTML));
 }
