@@ -2,7 +2,13 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "clubroster-demo",
   "main": "apps/api/src/worker.ts",
-  "compatibility_date": "2026-04-01",
+  "compatibility_date": "2026-12-05",
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
   "assets": {
     "directory": "./dist-cf",
     "binding": "ASSETS"
@@ -14,7 +20,7 @@
     "NODE_ENV": "production",
     "CLUB_NAME": "The Demo Club",
     "CLUB_SHORT_NAME": "TDC",
-    "CLUB_DOMAIN": "demo.clubroster.org",
+    "CLUB_DOMAIN": "clubroster-demo.william-kelsey.workers.dev",
     "EMAIL_PROVIDER": "memory",
     "EMAIL_FROM": "The Demo Club <noreply@thedemoclub.local>",
     "EMAIL_REPLY_TO": "board@thedemoclub.local",
@@ -26,8 +32,7 @@
     {
       "binding": "DB",
       "database_name": "clubroster-db",
-      // Replace with your real D1 database_id from `npx wrangler d1 create clubroster-db`
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "1fef8c63-7a9e-4a89-b519-db1c1579856b",
       "migrations_dir": "apps/api/migrations"
     }
   ]

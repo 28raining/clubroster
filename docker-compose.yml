@@ -24,7 +24,7 @@ services:
       SDK_DIST_DIR: /app/packages/sdk/dist
     volumes:
       - clubroster_demo_data:/app/data
-      - ./examples/demo-club:/app/examples/demo-club:ro
+      - ${CLUB_SITE_DIR:-./examples/demo-club}:/app/examples/demo-club:ro
 
 volumes:
   clubroster_demo_data:

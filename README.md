@@ -2,7 +2,10 @@
 
 **Open-source, self-hosted club management for the modern agent era.**
 
-ClubRoster gives your club a complete backend, drop-in Web Components, and built-in Coach & Admin consoles — while your club owns 100% of its public website, branding, and member data. Deploy **serverless on Cloudflare Workers + D1** (no Linux VM to manage) or **self-host anywhere via Docker** (Google Cloud, Hetzner, or your own server) in a single lightweight SQLite container.
+ClubRoster gives your club a complete backend, drop-in components, and built-in Coach & Admin consoles — while your club owns 100% of its public website, branding, and member data. Deploy **serverless on Cloudflare Workers + D1** (no Linux VM to manage) or **self-host anywhere via Docker** (Google Cloud, Hetzner, or your own server) in a single lightweight SQLite container.
+
+**Live Demo Club:** https://clubroster-demo.william-kelsey.workers.dev
+*(Use the quick-login demo accounts on the homepage and open https://clubroster-demo.william-kelsey.workers.dev/dev-inbox to grab your magic-link login code. Paid sessions use a built-in simulated checkout — no real card needed.)*
 
 ## What's Included
 
@@ -21,16 +24,17 @@ ClubRoster gives your club a complete backend, drop-in Web Components, and built
 - **Coach Deck (`/coach`)** — Mobile-first poolside/fieldside roster for checking athletes in and adding walk-up members or guests in two taps (with optional guest email/waiver and an admin toggle to enable/disable check-in controls).
 - **Board Admin Console (`/admin`)** — Manage members, membership tiers, sessions & capacity, full-body announcements, mailing lists, site settings, and Admin API keys.
 
-### Backend & Operations
-- **Runs Everywhere (Hono + Drizzle SQLite/D1)**: One Web-Standard TypeScript codebase runs natively on **Cloudflare Workers + D1** *and* **Node.js / Docker** (Google Cloud, Hetzner, local) with zero separate database server to manage.
-- **Passwordless Auth**: Email magic links + 6-digit one-time codes, 90-day sliding session cookies, and Bearer JWTs for future native mobile apps.
-- **Membership-Gated Sessions**: Free instant registration, paid Stripe Checkout sessions (with built-in interactive mock checkout in local/demo mode), and automatic waitlist promotion.
-- **Full-Body Announcement Emails**: Renders the complete Markdown/HTML message directly inside the email (no truncated links), with 1-click list unsubscribes and bounce handling.
-- **OpenAPI 3.1 + Agent-Ready Admin API**: Full OpenAPI spec (`/api/openapi.json`, `/api/docs`) and `X-API-Key` endpoints (including idempotent member upsert) so AI agents can migrate member rosters or automate club tasks.
+## Build Your Club
 
-## Quick Local Start (Docker)
+Ready to build your club's real website? Open **Claude Code**, **Codex**, or **Antigravity** in this repo and point it at **[BUILD_YOUR_CLUB.md](BUILD_YOUR_CLUB.md)**:
 
-Requires only **Docker** (Docker Desktop or Docker Engine). No Node.js or external database install required:
+> *"Read `BUILD_YOUR_CLUB.md` and `examples/demo-club/` and help me build and deploy a website for my club."*
+
+Your AI coding agent will walk you through your club's branding, pages, membership tiers, and workout schedule, generate a clean decoupled static site wired to ClubRoster's drop-in components, and help you deploy it (and migrate any existing member CSV via the Admin API).
+
+## Run the Demo Club Locally (Docker)
+
+Want to try **The Demo Club** on your own machine? Requires only **Docker** (Docker Desktop or Docker Engine) — no Node.js or database install required:
 
 ```bash
 git clone https://github.com/28raining/clubroster.git
@@ -60,9 +64,10 @@ To run ClubRoster for a real club with zero Linux server maintenance, you only n
 > **Prefer a traditional VM (Google Cloud, Hetzner, or your own server)?** ClubRoster also runs in a single lightweight Docker container + SQLite (~100 MB RAM) using `deploy/docker-compose.yml` with Caddy auto-HTTPS and AES-256 encrypted backups.
 
 ## Documentation
+- **[Build Your Club (AI Agent Guide)](BUILD_YOUR_CLUB.md)** — Hand this to Claude Code, Codex, or Antigravity to generate and deploy your club's site.
 - **[Self-Hosting & Deployment Guide](docs/SETUP_GUIDE.md)** — Deploying to Cloudflare Workers + D1 (free demo & $5/mo production) or Docker on Google Cloud / any Linux VM, plus Stripe setup and LLM-driven member migration.
-- **[Custom HTML Guidelines](docs/HTML_GUIDELINES.md)** — Building your club's own static HTML site with `<cr-*>` Web Components and `--cr-*` CSS variables.
-- **[AGENTS.md](AGENTS.md)** — Drop-in context for AI coding agents working on your club site or data migration.
+- **[Custom HTML Guidelines](docs/HTML_GUIDELINES.md)** — Technical reference for `<cr-*>` components and `--cr-*` CSS variables.
+- **[AGENTS.md](AGENTS.md)** — Repository architecture and rules for AI coding agents.
 
 ## License
 MIT
