@@ -4,8 +4,8 @@
 
 ClubRoster gives your club a complete backend, drop-in components, and built-in Coach & Admin consoles — while your club owns 100% of its public website, branding, and member data. Deploy **serverless on Cloudflare Workers + D1** (no Linux VM to manage) or **self-host anywhere via Docker** (Google Cloud, Hetzner, or your own server) in a single lightweight SQLite container.
 
-**Live Demo Club:** https://clubroster-demo.william-kelsey.workers.dev
-*(Use the quick-login demo accounts on the homepage and open https://clubroster-demo.william-kelsey.workers.dev/dev-inbox to grab your magic-link login code. Paid sessions use a built-in simulated checkout — no real card needed.)*
+**Live Demo Club:** https://clubroster-demo.28raining.workers.dev
+*(Sign in with any of the demo accounts on the homepage and open https://clubroster-demo.28raining.workers.dev/dev-inbox to grab your magic-link login code. Paid sessions use a built-in simulated checkout, and the demo database resets automatically every night at midnight Pacific.)*
 
 ## What's Included
 
@@ -23,6 +23,11 @@ ClubRoster gives your club a complete backend, drop-in components, and built-in 
 ### Built-in Applications
 - **Coach Deck (`/coach`)** — Mobile-first poolside/fieldside roster for checking athletes in and adding walk-up members or guests in two taps (with optional guest email/waiver and an admin toggle to enable/disable check-in controls).
 - **Board Admin Console (`/admin`)** — Manage members, membership tiers, sessions & capacity, full-body announcements, mailing lists, site settings, and Admin API keys.
+
+### Backups & Data Ownership
+- **Zero lock-in:** Your club owns its entire SQLite database and can export the full member roster as CSV or JSON anytime from `/admin`.
+- **Cloudflare D1 deployments:** Includes built-in **D1 Time Travel** (point-in-time recovery up to 30 days) plus on-demand SQLite exports via `wrangler d1 export`.
+- **Docker / VM deployments:** Ships with an automated nightly backup container (`deploy/scripts/backup.sh`) that runs a consistent `sqlite3 .backup`, encrypts the archive with **AES-256-CBC (PBKDF2)**, and uploads it off-VM to S3-compatible object storage (Cloudflare R2, Backblaze B2, or AWS S3), paired with a tested restore script (`deploy/scripts/restore.sh`).
 
 ## Build Your Club
 
@@ -52,16 +57,18 @@ Once the server prints `ClubRoster API listening on http://0.0.0.0:3000`, open:
 
 ## External Services Needed for Production
 
-To run ClubRoster for a real club with zero Linux server maintenance, you only need **2 external accounts** (typical total cost: **$5/month** plus standard card processing fees):
+Running a real club requires six infrastructure pieces. Our **recommended default** bundles five of them into a single **$5/month Cloudflare account** plus **Stripe** (just **2 accounts total**), while every piece remains swappable if you prefer to self-host on another cloud:
 
-| Category | Recommended Service | Used For |
-| :--- | :--- | :--- |
-| **Hosting, DB, DNS & Email** | **Cloudflare** (Workers Paid, $5/mo) | Serverless app + static club site hosting, global HTTPS, D1 SQLite database, R2 backups, and **Cloudflare Email Sending** (3,000 emails/mo included, no daily cap) |
-| **Payments** | **Stripe** | Annual/monthly memberships, paid sessions/clinics, promo codes, receipts, and self-serve billing portal |
+| Piece | Recommended Default (2 Accounts Total) | Bring-Your-Own / Self-Hosted Alternative | What It Does |
+| :--- | :--- | :--- | :--- |
+| **App & Website Hosting** | **Cloudflare Workers** *(included in $5/mo plan)* | Any Linux VM with Docker — e.g., **Google Cloud** (`e2-micro`), **Hetzner**, or DigitalOcean (~100 MB RAM) | Runs the ClubRoster API, `/coach`, `/admin`, and serves your club's static HTML & HTTPS |
+| **Database** | **Cloudflare D1** *(included in $5/mo plan)* | Embedded **SQLite** inside the Docker container (no separate database server needed) | Stores members, sessions, registrations, waivers, announcements, and settings |
+| **Domain & DNS** | **Cloudflare Registrar / DNS** *(domain ~$10/yr)* | Any domain registrar (Porkbun, Namecheap, Route 53) | Points `yourclub.org` to your site with automatic HTTPS |
+| **Transactional & Club Email** | **Cloudflare Email Sending** *(included: 3,000 emails/mo, $0.35/1k after)* | **Resend**, **Postmark**, or **Amazon SES / SMTP** (Docker/VM) | Sends magic-link sign-in codes, confirmations, and full-body club announcements |
+| **Off-Site Backups** | **Cloudflare D1 Time Travel + R2** *(10 GB/mo free)* | **Backblaze B2** or **AWS S3** with nightly AES-256 encrypted SQLite backups (`deploy/scripts/backup.sh`) | Protects club member and registration data against accidental loss |
+| **Payments** | **Stripe** *(standard card fees: 2.9% + 30¢)* | — *(ClubRoster integrates natively with Stripe)* | Collects membership dues, paid clinics/sessions, promo codes, receipts, and self-serve card updates |
 
-> **Free Live Demo Hosting ($0/mo):** Hosting **The Demo Club** on Cloudflare Workers Free + D1 Free requires no paid plan and no Stripe account — `wrangler.jsonc` ships preconfigured with `DEMO_MODE=true`, D1-backed `/dev-inbox`, and interactive mock checkout.
->
-> **Prefer a traditional VM (Google Cloud, Hetzner, or your own server)?** ClubRoster also runs in a single lightweight Docker container + SQLite (~100 MB RAM) using `deploy/docker-compose.yml` with Caddy auto-HTTPS and AES-256 encrypted backups.
+> **Free Live Demo Hosting ($0/mo):** Hosting **The Demo Club** on Cloudflare Workers Free + D1 Free requires no paid plan and no Stripe account — `wrangler.jsonc` ships preconfigured with `DEMO_MODE=true`, D1-backed `/dev-inbox`, interactive mock checkout, and a nightly midnight auto-reset.
 
 ## Documentation
 - **[Build Your Club (AI Agent Guide)](BUILD_YOUR_CLUB.md)** — Hand this to Claude Code, Codex, or Antigravity to generate and deploy your club's site.

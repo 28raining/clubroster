@@ -20,7 +20,7 @@
     "NODE_ENV": "production",
     "CLUB_NAME": "The Demo Club",
     "CLUB_SHORT_NAME": "TDC",
-    "CLUB_DOMAIN": "clubroster-demo.william-kelsey.workers.dev",
+    "CLUB_DOMAIN": "clubroster-demo.28raining.workers.dev",
     "EMAIL_PROVIDER": "memory",
     "EMAIL_FROM": "The Demo Club <noreply@thedemoclub.local>",
     "EMAIL_REPLY_TO": "board@thedemoclub.local",
