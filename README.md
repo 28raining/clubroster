@@ -8,14 +8,14 @@ ClubRoster gives your club a complete backend, drop-in Web Components, and built
 
 **You write and own all public web pages.** Your club's site stays plain static HTML and CSS (built by hand or generated with AI coding agents), styled however you want. Just include `<script src="/sdk/clubroster.js" defer></script>` and drop in the components below. A complete static reference site (`examples/demo-club/`) is included so you can see how everything connects.
 
-### Drop-in Web Components (`/sdk/clubroster.js`, zero dependencies)
-- **`<cr-auth>`** — Navbar sign-in button, passwordless login modal (magic link + 6-digit code), active/expired status badge, and role links.
-- **`<cr-calendar>`** — Interactive workout & event calendar with multi-select sport filters (`swim`, `bike`, `run`, `clinic`), `All Events / My Registered` toggle, navigable monthly calendar grid, free & paid registration, waitlists, and automatic logged-out privacy redaction (hides times, locations, and rosters until signed in).
-- **`<cr-join>`** — Membership tier picker, liability waiver acceptance, and Stripe Checkout onboarding.
-- **`<cr-announcements>`** — Club announcement archive (titles public; full message bodies shown to signed-in members).
-- **`<cr-contact>`** — Contact Us form that delivers inquiries straight to your club's board email.
-- **`<cr-member-profile>`** — Self-service member profile editor, membership status, and Stripe Billing Portal link.
-- **`<cr-directory>`** — Searchable member directory for signed-in members.
+### Drop-in Components (`/sdk/clubroster.js`, zero dependencies)
+- **Member Sign-In (`<cr-auth>`)** — Navbar sign-in button, passwordless login modal (magic link + 6-digit code), active/expired status badge, and Coach/Admin links.
+- **Training & Event Calendar (`<cr-calendar>`)** — Interactive workout & event calendar with multi-select sport filters (`swim`, `bike`, `run`, `clinic`), `All Events / My Registered` toggle, navigable monthly calendar grid, free & paid registration, waitlists, and automatic logged-out privacy redaction (hides times, locations, and rosters until signed in).
+- **Membership Sign-Up (`<cr-join>`)** — Membership tier picker, liability waiver acceptance, and Stripe Checkout onboarding.
+- **Club Announcements (`<cr-announcements>`)** — Club announcement archive (titles public; full message bodies shown to signed-in members).
+- **Contact Form (`<cr-contact>`)** — Contact Us form that delivers inquiries straight to your club's board email.
+- **Member Profile (`<cr-member-profile>`)** — Self-service member profile editor, membership status, and Stripe Billing Portal link.
+- **Member Directory (`<cr-directory>`)** — Searchable member directory for signed-in members.
 
 ### Built-in Applications
 - **Coach Deck (`/coach`)** — Mobile-first poolside/fieldside roster for checking athletes in and adding walk-up members or guests in two taps (with optional guest email/waiver and an admin toggle to enable/disable check-in controls).
@@ -42,18 +42,9 @@ Once the server prints `ClubRoster API listening on http://0.0.0.0:3000`, open:
 
 | URL | What You'll See |
 | :--- | :--- |
-| http://localhost:3000 | **The Demo Club** — sample static club homepage with quick-login demo accounts |
-| http://localhost:3000/calendar.html | **Training Calendar** — multi-select filters, free & paid registration (with interactive mock checkout), monthly grid |
-| http://localhost:3000/coach | **Coach Deck** — mobile check-in & walk-up athlete add |
-| http://localhost:3000/admin | **Board Admin Console** — members, events, announcements, site settings, API keys |
+| http://localhost:3000 | **The Demo Club** — sample static club site (includes quick-login demo accounts and navigation to Calendar, Coach Deck, and Admin) |
 | http://localhost:3000/dev-inbox | **Local Email Inbox** — view magic links, 6-digit login codes, and confirmation emails |
 | http://localhost:3000/api/docs | **OpenAPI 3.1 Reference** — interactive REST API explorer |
-
-**Seeded Demo Accounts** (sign in via magic link or 6-digit code in http://localhost:3000/dev-inbox):
-- **Board Admin**: `admin@thedemoclub.org`
-- **Head Swim Coach**: `coach@thedemoclub.org`
-- **Active Athlete**: `maya.chen@example.com`
-- **Expired Athlete**: `owen.kim@example.com` (demonstrates membership gating)
 
 ## External Services Needed for Production
 
