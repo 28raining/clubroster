@@ -2,7 +2,7 @@ import type { D1Database, ExecutionContext, ScheduledController } from "@cloudfl
 import { loadConfig } from "./config.js";
 import { createD1Db } from "./db/d1.js";
 import { runMigrationsOnDb } from "./db/migrate.js";
-import { ensureDemoSeeded, seedDemoClubOnDb } from "./seed.js";
+import { ensureDemoSeeded, resetDemoClubOnDb } from "./seed.js";
 import { createClubRosterApp } from "./app.js";
 import type { CloudflareSendEmailBinding } from "./lib/email.js";
 
@@ -97,7 +97,7 @@ export default {
     const config = loadConfig({ NODE_ENV: "production", ...env });
     if (config.DEMO_MODE) {
       const db = createD1Db(env.DB);
-      ctx.waitUntil(seedDemoClubOnDb(db));
+      ctx.waitUntil(resetDemoClubOnDb(db));
     }
   },
 };

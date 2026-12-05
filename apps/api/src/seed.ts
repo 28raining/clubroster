@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import type { Database } from "./db/index.js";
 import { runMigrationsOnDb } from "./db/migrate.js";
 import {
@@ -437,4 +437,31 @@ export async function ensureDemoSeeded(db: Database): Promise<void> {
   if (existing.length === 0) {
     await seedDemoClubOnDb(db);
   }
+}
+
+export async function resetDemoClubOnDb(db: Database): Promise<void> {
+  await runMigrationsOnDb(db);
+  const tablesToClear = [
+    "dev_emails",
+    "audit_logs",
+    "transactions",
+    "email_deliveries",
+    "announcements",
+    "mailing_list_subscriptions",
+    "mailing_lists",
+    "event_registrations",
+    "events",
+    "api_keys",
+    "sessions",
+    "auth_tokens",
+    "waiver_acceptances",
+    "memberships",
+    "users",
+    "member_types",
+    "club_settings",
+  ];
+  for (const table of tablesToClear) {
+    await db.run(sql.raw(`DELETE FROM ${table}`));
+  }
+  await seedDemoClubOnDb(db);
 }

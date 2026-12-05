@@ -35,7 +35,11 @@
       "database_id": "1fef8c63-7a9e-4a89-b519-db1c1579856b",
       "migrations_dir": "apps/api/migrations"
     }
-  ]
+  ],
+  // Reset the live Demo Club daily at midnight Pacific (08:00 UTC). Remove for a real club!
+  "triggers": {
+    "crons": ["0 8 * * *"]
+  }
   // Optional: enable Cloudflare Email Sending (Workers Paid $5/mo — 3,000 emails/mo included)
   // "send_email": [
   //   { "name": "SEND_EMAIL" }
