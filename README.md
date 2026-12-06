@@ -7,36 +7,34 @@ ClubRoster gives sports, triathlon, running, swimming, and cycling clubs everyth
 - **Try the Live Demo:** https://clubroster-demo.28raining.workers.dev
 - **Demo Email Inbox (for sign-in codes):** https://clubroster-demo.28raining.workers.dev/dev-inbox
 
-> **How to try the demo:** Open the live site, click any of the demo accounts on the homepage (Board Admin, Coach, Active Member, or Expired Member), then open the Demo Email Inbox to grab your sign-in link or 6-digit code. Paid clinics use a built-in simulated checkout (no real credit card needed), and the demo resets automatically every night at midnight Pacific.
-
 ---
 
 ## What ClubRoster Does for Your Club
 
-**Your club designs and owns its own website.** ClubRoster never locks you into a clunky template — your homepage, photos, sponsors, and club story look exactly the way you want, while ClubRoster powers all the interactive member features behind the scenes.
+**Your club designs and owns its own website.** Your homepage, photos, sponsors, and club story look exactly the way you want, while ClubRoster powers all the interactive member features behind the scenes.
 
 ### For Your Members
 - **Sign In Without Passwords:** Members enter their email, click a sign-in link (or type a 6-digit code), and stay signed in for 90 days. No forgotten passwords.
 - **Training & Event Calendar:** Browse upcoming workouts by sport (swim, bike, run, clinics), view a monthly calendar, register or unregister in one click, join waitlists automatically when a session fills up, and pay online for paid clinics or camps.
-- **Built-In Member Privacy:** Session times, locations, rosters, and full announcement messages stay hidden from the general public until a member signs in.
 - **Online Join & Renewal:** New and returning members pick a membership tier, sign your club's liability waiver online, and pay dues by credit card.
 - **Self-Service Member Area:** Members can update their contact info, emergency contact, email preferences, and payment card on their own — plus look up fellow members in an opt-in directory.
-- **Full-Body Club Emails & Contact Form:** Announcements arrive in full right inside members' email inboxes (no frustrating "click here to read on the website" links), and a built-in Contact Us form routes inquiries directly to your board.
 
 ### For Your Coaches
 - **Mobile Coach Deck:** Open on any phone at the pool, track, or trailhead to see who is registered, see active/expired membership badges at a glance, check athletes in (optional — your board can turn check-ins on or off), and add walk-up members or guests in two taps.
 
 ### For Your Board
 - **Board Admin Panel:** Manage active and expired members, create workouts and paid clinics, send announcements to the entire club or specific groups (such as Masters Swim or Weekend Rides), review payment history, and export your full member list to a spreadsheet anytime.
+- **Member Privacy Controls:** Give your board control over what stays members-only versus public — such as hiding session times, locations, rosters, and full announcement messages until a member signs in.
+- **Full-Body Club Emails & Contact Form:** Announcements arrive in full right inside members' email inboxes (no frustrating "click here to read on the website" links), and a built-in Contact Us form routes inquiries directly to your board.
 - **Automatic Backups & Full Data Ownership:** Your club owns its member database outright — never held hostage by a vendor. Includes automatic backups (30-day point-in-time recovery on Cloudflare, or automated nightly encrypted backups when self-hosted) plus one-click spreadsheet exports.
 
 ---
 
 ## Build Your Club's Website
 
-You don't need to hire a web agency to launch your club on ClubRoster. Open an AI coding assistant — **Claude Code**, **Codex**, or **Antigravity** — in this project and ask it:
+You don't need to hire a web agency to launch your club on ClubRoster. Open an AI coding assistant — **Claude Code**, **Codex**, or **Antigravity** — and ask it:
 
-> *"Read `BUILD_YOUR_CLUB.md` and `examples/demo-club/` and help me build and deploy a website for my club."*
+> *"Build and deploy a website for my club using https://github.com/28raining/clubroster"*
 
 It will ask a few quick questions about your club (name, colors, sports, membership dues, and weekly schedule), create your club's custom website wired into ClubRoster, help import your existing member spreadsheet, and walk you through putting it online.
 
