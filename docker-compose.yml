@@ -10,8 +10,8 @@ services:
       PORT: "3000"
       HOST: 0.0.0.0
       APP_URL: http://localhost:3000
-      CLUB_NAME: The Demo Club
-      CLUB_SHORT_NAME: TDC
+      CLUB_NAME: ${CLUB_NAME:-The Demo Club}
+      CLUB_SHORT_NAME: ${CLUB_SHORT_NAME:-TDC}
       CLUB_DOMAIN: localhost
       DATABASE_URL: file:/app/data/clubroster.db
       EMAIL_PROVIDER: console

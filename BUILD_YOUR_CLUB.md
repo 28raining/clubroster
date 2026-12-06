@@ -95,21 +95,24 @@ Verify the full flow before deploying:
 Follow `docs/SETUP_GUIDE.md` for full setup details:
 
 ### Option A: Cloudflare Workers + D1 (Recommended — 2 Accounts: Cloudflare $5/mo + Stripe)
-1. Create a D1 database: `npx wrangler d1 create myclub-db` and put its `database_id` in `wrangler.jsonc`.
-2. Apply migrations: `npx wrangler d1 migrations apply myclub-db --remote`.
-3. Configure `wrangler.jsonc` with your club's name, domain, `EMAIL_PROVIDER: "cloudflare"`, `DEMO_MODE: "false"`, `ENABLE_DEV_INBOX: "false"`, `AUTO_SEED: "false"`, and enable the `"send_email"` binding.
+1. **Use a unique Worker name & D1 database** (never reuse `clubroster-demo` or its `database_id` from the template!):
+   - Create a fresh D1 database: `npx wrangler d1 create myclub-db`
+   - Create a club-specific Wrangler config (e.g. `wrangler.myclub.jsonc` or edit `"name"`, `"database_name"`, and `"database_id"` in `wrangler.jsonc`).
+2. Apply migrations: `npx wrangler d1 migrations apply myclub-db --remote -c wrangler.myclub.jsonc`.
+3. Configure your club's variables (`CLUB_NAME`, `CLUB_SHORT_NAME`, `CLUB_DOMAIN`, `EMAIL_FROM`, `EMAIL_REPLY_TO`, `EMAIL_PROVIDER: "cloudflare"`, `DEMO_MODE: "false"`, `ENABLE_DEV_INBOX: "false"`, `AUTO_SEED: "false"`), remove the demo midnight reset `"triggers"` cron, and enable the `"send_email"` binding.
 4. Store production secrets:
    ```bash
-   npx wrangler secret put SESSION_SECRET
-   npx wrangler secret put JWT_SECRET
-   npx wrangler secret put STRIPE_SECRET_KEY
-   npx wrangler secret put STRIPE_WEBHOOK_SECRET
+   npx wrangler secret put SESSION_SECRET -c wrangler.myclub.jsonc
+   npx wrangler secret put JWT_SECRET -c wrangler.myclub.jsonc
+   npx wrangler secret put STRIPE_SECRET_KEY -c wrangler.myclub.jsonc
+   npx wrangler secret put STRIPE_WEBHOOK_SECRET -c wrangler.myclub.jsonc
    ```
 5. Build with your custom site and deploy:
    ```bash
-   CLUB_SITE_DIR=../myclub-website pnpm deploy:cf
+   CLUB_SITE_DIR=../myclub-website pnpm build:cf
+   npx wrangler deploy -c wrangler.myclub.jsonc
    ```
-6. Attach your club's custom domain in the Cloudflare Dashboard and create your first Board Admin user (see `docs/SETUP_GUIDE.md`).
+6. Attach your club's custom domain in the Cloudflare Dashboard, seed your club's membership tiers & mailing lists in D1, and create your first Board Admin user (see `docs/SETUP_GUIDE.md`).
 
 ### Option B: Self-Hosted Docker (Google Cloud, Hetzner, or Any Linux VM)
 Use `deploy/docker-compose.yml` (single SQLite container + Caddy auto-HTTPS + nightly AES-256 encrypted backups to Cloudflare R2) with `CLUB_SITE_DIR=/path/to/myclub-website` in `.env`.
