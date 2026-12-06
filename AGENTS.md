@@ -22,3 +22,7 @@
 1. Never add a one-off CSV importer to ClubRoster core.
 2. Generate an Admin API key in `/admin → API Keys`.
 3. Write a small script that reads the exported CSV and calls `POST /api/v1/admin/members` with `X-API-Key: cr_live_...`. That endpoint is idempotent by `email` and accepts `status`, `expiresAt`, `role`, `customFields` (JSONB/JSON), and `waiverAcceptedAt`.
+
+## Rules for Keeping Documentation in Sync
+1. Keep `README.md` plain-English and accessible to a non-technical club president (avoid raw HTML tags like `<cr-auth>` and infrastructure jargon outside the bottom developer section).
+2. Whenever you add or change a `<cr-*>` Web Component, API endpoint, environment variable, or board/coach workflow, update the matching guide in `docs/` (`HTML_GUIDELINES.md`, `SETUP_GUIDE.md`, `BOARD_GUIDE.md`, `COACH_GUIDE.md`) and `apps/api/src/lib/openapi.ts` in the same commit.

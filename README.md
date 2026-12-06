@@ -76,9 +76,11 @@ Once running, open:
 - http://localhost:3000/api/docs — **Interactive OpenAPI 3.1 Reference**
 
 ### Documentation
+- **[All Documentation](docs/README.md)** — Guides organized by role (**[Board Guide](docs/BOARD_GUIDE.md)**, **[Coach Guide](docs/COACH_GUIDE.md)**, site builders, and developers).
 - **[Build Your Club (AI Agent Playbook)](BUILD_YOUR_CLUB.md)** — Guided prompt for Claude Code, Codex, or Antigravity to build and deploy a club site.
 - **[Deployment & Self-Hosting Guide](docs/SETUP_GUIDE.md)** — Cloudflare Workers + D1 setup (free demo & $5/mo production), Docker self-hosting, encrypted backups, Stripe setup, and member migration.
-- **[Components & Custom HTML Reference](docs/HTML_GUIDELINES.md)** — Full reference for all drop-in Web Components, theme CSS variables, and REST API endpoints.
+- **[Components & Custom HTML Reference](docs/HTML_GUIDELINES.md)** — Full reference for all drop-in Web Components, theme CSS variables, and copy-paste HTML examples.
+- **[Live Interactive API Reference](https://clubroster-demo.28raining.workers.dev/api/docs)** — Browse the OpenAPI 3.1 REST API right in your browser (no installation required).
 - **[AGENTS.md](AGENTS.md)** — Repository architecture and conventions for AI coding agents.
 
 ## License
