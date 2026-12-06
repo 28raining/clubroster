@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { apiFetch, type AuthUser } from "./api";
+import { isPasskeySupported, loginWithPasskey, registerPasskey } from "./passkey";
 import { CoachView } from "./pages/CoachView";
 import { AdminView } from "./pages/AdminView";
 
@@ -15,18 +16,30 @@ export function App() {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [loading, setLoading] = useState(true);
 
-  // Magic-link / 6-digit code login state
+  // Magic-link / 6-digit code / Passkey login state
   const [email, setEmail] = useState("");
   const [code, setCode] = useState("");
   const [step, setStep] = useState<"email" | "code">("email");
   const [authError, setAuthError] = useState("");
   const [authNotice, setAuthNotice] = useState("");
+  const [passkeyBusy, setPasskeyBusy] = useState(false);
+  const [passkeyCount, setPasskeyCount] = useState<number | null>(null);
+  const [bannerMsg, setBannerMsg] = useState("");
+  const passkeysSupported = isPasskeySupported();
 
   const loadAuth = async () => {
     setLoading(true);
     try {
       const data = await apiFetch<{ authenticated: boolean; user: AuthUser | null }>("/api/v1/auth/me");
-      setUser(data.authenticated ? data.user : null);
+      const nextUser = data.authenticated ? data.user : null;
+      setUser(nextUser);
+      if (nextUser && passkeysSupported) {
+        apiFetch<{ passkeys: Array<{ id: string }> }>("/api/v1/auth/passkeys")
+          .then((res) => setPasskeyCount(res.passkeys.length))
+          .catch(() => setPasskeyCount(null));
+      } else {
+        setPasskeyCount(null);
+      }
     } finally {
       setLoading(false);
     }
@@ -78,9 +91,39 @@ export function App() {
     }
   };
 
+  const signInWithPasskey = async () => {
+    setAuthError("");
+    setAuthNotice("");
+    setPasskeyBusy(true);
+    try {
+      await loginWithPasskey(email || undefined);
+      await loadAuth();
+    } catch (err) {
+      setAuthError((err as Error).message);
+    } finally {
+      setPasskeyBusy(false);
+    }
+  };
+
+  const addPasskey = async () => {
+    setBannerMsg("");
+    setPasskeyBusy(true);
+    try {
+      await registerPasskey();
+      setPasskeyCount((c) => (c ?? 0) + 1);
+      setBannerMsg("Passkey saved! Next time you can sign in with Face ID / Touch ID.");
+    } catch (err) {
+      setBannerMsg((err as Error).message);
+    } finally {
+      setPasskeyBusy(false);
+    }
+  };
+
   const logout = async () => {
     await apiFetch("/api/v1/auth/logout", { method: "POST" });
     setUser(null);
+    setPasskeyCount(null);
+    setBannerMsg("");
   };
 
   return (
@@ -119,12 +162,38 @@ export function App() {
             <span style={{ fontSize: 13, color: "#e2e8f0" }}>
               {user.firstName} ({user.role})
             </span>
+            {passkeysSupported && passkeyCount === 0 && (
+              <button
+                type="button"
+                className="btn btn-outline"
+                style={{ padding: "5px 10px", fontSize: 12 }}
+                disabled={passkeyBusy}
+                onClick={() => void addPasskey()}
+              >
+                {passkeyBusy ? "Setting up..." : "Add Passkey"}
+              </button>
+            )}
             <button type="button" className="btn btn-outline" style={{ padding: "5px 10px", fontSize: 12 }} onClick={() => void logout()}>
               Sign Out
             </button>
           </div>
         )}
       </header>
+
+      {bannerMsg && user && (
+        <div className="container" style={{ paddingBottom: 0 }}>
+          <div className="alert-ok" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <span>{bannerMsg}</span>
+            <button
+              type="button"
+              onClick={() => setBannerMsg("")}
+              style={{ background: "none", border: "none", cursor: "pointer", fontWeight: 700, color: "inherit" }}
+            >
+              &times;
+            </button>
+          </div>
+        </div>
+      )}
 
       {loading ? (
         <div className="container muted">Loading...</div>
@@ -133,18 +202,36 @@ export function App() {
           <div className="card grid">
             <h2 style={{ margin: 0 }}>Coach &amp; Admin Sign In</h2>
             {step === "email" ? (
-              <form className="grid" onSubmit={(e) => void requestMagicLink(e)}>
-                <div className="muted">Enter your coach or board email to receive a magic link and 6-digit code.</div>
-                <input
-                  className="input"
-                  type="email"
-                  placeholder="coach@thedemoclub.org"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  required
-                />
-                <button type="submit" className="btn btn-lg">Send Magic Link &amp; Code</button>
-              </form>
+              <div className="grid">
+                {passkeysSupported && (
+                  <>
+                    <button
+                      type="button"
+                      className="btn btn-lg"
+                      style={{ background: "#0f172a" }}
+                      disabled={passkeyBusy}
+                      onClick={() => void signInWithPasskey()}
+                    >
+                      {passkeyBusy ? "Waiting for passkey..." : "Sign in with Passkey (Face ID / Touch ID)"}
+                    </button>
+                    <div className="muted" style={{ textAlign: "center", fontSize: 12 }}>
+                      — or sign in with an email link —
+                    </div>
+                  </>
+                )}
+                <form className="grid" onSubmit={(e) => void requestMagicLink(e)}>
+                  <div className="muted">Enter your coach or board email to receive a magic link and 6-digit code.</div>
+                  <input
+                    className="input"
+                    type="email"
+                    placeholder="coach@thedemoclub.org"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    required
+                  />
+                  <button type="submit" className="btn btn-lg" disabled={passkeyBusy}>Send Magic Link &amp; Code</button>
+                </form>
+              </div>
             ) : (
               <form className="grid" onSubmit={(e) => void verifyCode(e)}>
                 <div className="muted">Enter the 6-digit code sent to <strong>{email}</strong>:</div>

@@ -1,3 +1,11 @@
+import {
+  createPasskeyCredential,
+  getPasskeyAssertion,
+  isPasskeySupported,
+  type PasskeyCreationOptionsJSON,
+  type PasskeyRequestOptionsJSON,
+} from "./webauthn.js";
+
 export interface ClubUser {
   id: string;
   email: string;
@@ -57,6 +65,15 @@ export interface MailingListItem {
   name: string;
   description: string;
   subscribed: boolean | null;
+}
+
+export interface PasskeyItem {
+  id: string;
+  deviceName: string;
+  deviceType: string;
+  backedUp: boolean;
+  lastUsedAt: string | null;
+  createdAt: string;
 }
 
 export class ClubRosterClient {
@@ -121,6 +138,60 @@ export class ClubRosterClient {
   async logout() {
     await this.request("/api/v1/auth/logout", { method: "POST" });
     this.notifyAuthChange();
+  }
+
+  isPasskeySupported(): boolean {
+    return isPasskeySupported();
+  }
+
+  async listPasskeys(): Promise<PasskeyItem[]> {
+    const data = await this.request<{ passkeys: PasskeyItem[] }>("/api/v1/auth/passkeys");
+    return data.passkeys;
+  }
+
+  async registerPasskey(deviceName?: string): Promise<PasskeyItem> {
+    const { challengeId, options } = await this.request<{
+      challengeId: string;
+      options: PasskeyCreationOptionsJSON;
+    }>("/api/v1/auth/passkeys/register/options", {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+    const response = await createPasskeyCredential(options);
+    const data = await this.request<{ ok: boolean; passkey: PasskeyItem }>(
+      "/api/v1/auth/passkeys/register/verify",
+      {
+        method: "POST",
+        body: JSON.stringify({ challengeId, response, ...(deviceName ? { deviceName } : {}) }),
+      },
+    );
+    return data.passkey;
+  }
+
+  async deletePasskey(id: string): Promise<void> {
+    await this.request<{ ok: boolean }>(`/api/v1/auth/passkeys/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+  }
+
+  async loginWithPasskey(email?: string) {
+    const { challengeId, options } = await this.request<{
+      challengeId: string;
+      options: PasskeyRequestOptionsJSON;
+    }>("/api/v1/auth/passkeys/login/options", {
+      method: "POST",
+      body: JSON.stringify(email ? { email } : {}),
+    });
+    const response = await getPasskeyAssertion(options);
+    const result = await this.request<{ ok: boolean; user: ClubUser }>(
+      "/api/v1/auth/passkeys/login/verify",
+      {
+        method: "POST",
+        body: JSON.stringify({ challengeId, response }),
+      },
+    );
+    this.notifyAuthChange();
+    return result;
   }
 
   async listEvents(category?: string): Promise<ClubEvent[]> {

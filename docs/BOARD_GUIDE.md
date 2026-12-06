@@ -6,6 +6,7 @@ This guide is for club presidents, treasurers, membership directors, and board v
 1. Go to `https://yourclub.org/admin` (or sign in from your club's homepage and click **Admin** in the top bar).
 2. Enter your board email address — ClubRoster emails you a one-click sign-in link and a 6-digit code.
 3. You stay signed in for **90 days** on that device (no password to remember).
+4. **Optional one-tap sign-in:** Once signed in, click **Add Passkey** in the top bar (or in the Members Area) to save Face ID, Touch ID, or Windows Hello for instant sign-in next time.
 
 ## 2. Managing Members
 In the **Members** tab, you can:

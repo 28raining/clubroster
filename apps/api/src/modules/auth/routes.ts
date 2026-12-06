@@ -20,6 +20,7 @@ import {
   type AppEnv,
 } from "../../lib/auth-context.js";
 import { logAudit } from "../../lib/audit.js";
+import { registerPasskeyRoutes } from "./passkeys.js";
 
 function sanitizeRedirect(redirectTo?: string | null): string {
   if (!redirectTo) return "/";
@@ -29,7 +30,7 @@ function sanitizeRedirect(redirectTo?: string | null): string {
   return "/";
 }
 
-async function createSessionForUser(
+export async function createSessionForUser(
   db: Database,
   config: AppConfig,
   userId: string,
@@ -358,4 +359,6 @@ export function registerAuthRoutes(
 
     return c.json({ ok: true });
   });
+
+  registerPasskeyRoutes(app, { db, config, createSessionForUser });
 }

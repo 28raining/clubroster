@@ -14,10 +14,10 @@ ClubRoster gives sports, triathlon, running, swimming, and cycling clubs everyth
 **Your club designs and owns its own website.** Your homepage, photos, sponsors, and club story look exactly the way you want, while ClubRoster powers all the interactive member features behind the scenes.
 
 ### For Your Members
-- **Sign In Without Passwords:** Members enter their email, click a sign-in link (or type a 6-digit code), and stay signed in for 90 days. No forgotten passwords.
+- **Sign In Without Passwords:** Members enter their email, click a sign-in link (or type a 6-digit code), and stay signed in for 90 days — or save a **passkey** (Face ID, Touch ID, or Windows Hello) for one-tap sign-in. No forgotten passwords.
 - **Training & Event Calendar:** Browse upcoming workouts by sport (swim, bike, run, clinics), view a monthly calendar, register or unregister in one click, join waitlists automatically when a session fills up, and pay online for paid clinics or camps.
 - **Online Join & Renewal:** New and returning members pick a membership tier, sign your club's liability waiver online, and pay dues by credit card.
-- **Self-Service Member Area:** Members can update their contact info, emergency contact, email preferences, and payment card on their own — plus look up fellow members in an opt-in directory.
+- **Self-Service Member Area:** Members can update their contact info, emergency contact, passkeys, email preferences, and payment card on their own — plus look up fellow members in an opt-in directory.
 
 ### For Your Coaches
 - **Mobile Coach Deck:** Open on any phone at the pool, track, or trailhead to see who is registered, see active/expired membership badges at a glance, check athletes in (optional — your board can turn check-ins on or off), and add walk-up members or guests in two taps.

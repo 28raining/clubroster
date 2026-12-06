@@ -1,4 +1,4 @@
-import { defaultClient, type ClubEvent, type ClubUser } from "./client.js";
+import { defaultClient, type ClubEvent, type ClubUser, type PasskeyItem } from "./client.js";
 
 const BASE_STYLES = `
   .cr-wrap { font-family: var(--cr-font, inherit); color: var(--cr-text, #0f172a); }
@@ -161,6 +161,12 @@ export function openLoginModal(onSuccess?: () => void, prefillEmail = "") {
   let email = prefillEmail;
   let message = "";
   let error = "";
+  let busy = false;
+  const passkeysSupported = defaultClient.isPasskeySupported();
+
+  backdrop.addEventListener("click", (e) => {
+    if (e.target === backdrop) backdrop.remove();
+  });
 
   const render = () => {
     backdrop.innerHTML = `
@@ -172,11 +178,23 @@ export function openLoginModal(onSuccess?: () => void, prefillEmail = "") {
         ${
           step === "email"
             ? `
+          ${
+            passkeysSupported
+              ? `
+            <div style="margin-bottom:14px;">
+              <button type="button" class="cr-btn" data-passkey-login ${busy ? "disabled" : ""} style="width:100%;background:#0f172a;">
+                ${busy ? "Waiting for passkey..." : "Sign in with Passkey (Face ID / Touch ID)"}
+              </button>
+              <div class="cr-muted" style="text-align:center;margin-top:10px;font-size:12px;">— or sign in with an email link —</div>
+            </div>
+          `
+              : ""
+          }
           <p class="cr-muted" style="margin-top:0;">Enter your email — we'll send a magic link and 6-digit code. You'll stay signed in for 90 days.</p>
           <form data-email-form>
             <input class="cr-input" type="email" name="email" placeholder="you@example.com" value="${escapeHtml(email)}" required autofocus />
             <div style="margin-top:12px;display:flex;gap:8px;justify-content:flex-end;">
-              <button type="submit" class="cr-btn" style="width:100%;">Send Magic Link &amp; Code</button>
+              <button type="submit" class="cr-btn" ${busy ? "disabled" : ""} style="width:100%;">Send Magic Link &amp; Code</button>
             </div>
           </form>
         `
@@ -197,8 +215,23 @@ export function openLoginModal(onSuccess?: () => void, prefillEmail = "") {
     `;
 
     backdrop.querySelector("[data-close]")?.addEventListener("click", () => backdrop.remove());
-    backdrop.addEventListener("click", (e) => {
-      if (e.target === backdrop) backdrop.remove();
+
+    backdrop.querySelector("[data-passkey-login]")?.addEventListener("click", async () => {
+      const emailInput = backdrop.querySelector<HTMLInputElement>("input[name=email]");
+      email = emailInput?.value.trim() ?? email;
+      error = "";
+      message = "";
+      busy = true;
+      render();
+      try {
+        await defaultClient.loginWithPasskey(email || undefined);
+        backdrop.remove();
+        onSuccess?.();
+      } catch (err) {
+        busy = false;
+        error = (err as Error).message;
+        render();
+      }
     });
 
     backdrop.querySelector("[data-email-form]")?.addEventListener("submit", async (e) => {
@@ -932,8 +965,8 @@ class CrMemberProfileElement extends HTMLElement {
       this.innerHTML = `
         <div class="cr-wrap cr-card">
           <h3 style="margin-top:0;">Members-Only Area</h3>
-          <p class="cr-muted">Sign in with your email magic link to manage your profile, email preferences, billing, and view the member directory.</p>
-          <button type="button" class="cr-btn" data-signin>Sign In with Magic Link</button>
+          <p class="cr-muted">Sign in with a passkey or email magic link to manage your profile, passkeys, email preferences, billing, and view the member directory.</p>
+          <button type="button" class="cr-btn" data-signin>Sign In</button>
         </div>
       `;
       this.querySelector("[data-signin]")?.addEventListener("click", () => openLoginModal());
@@ -941,7 +974,38 @@ class CrMemberProfileElement extends HTMLElement {
     }
 
     const u = auth.user;
-    const lists = await defaultClient.listMailingLists().catch(() => []);
+    const [lists, passkeys] = await Promise.all([
+      defaultClient.listMailingLists().catch(() => []),
+      defaultClient.listPasskeys().catch(() => [] as PasskeyItem[]),
+    ]);
+    const passkeysSupported = defaultClient.isPasskeySupported();
+
+    const formatShortDate = (iso: string | null) =>
+      iso ? new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }) : "";
+
+    const renderPasskeyRows = (items: PasskeyItem[]) => {
+      if (items.length === 0) {
+        return `<div class="cr-muted" style="font-size:14px;">No passkeys saved yet. Add one to sign in instantly with Face ID, Touch ID, or Windows Hello.</div>`;
+      }
+      return items
+        .map(
+          (p) => `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid #f1f5f9;flex-wrap:wrap;">
+          <div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <strong>${escapeHtml(p.deviceName)}</strong>
+              ${p.backedUp ? `<span class="cr-badge cr-badge-active">Synced</span>` : ""}
+            </div>
+            <div class="cr-muted" style="font-size:12px;">
+              Added ${escapeHtml(formatShortDate(p.createdAt))}${p.lastUsedAt ? ` • Last used ${escapeHtml(formatShortDate(p.lastUsedAt))}` : ""}
+            </div>
+          </div>
+          <button type="button" class="cr-btn cr-btn-outline" style="padding:5px 10px;font-size:12px;" data-delete-passkey="${escapeHtml(p.id)}">Remove</button>
+        </div>
+      `,
+        )
+        .join("");
+    };
 
     this.innerHTML = `
       <div class="cr-wrap cr-grid">
@@ -981,6 +1045,22 @@ class CrMemberProfileElement extends HTMLElement {
         </div>
 
         <div class="cr-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:8px;">
+            <div>
+              <h3 style="margin:0;">Passkeys (Face ID / Touch ID)</h3>
+              <p class="cr-muted" style="margin:4px 0 0;">Sign in with one tap — no waiting for an email code.</p>
+            </div>
+            ${
+              passkeysSupported
+                ? `<button type="button" class="cr-btn" data-add-passkey>Add Passkey on This Device</button>`
+                : `<span class="cr-muted" style="font-size:13px;">Passkeys unavailable in this browser</span>`
+            }
+          </div>
+          <div data-passkey-list>${renderPasskeyRows(passkeys)}</div>
+          <div data-passkey-msg></div>
+        </div>
+
+        <div class="cr-card">
           <h3 style="margin-top:0;">Email Announcement Lists</h3>
           <p class="cr-muted" style="margin-top:0;">Full announcement bodies are delivered directly to your inbox.</p>
           <div class="cr-grid">
@@ -1001,6 +1081,52 @@ class CrMemberProfileElement extends HTMLElement {
         </div>
       </div>
     `;
+
+    const bindPasskeyDeleteButtons = () => {
+      this.querySelectorAll<HTMLButtonElement>("[data-delete-passkey]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const id = btn.dataset.deletePasskey!;
+          const msgEl = this.querySelector("[data-passkey-msg]")!;
+          btn.disabled = true;
+          btn.textContent = "Removing...";
+          try {
+            await defaultClient.deletePasskey(id);
+            const updated = await defaultClient.listPasskeys().catch(() => [] as PasskeyItem[]);
+            const listEl = this.querySelector("[data-passkey-list]");
+            if (listEl) listEl.innerHTML = renderPasskeyRows(updated);
+            bindPasskeyDeleteButtons();
+            msgEl.innerHTML = `<div class="cr-alert cr-alert-ok">Passkey removed.</div>`;
+          } catch (err) {
+            btn.disabled = false;
+            btn.textContent = "Remove";
+            msgEl.innerHTML = `<div class="cr-alert cr-alert-error">${escapeHtml((err as Error).message)}</div>`;
+          }
+        });
+      });
+    };
+
+    bindPasskeyDeleteButtons();
+
+    this.querySelector<HTMLButtonElement>("[data-add-passkey]")?.addEventListener("click", async (e) => {
+      const btn = e.currentTarget as HTMLButtonElement;
+      const msgEl = this.querySelector("[data-passkey-msg]")!;
+      btn.disabled = true;
+      btn.textContent = "Setting up passkey...";
+      msgEl.innerHTML = "";
+      try {
+        await defaultClient.registerPasskey();
+        const updated = await defaultClient.listPasskeys().catch(() => [] as PasskeyItem[]);
+        const listEl = this.querySelector("[data-passkey-list]");
+        if (listEl) listEl.innerHTML = renderPasskeyRows(updated);
+        bindPasskeyDeleteButtons();
+        msgEl.innerHTML = `<div class="cr-alert cr-alert-ok">Passkey saved! Next time, tap "Sign in with Passkey" to log in instantly.</div>`;
+      } catch (err) {
+        msgEl.innerHTML = `<div class="cr-alert cr-alert-error">${escapeHtml((err as Error).message)}</div>`;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Add Passkey on This Device";
+      }
+    });
 
     this.querySelector("[data-portal]")?.addEventListener("click", async () => {
       try {

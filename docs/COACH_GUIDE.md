@@ -4,7 +4,7 @@ The **Coach Deck** (`/coach`) is a mobile-friendly roster built for coaches and 
 
 ## 1. Opening the Coach Deck
 1. On your phone, go to `https://yourclub.org/coach` (or sign in on your club's website and tap **Coach Deck** in the top navigation bar).
-2. Sign in with your coach email using the magic link or 6-digit code — you'll stay signed in for **90 days**.
+2. Sign in with your coach email using the magic link or 6-digit code — you'll stay signed in for **90 days**. *(Tip: tap **Add Passkey** in the top bar after signing in so you can use Face ID or Touch ID at the pool deck next time.)*
 3. Pick today's session (or switch to any upcoming workout from the session picker at the top).
 
 ## 2. Reading the Roster

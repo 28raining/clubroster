@@ -36,12 +36,12 @@ Style all components to match your club's colors and typography using CSS custom
 
 | Component | HTML Tag | Purpose | Optional Attributes |
 | :--- | :--- | :--- | :--- |
-| **Member Sign-In** | `<cr-auth></cr-auth>` | Navbar sign-in button (opens passwordless magic-link + 6-digit code modal), active/expired badge, Coach/Admin links, Sign Out | — |
+| **Member Sign-In** | `<cr-auth></cr-auth>` | Navbar sign-in button (opens passwordless modal with **Passkey / Face ID / Touch ID** sign-in and email magic-link + 6-digit code fallback), active/expired badge, Coach/Admin links, Sign Out | — |
 | **Training & Event Calendar** | `<cr-calendar></cr-calendar>` | Interactive calendar with multi-select sport filters (`swim`, `bike`, `run`, `clinic` — all 4 selected by default), `All Events / My Registered` toggle, navigable monthly grid, free `Register` / `Unregister`, waitlists, paid checkout, and logged-out privacy redaction | `category="swim"`, `limit="5"`, `filters="false"`, `grid="false"` |
 | **Membership Sign-Up** | `<cr-join></cr-join>` | Membership tier picker, custom fields (e.g., emergency contact, league/USAT #), waiver checkbox, and Stripe Checkout (or interactive local/demo mock checkout) | — |
 | **Club Announcements** | `<cr-announcements></cr-announcements>` | Club announcements archive (titles visible publicly; full HTML/Markdown bodies shown only when signed in) | `limit="5"` |
 | **Contact Form** | `<cr-contact></cr-contact>` | Contact Us form that delivers inquiries straight to the club board email (`POST /api/v1/comms/contact`) | — |
-| **Member Profile** | `<cr-member-profile></cr-member-profile>` | Signed-in member profile editor, mailing list checkboxes, and Stripe Billing Portal button | — |
+| **Member Profile** | `<cr-member-profile></cr-member-profile>` | Signed-in member profile editor, **Passkeys (Face ID / Touch ID) management** (add/remove devices), mailing list checkboxes, and Stripe Billing Portal button | — |
 | **Member Directory** | `<cr-directory></cr-directory>` | Searchable opt-in directory (active signed-in members only) | — |
 
 ### Quick Copy-Paste Snippets

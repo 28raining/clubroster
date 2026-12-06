@@ -442,6 +442,8 @@ export async function ensureDemoSeeded(db: Database): Promise<void> {
 export async function resetDemoClubOnDb(db: Database): Promise<void> {
   await runMigrationsOnDb(db);
   const tablesToClear = [
+    "webauthn_challenges",
+    "passkey_credentials",
     "dev_emails",
     "audit_logs",
     "transactions",

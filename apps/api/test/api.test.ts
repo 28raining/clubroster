@@ -4,6 +4,49 @@ import { createNodeDb } from "../src/db/node.js";
 import { runMigrationsOnDb } from "../src/db/migrate.js";
 import { seedDemoClubOnDb } from "../src/seed.js";
 import { createClubRosterApp, type BuiltApp } from "../src/app.js";
+import { bytesToBase64Url } from "../src/lib/crypto.js";
+
+function cborUint(major: number, n: number): Uint8Array {
+  const m = major << 5;
+  if (n < 24) return Uint8Array.from([m | n]);
+  if (n < 256) return Uint8Array.from([m | 24, n]);
+  return Uint8Array.from([m | 25, (n >> 8) & 0xff, n & 0xff]);
+}
+function cborInt(n: number): Uint8Array {
+  return n >= 0 ? cborUint(0, n) : cborUint(1, -1 - n);
+}
+function cborBytes(b: Uint8Array): Uint8Array {
+  return concatBytes(cborUint(2, b.length), b);
+}
+function cborText(s: string): Uint8Array {
+  const b = new TextEncoder().encode(s);
+  return concatBytes(cborUint(3, b.length), b);
+}
+function cborMap(entries: Array<[Uint8Array, Uint8Array]>): Uint8Array {
+  return concatBytes(cborUint(5, entries.length), ...entries.flat());
+}
+function concatBytes(...parts: Uint8Array[]): Uint8Array {
+  const total = parts.reduce((sum, p) => sum + p.length, 0);
+  const out = new Uint8Array(new ArrayBuffer(total));
+  let offset = 0;
+  for (const p of parts) {
+    out.set(p, offset);
+    offset += p.length;
+  }
+  return out;
+}
+function rawEcdsaToDer(raw: Uint8Array): Uint8Array {
+  const encodeInt = (bytes: Uint8Array) => {
+    let i = 0;
+    while (i < bytes.length - 1 && bytes[i] === 0) i += 1;
+    let slice = bytes.slice(i);
+    if (slice[0] & 0x80) slice = concatBytes(Uint8Array.from([0]), slice);
+    return concatBytes(Uint8Array.from([0x02, slice.length]), slice);
+  };
+  const r = encodeInt(raw.slice(0, 32));
+  const s = encodeInt(raw.slice(32, 64));
+  return concatBytes(Uint8Array.from([0x30, r.length + s.length]), r, s);
+}
 
 function extractCookieHeader(res: Response): string {
   const headers = res.headers as Headers & { getSetCookie?: () => string[] };
@@ -573,5 +616,211 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
     const inboxHtml = await inject({ method: "GET", url: "/dev-inbox" });
     expect(inboxHtml.statusCode).toBe(200);
     expect(inboxHtml.body).toContain("Demo Email Inbox");
+  });
+
+  it("supports end-to-end WebAuthn passkey registration, login, replay protection, and deletion", async () => {
+    // Unauthenticated users cannot list or register passkeys
+    const unauthList = await inject({ method: "GET", url: "/api/v1/auth/passkeys" });
+    expect(unauthList.statusCode).toBe(401);
+
+    const member = await signInAs("maya.chen@example.com");
+
+    // Step 1: Request registration options
+    const regOptsRes = await inject({
+      method: "POST",
+      url: "/api/v1/auth/passkeys/register/options",
+      headers: { cookie: member.cookie },
+      payload: {},
+    });
+    expect(regOptsRes.statusCode).toBe(200);
+    const { challengeId: regChallengeId, options: regOpts } = regOptsRes.json();
+    expect(regOpts.rp.id).toBe("localhost");
+    expect(regOpts.authenticatorSelection.residentKey).toBe("required");
+
+    // Generate a software P-256 WebAuthn keypair and construct a valid "none" attestationObject
+    const keyPair = await crypto.subtle.generateKey(
+      { name: "ECDSA", namedCurve: "P-256" },
+      true,
+      ["sign", "verify"],
+    );
+    const jwk = await crypto.subtle.exportKey("jwk", keyPair.publicKey);
+    const decodeB64Url = (s: string) => {
+      const padded = s.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (s.length % 4)) % 4);
+      return new Uint8Array(Buffer.from(padded, "base64"));
+    };
+    const xBytes = decodeB64Url(jwk.x!);
+    const yBytes = decodeB64Url(jwk.y!);
+    const cosePublicKey = cborMap([
+      [cborInt(1), cborInt(2)], // kty: EC2
+      [cborInt(3), cborInt(-7)], // alg: ES256
+      [cborInt(-1), cborInt(1)], // crv: P-256
+      [cborInt(-2), cborBytes(xBytes)],
+      [cborInt(-3), cborBytes(yBytes)],
+    ]);
+
+    const credIdBytes = crypto.getRandomValues(new Uint8Array(32));
+    const credId = bytesToBase64Url(credIdBytes);
+    const rpIdHash = new Uint8Array(
+      await crypto.subtle.digest("SHA-256", new TextEncoder().encode("localhost")),
+    );
+    // Flags: UP (0x01) | UV (0x04) | BE (0x08) | BS (0x10) | AT (0x40) = 0x5d
+    const flags = Uint8Array.from([0x5d]);
+    const signCount = Uint8Array.from([0, 0, 0, 1]);
+    const aaguid = new Uint8Array(16);
+    const credIdLen = Uint8Array.from([(credIdBytes.length >> 8) & 0xff, credIdBytes.length & 0xff]);
+    const authData = concatBytes(rpIdHash, flags, signCount, aaguid, credIdLen, credIdBytes, cosePublicKey);
+    const attestationObject = cborMap([
+      [cborText("fmt"), cborText("none")],
+      [cborText("attStmt"), cborMap([])],
+      [cborText("authData"), cborBytes(authData)],
+    ]);
+
+    const regClientData = new TextEncoder().encode(
+      JSON.stringify({
+        type: "webauthn.create",
+        challenge: regOpts.challenge,
+        origin: "http://localhost:3000",
+        crossOrigin: false,
+      }),
+    );
+
+    // Step 2: Verify registration
+    const regVerifyRes = await inject({
+      method: "POST",
+      url: "/api/v1/auth/passkeys/register/verify",
+      headers: { cookie: member.cookie, "user-agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0)" },
+      payload: {
+        challengeId: regChallengeId,
+        deviceName: "Maya's iPhone",
+        response: {
+          id: credId,
+          rawId: credId,
+          type: "public-key",
+          clientExtensionResults: {},
+          response: {
+            clientDataJSON: bytesToBase64Url(regClientData),
+            attestationObject: bytesToBase64Url(attestationObject),
+            transports: ["internal", "hybrid"],
+          },
+        },
+      },
+    });
+    expect(regVerifyRes.statusCode).toBe(201);
+    expect(regVerifyRes.json().ok).toBe(true);
+    const savedPasskeyId = regVerifyRes.json().passkey.id as string;
+    expect(regVerifyRes.json().passkey.deviceName).toBe("Maya's iPhone");
+    expect(regVerifyRes.json().passkey.backedUp).toBe(true);
+
+    // Step 3: List registered passkeys
+    const listRes = await inject({
+      method: "GET",
+      url: "/api/v1/auth/passkeys",
+      headers: { cookie: member.cookie },
+    });
+    expect(listRes.statusCode).toBe(200);
+    expect(listRes.json().passkeys.length).toBe(1);
+    expect(listRes.json().passkeys[0].id).toBe(savedPasskeyId);
+
+    // Step 4: Public passkey login options (usernameless AND with email)
+    const loginOptsRes = await inject({
+      method: "POST",
+      url: "/api/v1/auth/passkeys/login/options",
+      payload: {},
+    });
+    expect(loginOptsRes.statusCode).toBe(200);
+    const { challengeId: loginChallengeId, options: loginOpts } = loginOptsRes.json();
+    expect(loginOpts.rpId).toBe("localhost");
+
+    const loginOptsWithEmail = await inject({
+      method: "POST",
+      url: "/api/v1/auth/passkeys/login/options",
+      payload: { email: "maya.chen@example.com" },
+    });
+    expect(loginOptsWithEmail.statusCode).toBe(200);
+    expect(loginOptsWithEmail.json().options.allowCredentials[0].id).toBe(credId);
+
+    // Step 5: Construct a signed WebAuthn assertion for the discoverable login challenge
+    const assertClientData = new TextEncoder().encode(
+      JSON.stringify({
+        type: "webauthn.get",
+        challenge: loginOpts.challenge,
+        origin: "http://localhost:3000",
+        crossOrigin: false,
+      }),
+    );
+    const assertClientDataHash = new Uint8Array(await crypto.subtle.digest("SHA-256", assertClientData));
+    // Flags: UP (0x01) | UV (0x04) | BE (0x08) | BS (0x10) = 0x1d; counter = 2
+    const assertAuthData = concatBytes(rpIdHash, Uint8Array.from([0x1d]), Uint8Array.from([0, 0, 0, 2]));
+    const signedPayload = concatBytes(assertAuthData, assertClientDataHash);
+    const rawSig = new Uint8Array(
+      await crypto.subtle.sign(
+        { name: "ECDSA", hash: "SHA-256" },
+        keyPair.privateKey,
+        signedPayload as BufferSource,
+      ),
+    );
+    const derSig = rawEcdsaToDer(rawSig);
+
+    const assertionResponse = {
+      id: credId,
+      rawId: credId,
+      type: "public-key",
+      clientExtensionResults: {},
+      response: {
+        clientDataJSON: bytesToBase64Url(assertClientData),
+        authenticatorData: bytesToBase64Url(assertAuthData),
+        signature: bytesToBase64Url(derSig),
+      },
+    };
+
+    const loginVerifyRes = await inject({
+      method: "POST",
+      url: "/api/v1/auth/passkeys/login/verify",
+      payload: {
+        challengeId: loginChallengeId,
+        issueBearerToken: true,
+        response: assertionResponse,
+      },
+    });
+    expect(loginVerifyRes.statusCode).toBe(200);
+    expect(loginVerifyRes.json().ok).toBe(true);
+    expect(loginVerifyRes.json().user.email).toBe("maya.chen@example.com");
+    expect(loginVerifyRes.cookieHeader).toContain("cr_session=");
+    expect(loginVerifyRes.json().bearerToken).toBeTruthy();
+
+    // Confirm the issued session cookie authenticates /api/v1/auth/me
+    const meAfterPasskey = await inject({
+      method: "GET",
+      url: "/api/v1/auth/me",
+      headers: { cookie: loginVerifyRes.cookieHeader },
+    });
+    expect(meAfterPasskey.json().authenticated).toBe(true);
+    expect(meAfterPasskey.json().user.email).toBe("maya.chen@example.com");
+
+    // Step 6: Single-use challenge replay is rejected
+    const replayRes = await inject({
+      method: "POST",
+      url: "/api/v1/auth/passkeys/login/verify",
+      payload: {
+        challengeId: loginChallengeId,
+        response: assertionResponse,
+      },
+    });
+    expect(replayRes.statusCode).toBe(401);
+
+    // Step 7: Delete passkey
+    const delRes = await inject({
+      method: "DELETE",
+      url: `/api/v1/auth/passkeys/${savedPasskeyId}`,
+      headers: { cookie: member.cookie },
+    });
+    expect(delRes.statusCode).toBe(200);
+
+    const listAfterDel = await inject({
+      method: "GET",
+      url: "/api/v1/auth/passkeys",
+      headers: { cookie: member.cookie },
+    });
+    expect(listAfterDel.json().passkeys.length).toBe(0);
   });
 });

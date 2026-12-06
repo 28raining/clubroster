@@ -42,6 +42,24 @@ export function buildOpenApiSpec(config: AppConfig) {
       "/api/v1/auth/logout": {
         post: { tags: ["auth"], summary: "Sign out and revoke current browser session" },
       },
+      "/api/v1/auth/passkeys": {
+        get: { tags: ["auth"], summary: "List registered passkeys (WebAuthn credentials) for the signed-in member" },
+      },
+      "/api/v1/auth/passkeys/{id}": {
+        delete: { tags: ["auth"], summary: "Delete a registered passkey owned by the signed-in member" },
+      },
+      "/api/v1/auth/passkeys/register/options": {
+        post: { tags: ["auth"], summary: "Generate WebAuthn registration options for adding a passkey (authenticated)" },
+      },
+      "/api/v1/auth/passkeys/register/verify": {
+        post: { tags: ["auth"], summary: "Verify WebAuthn registration attestation and save a new passkey (authenticated)" },
+      },
+      "/api/v1/auth/passkeys/login/options": {
+        post: { tags: ["auth"], summary: "Generate WebAuthn authentication options for passkey sign-in (usernameless or optional email)" },
+      },
+      "/api/v1/auth/passkeys/login/verify": {
+        post: { tags: ["auth"], summary: "Verify WebAuthn passkey assertion and issue 90-day session cookie (and optional Bearer JWT)" },
+      },
       "/api/v1/auth/api-keys": {
         get: { tags: ["auth"], summary: "List Admin API keys" },
         post: { tags: ["auth"], summary: "Create an Admin API key" },

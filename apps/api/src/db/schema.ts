@@ -287,3 +287,39 @@ export const devEmails = sqliteTable(
   },
   (t) => [index("dev_emails_created_idx").on(t.createdAt)],
 );
+
+export const passkeyCredentials = sqliteTable(
+  "passkey_credentials",
+  {
+    id: uuidPk(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    credentialId: text("credential_id").notNull().unique(),
+    publicKey: text("public_key").notNull(),
+    counter: integer("counter").notNull().default(0),
+    deviceType: text("device_type").notNull().default("singleDevice"),
+    backedUp: integer("backed_up", { mode: "boolean" }).notNull().default(false),
+    transports: text("transports", { mode: "json" })
+      .$type<string[]>()
+      .notNull()
+      .$defaultFn(() => []),
+    deviceName: text("device_name").notNull().default("Passkey"),
+    lastUsedAt: integer("last_used_at", { mode: "timestamp_ms" }),
+    createdAt: nowMs("created_at"),
+  },
+  (t) => [index("passkey_creds_user_idx").on(t.userId)],
+);
+
+export const webauthnChallenges = sqliteTable(
+  "webauthn_challenges",
+  {
+    id: uuidPk(),
+    challenge: text("challenge").notNull().unique(),
+    userId: text("user_id").references(() => users.id, { onDelete: "cascade" }),
+    type: text("type").notNull(), // registration | authentication
+    expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+    createdAt: nowMs("created_at"),
+  },
+  (t) => [index("webauthn_challenges_exp_idx").on(t.expiresAt)],
+);

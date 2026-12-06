@@ -9,7 +9,7 @@ function bytesToHex(bytes: Uint8Array): string {
   return out;
 }
 
-function bytesToBase64Url(bytes: Uint8Array): string {
+export function bytesToBase64Url(bytes: Uint8Array): string {
   let binary = "";
   for (let i = 0; i < bytes.length; i += 1) {
     binary += String.fromCharCode(bytes[i]);
@@ -17,7 +17,7 @@ function bytesToBase64Url(bytes: Uint8Array): string {
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
 }
 
-function base64UrlToBytes(b64url: string): Uint8Array<ArrayBuffer> {
+export function base64UrlToBytes(b64url: string): Uint8Array<ArrayBuffer> {
   const padded = b64url.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (b64url.length % 4)) % 4);
   const binary = atob(padded);
   const bytes = new Uint8Array(new ArrayBuffer(binary.length));

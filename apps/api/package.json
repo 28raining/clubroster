@@ -15,6 +15,7 @@
     "@clubroster/shared": "workspace:*",
     "@hono/node-server": "^1.14.1",
     "@libsql/client": "^0.15.15",
+    "@simplewebauthn/server": "^14.1.0",
     "drizzle-orm": "^0.41.0",
     "hono": "^4.7.7",
     "marked": "^15.0.7",
