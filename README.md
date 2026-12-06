@@ -1,45 +1,68 @@
 # ClubRoster
 
-**Open-source, self-hosted club management for the modern agent era.**
+**Free, open-source club management software — built so your club owns its website, member list, and budget.**
 
-ClubRoster gives your club a complete backend, drop-in components, and built-in Coach & Admin consoles — while your club owns 100% of its public website, branding, and member data. Deploy **serverless on Cloudflare Workers + D1** (no Linux VM to manage) or **self-host anywhere via Docker** (Google Cloud, Hetzner, or your own server) in a single lightweight SQLite container.
+ClubRoster gives sports, triathlon, running, swimming, and cycling clubs everything needed to manage memberships, workouts, event payments, coach check-ins, and club emails — without paying hundreds of dollars a month for rigid, outdated software.
 
-**Live Demo Club:** https://clubroster-demo.28raining.workers.dev
-*(Sign in with any of the demo accounts on the homepage and open https://clubroster-demo.28raining.workers.dev/dev-inbox to grab your magic-link login code. Paid sessions use a built-in simulated checkout, and the demo database resets automatically every night at midnight Pacific.)*
+- **Try the Live Demo:** https://clubroster-demo.28raining.workers.dev
+- **Demo Email Inbox (for sign-in codes):** https://clubroster-demo.28raining.workers.dev/dev-inbox
 
-## What's Included
+> **How to try the demo:** Open the live site, click any of the demo accounts on the homepage (Board Admin, Coach, Active Member, or Expired Member), then open the Demo Email Inbox to grab your sign-in link or 6-digit code. Paid clinics use a built-in simulated checkout (no real credit card needed), and the demo resets automatically every night at midnight Pacific.
 
-**You write and own all public web pages.** Your club's site stays plain static HTML and CSS (built by hand or generated with AI coding agents), styled however you want. Just include `<script src="/sdk/clubroster.js" defer></script>` and drop in the components below. A complete static reference site (`examples/demo-club/`) is included so you can see how everything connects.
+---
 
-### Drop-in Components (`/sdk/clubroster.js`, zero dependencies)
-- **Member Sign-In (`<cr-auth>`)** — Navbar sign-in button, passwordless login modal (magic link + 6-digit code), active/expired status badge, and Coach/Admin links.
-- **Training & Event Calendar (`<cr-calendar>`)** — Interactive workout & event calendar with multi-select sport filters (`swim`, `bike`, `run`, `clinic`), `All Events / My Registered` toggle, navigable monthly calendar grid, free & paid registration, waitlists, and automatic logged-out privacy redaction (hides times, locations, and rosters until signed in).
-- **Membership Sign-Up (`<cr-join>`)** — Membership tier picker, liability waiver acceptance, and Stripe Checkout onboarding.
-- **Club Announcements (`<cr-announcements>`)** — Club announcement archive (titles public; full message bodies shown to signed-in members).
-- **Contact Form (`<cr-contact>`)** — Contact Us form that delivers inquiries straight to your club's board email.
-- **Member Profile (`<cr-member-profile>`)** — Self-service member profile editor, membership status, and Stripe Billing Portal link.
-- **Member Directory (`<cr-directory>`)** — Searchable member directory for signed-in members.
+## What ClubRoster Does for Your Club
 
-### Built-in Applications
-- **Coach Deck (`/coach`)** — Mobile-first poolside/fieldside roster for checking athletes in and adding walk-up members or guests in two taps (with optional guest email/waiver and an admin toggle to enable/disable check-in controls).
-- **Board Admin Console (`/admin`)** — Manage members, membership tiers, sessions & capacity, full-body announcements, mailing lists, site settings, and Admin API keys.
+**Your club designs and owns its own website.** ClubRoster never locks you into a clunky template — your homepage, photos, sponsors, and club story look exactly the way you want, while ClubRoster powers all the interactive member features behind the scenes.
 
-### Backups & Data Ownership
-- **Zero lock-in:** Your club owns its entire SQLite database and can export the full member roster as CSV or JSON anytime from `/admin`.
-- **Cloudflare D1 deployments:** Includes built-in **D1 Time Travel** (point-in-time recovery up to 30 days) plus on-demand SQLite exports via `wrangler d1 export`.
-- **Docker / VM deployments:** Ships with an automated nightly backup container (`deploy/scripts/backup.sh`) that runs a consistent `sqlite3 .backup`, encrypts the archive with **AES-256-CBC (PBKDF2)**, and uploads it off-VM to S3-compatible object storage (Cloudflare R2, Backblaze B2, or AWS S3), paired with a tested restore script (`deploy/scripts/restore.sh`).
+### For Your Members
+- **Sign In Without Passwords:** Members enter their email, click a sign-in link (or type a 6-digit code), and stay signed in for 90 days. No forgotten passwords.
+- **Training & Event Calendar:** Browse upcoming workouts by sport (swim, bike, run, clinics), view a monthly calendar, register or unregister in one click, join waitlists automatically when a session fills up, and pay online for paid clinics or camps.
+- **Built-In Member Privacy:** Session times, locations, rosters, and full announcement messages stay hidden from the general public until a member signs in.
+- **Online Join & Renewal:** New and returning members pick a membership tier, sign your club's liability waiver online, and pay dues by credit card.
+- **Self-Service Member Area:** Members can update their contact info, emergency contact, email preferences, and payment card on their own — plus look up fellow members in an opt-in directory.
+- **Full-Body Club Emails & Contact Form:** Announcements arrive in full right inside members' email inboxes (no frustrating "click here to read on the website" links), and a built-in Contact Us form routes inquiries directly to your board.
 
-## Build Your Club
+### For Your Coaches
+- **Mobile Coach Deck:** Open on any phone at the pool, track, or trailhead to see who is registered, see active/expired membership badges at a glance, check athletes in (optional — your board can turn check-ins on or off), and add walk-up members or guests in two taps.
 
-Ready to build your club's real website? Open **Claude Code**, **Codex**, or **Antigravity** in this repo and point it at **[BUILD_YOUR_CLUB.md](BUILD_YOUR_CLUB.md)**:
+### For Your Board
+- **Board Admin Panel:** Manage active and expired members, create workouts and paid clinics, send announcements to the entire club or specific groups (such as Masters Swim or Weekend Rides), review payment history, and export your full member list to a spreadsheet anytime.
+- **Automatic Backups & Full Data Ownership:** Your club owns its member database outright — never held hostage by a vendor. Includes automatic backups (30-day point-in-time recovery on Cloudflare, or automated nightly encrypted backups when self-hosted) plus one-click spreadsheet exports.
+
+---
+
+## Build Your Club's Website
+
+You don't need to hire a web agency to launch your club on ClubRoster. Open an AI coding assistant — **Claude Code**, **Codex**, or **Antigravity** — in this project and ask it:
 
 > *"Read `BUILD_YOUR_CLUB.md` and `examples/demo-club/` and help me build and deploy a website for my club."*
 
-Your AI coding agent will walk you through your club's branding, pages, membership tiers, and workout schedule, generate a clean decoupled static site wired to ClubRoster's drop-in components, and help you deploy it (and migrate any existing member CSV via the Admin API).
+It will ask a few quick questions about your club (name, colors, sports, membership dues, and weekly schedule), create your club's custom website wired into ClubRoster, help import your existing member spreadsheet, and walk you through putting it online.
 
-## Run the Demo Club Locally (Docker)
+---
 
-Want to try **The Demo Club** on your own machine? Requires only **Docker** (Docker Desktop or Docker Engine) — no Node.js or database install required:
+## What It Costs to Run (External Services)
+
+The ClubRoster software itself is **free forever** (MIT open-source license). To put your club online, you sign up for external hosting, email, and payment services directly under your club's own name.
+
+For the **simplest, lowest-maintenance setup**, you only need **two accounts** — **Cloudflare (~$5/month)** and **Stripe** (standard credit card processing fees) — with no servers to maintain. If your club already uses other providers, every piece except Stripe is swappable:
+
+| What You Need | Simplest Option (Recommended) | Other Supported Options | What It Covers |
+| :--- | :--- | :--- | :--- |
+| **Website & App Hosting** | **Cloudflare** *(included in $5/mo plan)* | Any cloud server (Google Cloud, Hetzner, DigitalOcean) | Runs your club's website, calendar, Coach Deck, and Admin Panel with automatic HTTPS security |
+| **Member Database** | **Cloudflare** *(included in $5/mo plan)* | Built-in local database on your own server | Stores your member roster, waivers, workouts, registrations, and announcements |
+| **Club Emails** | **Cloudflare** *(included: 3,000 emails/mo, $0.35 per 1,000 after)* | **Resend**, **Postmark**, or **Amazon SES / SMTP** | Sends sign-in codes, workout confirmations, and full-body club announcements |
+| **Backups** | **Cloudflare** *(30-day recovery + free 10 GB backup storage)* | **Backblaze B2** or **AWS S3** (nightly encrypted backups) | Protects your club's records against accidental deletion or server loss |
+| **Club Web Address (Domain)** | **Cloudflare** *(~$10/year for `yourclub.org`)* | Keep your current registrar (GoDaddy, Namecheap, Porkbun, etc.) | Gives your club its own web address and branded email sender |
+| **Credit Card Payments** | **Stripe** *(~2.9% + 30¢ per charge; nonprofit discounts available)* | — *(built natively for Stripe)* | Collects membership dues, paid clinics, promo codes, receipts, and card updates |
+
+---
+
+## For Technical Volunteers & Developers
+
+### Run the Demo Club Locally (Docker)
+Requires only **Docker** (Docker Desktop or Docker Engine):
 
 ```bash
 git clone https://github.com/28raining/clubroster.git
@@ -47,34 +70,16 @@ cd clubroster
 docker compose up
 ```
 
-Once the server prints `ClubRoster API listening on http://0.0.0.0:3000`, open:
+Once running, open:
+- http://localhost:3000 — **The Demo Club** (with quick-login demo accounts and links to Calendar, Coach Deck, and Admin)
+- http://localhost:3000/dev-inbox — **Local Email Inbox** (magic links and 6-digit login codes)
+- http://localhost:3000/api/docs — **Interactive OpenAPI 3.1 Reference**
 
-| URL | What You'll See |
-| :--- | :--- |
-| http://localhost:3000 | **The Demo Club** — sample static club site (includes quick-login demo accounts and navigation to Calendar, Coach Deck, and Admin) |
-| http://localhost:3000/dev-inbox | **Local Email Inbox** — view magic links, 6-digit login codes, and confirmation emails |
-| http://localhost:3000/api/docs | **OpenAPI 3.1 Reference** — interactive REST API explorer |
-
-## External Services Needed for Production
-
-Running a real club requires six infrastructure pieces. Our **recommended default** bundles five of them into a single **$5/month Cloudflare account** plus **Stripe** (just **2 accounts total**), while every piece remains swappable if you prefer to self-host on another cloud:
-
-| Piece | Recommended Default (2 Accounts Total) | Bring-Your-Own / Self-Hosted Alternative | What It Does |
-| :--- | :--- | :--- | :--- |
-| **App & Website Hosting** | **Cloudflare Workers** *(included in $5/mo plan)* | Any Linux VM with Docker — e.g., **Google Cloud** (`e2-micro`), **Hetzner**, or DigitalOcean (~100 MB RAM) | Runs the ClubRoster API, `/coach`, `/admin`, and serves your club's static HTML & HTTPS |
-| **Database** | **Cloudflare D1** *(included in $5/mo plan)* | Embedded **SQLite** inside the Docker container (no separate database server needed) | Stores members, sessions, registrations, waivers, announcements, and settings |
-| **Domain & DNS** | **Cloudflare Registrar / DNS** *(domain ~$10/yr)* | Any domain registrar (Porkbun, Namecheap, Route 53) | Points `yourclub.org` to your site with automatic HTTPS |
-| **Transactional & Club Email** | **Cloudflare Email Sending** *(included: 3,000 emails/mo, $0.35/1k after)* | **Resend**, **Postmark**, or **Amazon SES / SMTP** (Docker/VM) | Sends magic-link sign-in codes, confirmations, and full-body club announcements |
-| **Off-Site Backups** | **Cloudflare D1 Time Travel + R2** *(10 GB/mo free)* | **Backblaze B2** or **AWS S3** with nightly AES-256 encrypted SQLite backups (`deploy/scripts/backup.sh`) | Protects club member and registration data against accidental loss |
-| **Payments** | **Stripe** *(standard card fees: 2.9% + 30¢)* | — *(ClubRoster integrates natively with Stripe)* | Collects membership dues, paid clinics/sessions, promo codes, receipts, and self-serve card updates |
-
-> **Free Live Demo Hosting ($0/mo):** Hosting **The Demo Club** on Cloudflare Workers Free + D1 Free requires no paid plan and no Stripe account — `wrangler.jsonc` ships preconfigured with `DEMO_MODE=true`, D1-backed `/dev-inbox`, interactive mock checkout, and a nightly midnight auto-reset.
-
-## Documentation
-- **[Build Your Club (AI Agent Guide)](BUILD_YOUR_CLUB.md)** — Hand this to Claude Code, Codex, or Antigravity to generate and deploy your club's site.
-- **[Self-Hosting & Deployment Guide](docs/SETUP_GUIDE.md)** — Deploying to Cloudflare Workers + D1 (free demo & $5/mo production) or Docker on Google Cloud / any Linux VM, plus Stripe setup and LLM-driven member migration.
-- **[Custom HTML Guidelines](docs/HTML_GUIDELINES.md)** — Technical reference for `<cr-*>` components and `--cr-*` CSS variables.
-- **[AGENTS.md](AGENTS.md)** — Repository architecture and rules for AI coding agents.
+### Documentation
+- **[Build Your Club (AI Agent Playbook)](BUILD_YOUR_CLUB.md)** — Guided prompt for Claude Code, Codex, or Antigravity to build and deploy a club site.
+- **[Deployment & Self-Hosting Guide](docs/SETUP_GUIDE.md)** — Cloudflare Workers + D1 setup (free demo & $5/mo production), Docker self-hosting, encrypted backups, Stripe setup, and member migration.
+- **[Components & Custom HTML Reference](docs/HTML_GUIDELINES.md)** — Full reference for all drop-in Web Components, theme CSS variables, and REST API endpoints.
+- **[AGENTS.md](AGENTS.md)** — Repository architecture and conventions for AI coding agents.
 
 ## License
 MIT
