@@ -60,8 +60,6 @@ For the **simplest, lowest-maintenance setup**, you only need **two accounts** â
 ## For Technical Volunteers & Developers
 
 ### Run the Demo Club Locally (Docker)
-Requires only **Docker** (Docker Desktop or Docker Engine):
-
 ```bash
 git clone https://github.com/28raining/clubroster.git
 cd clubroster
