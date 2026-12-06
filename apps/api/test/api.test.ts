@@ -5,6 +5,8 @@ import { runMigrationsOnDb } from "../src/db/migrate.js";
 import { seedDemoClubOnDb } from "../src/seed.js";
 import { createClubRosterApp, type BuiltApp } from "../src/app.js";
 import { bytesToBase64Url } from "../src/lib/crypto.js";
+import { createEmailSender, parseEmailAddress } from "../src/lib/email.js";
+import { computeMembershipExpiry } from "../src/modules/billing/routes.js";
 
 function cborUint(major: number, n: number): Uint8Array {
   const m = major << 5;
@@ -822,5 +824,258 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
       headers: { cookie: member.cookie },
     });
     expect(listAfterDel.json().passkeys.length).toBe(0);
+  });
+
+  it("parses Cloudflare email addresses, reads messageId, and falls back to /dev-inbox when ENABLE_DEV_INBOX is true", async () => {
+    expect(parseEmailAddress("The Demo Club <noreply@example.org>")).toEqual({
+      email: "noreply@example.org",
+      name: "The Demo Club",
+    });
+    expect(parseEmailAddress("plain@example.org")).toEqual({
+      email: "plain@example.org",
+    });
+
+    const { client, db } = createNodeDb(":memory:");
+    await runMigrationsOnDb(db);
+
+    const receivedCalls: unknown[] = [];
+    const okConfig = loadConfig({
+      NODE_ENV: "production",
+      DATABASE_URL: ":memory:",
+      EMAIL_PROVIDER: "cloudflare",
+      EMAIL_FROM: "My Club <noreply@myclub.org>",
+      ENABLE_DEV_INBOX: "true",
+    });
+
+    const okSender = createEmailSender(okConfig, {
+      db,
+      cfEmailBinding: {
+        async send(message) {
+          receivedCalls.push(message);
+          return { messageId: "cf_msg_12345" };
+        },
+      },
+    });
+    const okRes = await okSender.send({
+      to: "athlete@example.com",
+      subject: "Test",
+      html: "<p>Hi</p>",
+      text: "Hi",
+    });
+    expect(okRes.messageId).toBe("cf_msg_12345");
+    expect((receivedCalls[0] as { from: unknown }).from).toEqual({
+      email: "noreply@myclub.org",
+      name: "My Club",
+    });
+
+    // When domain is not yet onboarded and ENABLE_DEV_INBOX=true, gracefully falls back instead of throwing 500
+    const fallbackSender = createEmailSender(okConfig, {
+      db,
+      cfEmailBinding: {
+        async send() {
+          throw new Error("Sending domain not verified");
+        },
+      },
+    });
+    const fallbackRes = await fallbackSender.send({
+      to: "beta@example.com",
+      subject: "Magic Link",
+      html: "<p>Code 123456</p>",
+      text: "Code 123456",
+    });
+    expect(fallbackRes.messageId.startsWith("dev_fallback_")).toBe(true);
+
+    // When ENABLE_DEV_INBOX=false, throws an actionable diagnostic mentioning wrangler email sending enable
+    const strictConfig = loadConfig({
+      NODE_ENV: "production",
+      DATABASE_URL: ":memory:",
+      EMAIL_PROVIDER: "cloudflare",
+      EMAIL_FROM: "My Club <noreply@myclub.org>",
+      DEMO_MODE: "false",
+      ENABLE_DEV_INBOX: "false",
+    });
+    const strictSender = createEmailSender(strictConfig, {
+      db,
+      cfEmailBinding: {
+        async send() {
+          throw new Error("Sending domain not onboarded");
+        },
+      },
+    });
+    await expect(
+      strictSender.send({ to: "prod@example.com", subject: "Test", html: "<p>x</p>", text: "x" }),
+    ).rejects.toThrow(/wrangler email sending enable myclub\.org/);
+
+    client.close();
+  });
+
+  it("supports admin tiers & mailing lists CRUD, accurate monthly/fixed expirations, recurring series, multi-recipient contact, and donations", async () => {
+    const admin = await signInAs("admin@thedemoclub.org");
+
+    // 1. Accurate expiry helper checks
+    const baseNow = new Date("2026-03-01T12:00:00Z");
+    const monthExp = computeMembershipExpiry(baseNow, { billingInterval: "month" });
+    expect(monthExp.getUTCMonth()).toBe(3); // April
+    const fixedTarget = new Date("2027-12-31T23:59:59Z");
+    const fixedExp = computeMembershipExpiry(baseNow, {
+      billingInterval: "year",
+      fixedExpiresAt: fixedTarget,
+    });
+    expect(fixedExp.toISOString()).toBe(fixedTarget.toISOString());
+
+    // 2. Admin CRUD for Membership Tiers (free 1-month trial + seasonal fixed-expiry tier)
+    const trialRes = await inject({
+      method: "POST",
+      url: "/api/v1/admin/member-types",
+      headers: { cookie: admin.cookie },
+      payload: {
+        slug: "one-month-trial",
+        name: "1-Month Trial",
+        description: "Free 30-day trial",
+        priceCents: 0,
+        billingInterval: "month",
+      },
+    });
+    expect(trialRes.statusCode).toBe(201);
+    const trialTierId = trialRes.json().memberType.id as string;
+
+    const joinTrial = await inject({
+      method: "POST",
+      url: "/api/v1/billing/join",
+      payload: {
+        email: "trial.athlete@example.com",
+        firstName: "Trial",
+        lastName: "Athlete",
+        memberTypeSlug: "one-month-trial",
+        waiverAccepted: true,
+      },
+    });
+    expect(joinTrial.statusCode).toBe(201);
+    expect(joinTrial.json().status).toBe("active");
+    const trialExpiryMs = new Date(joinTrial.json().expiresAt).getTime() - Date.now();
+    // Should be ~1 month (27 to 32 days), NOT 365 days!
+    expect(trialExpiryMs).toBeGreaterThan(1000 * 60 * 60 * 24 * 27);
+    expect(trialExpiryMs).toBeLessThan(1000 * 60 * 60 * 24 * 33);
+
+    const delTier = await inject({
+      method: "DELETE",
+      url: `/api/v1/admin/member-types/${trialTierId}`,
+      headers: { cookie: admin.cookie },
+    });
+    expect(delTier.statusCode).toBe(200);
+
+    // 3. Admin CRUD for Mailing Lists
+    const mlRes = await inject({
+      method: "POST",
+      url: "/api/v1/admin/mailing-lists",
+      headers: { cookie: admin.cookie },
+      payload: {
+        slug: "volunteers",
+        name: "Race Volunteers",
+        description: "Volunteer coordination list",
+        defaultSubscribed: false,
+      },
+    });
+    expect(mlRes.statusCode).toBe(201);
+    const mlId = mlRes.json().list.id as string;
+
+    const delMl = await inject({
+      method: "DELETE",
+      url: `/api/v1/admin/mailing-lists/${mlId}`,
+      headers: { cookie: admin.cookie },
+    });
+    expect(delMl.statusCode).toBe(200);
+
+    // 4. Recurring Event Series (custom category "program") & Series Cancellation
+    const recStart = new Date(Date.now() + 1000 * 60 * 60 * 48);
+    const recEnd = new Date(recStart.getTime() + 1000 * 60 * 60);
+    const recRes = await inject({
+      method: "POST",
+      url: "/api/v1/events",
+      headers: { cookie: admin.cookie },
+      payload: {
+        title: "Tuesday Track Night",
+        category: "program",
+        location: "Community Track",
+        startsAt: recStart.toISOString(),
+        endsAt: recEnd.toISOString(),
+        priceCents: 0,
+        recurrence: { frequency: "weekly", count: 4 },
+      },
+    });
+    expect(recRes.statusCode).toBe(201);
+    expect(recRes.json().events.length).toBe(4);
+    expect(recRes.json().seriesId).toBeTruthy();
+
+    const cancelSeries = await inject({
+      method: "DELETE",
+      url: `/api/v1/events/${recRes.json().event.id}?scope=series`,
+      headers: { cookie: admin.cookie },
+    });
+    expect(cancelSeries.statusCode).toBe(200);
+    expect(cancelSeries.json().canceledCount).toBe(4);
+
+    // 5. Multi-recipient Contact Form (emails hidden publicly, routed server-side)
+    const patchSettings = await inject({
+      method: "PATCH",
+      url: "/api/v1/admin/settings",
+      headers: { cookie: admin.cookie },
+      payload: {
+        contactRecipients: [
+          { id: "swim-director", label: "Swim Director", email: "swim-dir@thedemoclub.local" },
+        ],
+      },
+    });
+    expect(patchSettings.statusCode).toBe(200);
+
+    const pubSettings = await inject({ method: "GET", url: "/api/v1/settings" });
+    expect(pubSettings.json().settings.contactRecipients).toEqual([
+      { id: "swim-director", label: "Swim Director" },
+    ]);
+
+    built.emailSender.clearMemory();
+    const routedContact = await inject({
+      method: "POST",
+      url: "/api/v1/comms/contact",
+      payload: {
+        name: "Swimmer",
+        email: "swimmer@example.com",
+        subject: "Lane pace?",
+        message: "Which lane is 1:45/100y?",
+        recipientId: "swim-director",
+      },
+    });
+    expect(routedContact.statusCode).toBe(201);
+    const routedMail = built.emailSender
+      .getSentMemory()
+      .find((m) => m.to === "swim-dir@thedemoclub.local");
+    expect(routedMail).toBeTruthy();
+    expect(routedMail!.subject).toContain("Swim Director");
+
+    // 6. Nonprofit Donation Checkout + Fulfillment
+    const donateRes = await inject({
+      method: "POST",
+      url: "/api/v1/billing/donate",
+      payload: {
+        amountCents: 5000,
+        email: "maya.chen@example.com",
+        name: "Maya Chen",
+        note: "Youth scholarship fund",
+      },
+    });
+    expect(donateRes.statusCode).toBe(201);
+    const donUrl = new URL(donateRes.json().checkoutUrl);
+    built.emailSender.clearMemory();
+    const donComplete = await inject({
+      method: "POST",
+      url: `${donUrl.pathname}/complete`,
+      payload: { redirect: "/?donated=1" },
+    });
+    expect(donComplete.statusCode).toBe(200);
+    expect(donComplete.json().status).toBe("succeeded");
+    const thankYouMail = built.emailSender
+      .getSentMemory()
+      .find((m) => m.to === "maya.chen@example.com" && m.subject.includes("Thank you"));
+    expect(thankYouMail).toBeTruthy();
   });
 });

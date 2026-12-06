@@ -27,13 +27,42 @@ export interface EmailSender {
 export interface CloudflareSendEmailBinding {
   send(message: {
     to: string | string[];
-    from: string;
+    from: string | { email: string; name?: string };
     subject: string;
     html?: string;
     text?: string;
     replyTo?: string;
     headers?: Record<string, string>;
-  }): Promise<{ message_id?: string; id?: string } | void>;
+  }): Promise<{ messageId?: string; message_id?: string; id?: string } | void>;
+}
+
+/**
+ * Parses `"Club Name <noreply@example.org>"` or `"noreply@example.org"`
+ * into `{ email, name? }` so Cloudflare's SendEmail binding and REST API
+ * always receive their expected address object shape.
+ */
+export function parseEmailAddress(raw: string): { email: string; name?: string } {
+  const trimmed = raw.trim();
+  const match = trimmed.match(/^"?([^"<]+?)"?\s*<([^<>\s]+@[^<>\s]+)>$/);
+  if (match) {
+    const name = match[1].trim();
+    const email = match[2].trim();
+    return name ? { email, name } : { email };
+  }
+  const angleOnly = trimmed.match(/^<([^<>\s]+@[^<>\s]+)>$/);
+  if (angleOnly) {
+    return { email: angleOnly[1].trim() };
+  }
+  return { email: trimmed };
+}
+
+function formatCloudflareEmailError(err: unknown, fromEmail: string): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  const domain = fromEmail.includes("@") ? fromEmail.split("@")[1] : fromEmail;
+  if (/not (verified|onboarded|enabled|allowed)|domain|unauthorized|forbidden/i.test(raw)) {
+    return `Cloudflare Email Sending failed for "${fromEmail}": ${raw}. Make sure the domain is onboarded (run: npx wrangler email sending enable ${domain}) or set EMAIL_PROVIDER="memory" while testing.`;
+  }
+  return `Cloudflare Email Sending failed: ${raw}`;
 }
 
 export type SmtpSendFn = (msg: OutgoingEmail) => Promise<{ messageId: string }>;
@@ -188,53 +217,74 @@ export function createEmailSender(
       }
 
       if (config.EMAIL_PROVIDER === "cloudflare") {
-        if (options?.cfEmailBinding) {
-          const res = await options.cfEmailBinding.send({
-            from: config.EMAIL_FROM,
-            to: msg.to,
-            subject: msg.subject,
-            html: msg.html,
-            text: msg.text,
-            replyTo: msg.replyTo ?? config.EMAIL_REPLY_TO,
-            headers: msg.headers,
-          });
-          await persistDevEmail(msg);
-          return { messageId: res?.message_id ?? res?.id ?? `cf_${Date.now()}` };
-        }
-        if (!config.CF_ACCOUNT_ID || !config.CF_API_TOKEN) {
-          throw new Error(
-            "Cloudflare Email Sending requires either a Worker SEND_EMAIL binding or CF_ACCOUNT_ID + CF_API_TOKEN.",
-          );
-        }
-        const res = await fetch(
-          `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(config.CF_ACCOUNT_ID)}/email/sending/send`,
-          {
-            method: "POST",
-            headers: {
-              Authorization: `Bearer ${config.CF_API_TOKEN}`,
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({
-              from: config.EMAIL_FROM,
-              to: [msg.to],
+        // Persist to /dev-inbox BEFORE external delivery when dev inbox is enabled
+        // so beta testing never bricks login while DNS/domain onboarding is pending.
+        await persistDevEmail(msg);
+        const parsedFrom = parseEmailAddress(config.EMAIL_FROM);
+
+        try {
+          if (options?.cfEmailBinding) {
+            const res = await options.cfEmailBinding.send({
+              from: parsedFrom.name ? { email: parsedFrom.email, name: parsedFrom.name } : parsedFrom.email,
+              to: msg.to,
               subject: msg.subject,
               html: msg.html,
               text: msg.text,
-              reply_to: msg.replyTo ?? config.EMAIL_REPLY_TO,
+              replyTo: msg.replyTo ?? config.EMAIL_REPLY_TO,
               headers: msg.headers,
-            }),
-          },
-        );
-        if (!res.ok) {
-          const errText = await res.text();
-          throw new Error(`Cloudflare Email Sending error (${res.status}): ${errText}`);
+            });
+            return { messageId: res?.messageId ?? res?.message_id ?? res?.id ?? `cf_${Date.now()}` };
+          }
+          if (!config.CF_ACCOUNT_ID || !config.CF_API_TOKEN) {
+            throw new Error(
+              "Cloudflare Email Sending requires either a Worker SEND_EMAIL binding or CF_ACCOUNT_ID + CF_API_TOKEN.",
+            );
+          }
+          const res = await fetch(
+            `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(config.CF_ACCOUNT_ID)}/email/sending/send`,
+            {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${config.CF_API_TOKEN}`,
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({
+                from: parsedFrom.name
+                  ? { address: parsedFrom.email, name: parsedFrom.name }
+                  : { address: parsedFrom.email },
+                to: [msg.to],
+                subject: msg.subject,
+                html: msg.html,
+                text: msg.text,
+                reply_to: msg.replyTo ?? config.EMAIL_REPLY_TO,
+                headers: msg.headers,
+              }),
+            },
+          );
+          if (!res.ok) {
+            const errText = await res.text();
+            throw new Error(`HTTP ${res.status}: ${errText}`);
+          }
+          const data = (await res.json()) as {
+            result?: { messageId?: string; message_id?: string; id?: string };
+          };
+          return {
+            messageId: data.result?.messageId ?? data.result?.message_id ?? data.result?.id ?? `cf_${Date.now()}`,
+          };
+        } catch (err) {
+          const diagnostic = formatCloudflareEmailError(err, parsedFrom.email);
+          if (shouldPersistDevInbox) {
+            console.warn(`[ClubRoster Email Fallback -> /dev-inbox] ${diagnostic}`);
+            const messageId = `dev_fallback_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+            memoryInbox.push({ ...msg, messageId, sentAt: new Date().toISOString() });
+            return { messageId };
+          }
+          throw new Error(diagnostic);
         }
-        const data = (await res.json()) as { result?: { message_id?: string } };
-        await persistDevEmail(msg);
-        return { messageId: data.result?.message_id ?? `cf_${Date.now()}` };
       }
 
       if (config.EMAIL_PROVIDER === "resend") {
+        await persistDevEmail(msg);
         if (!config.RESEND_API_KEY) {
           throw new Error("RESEND_API_KEY is required when EMAIL_PROVIDER=resend");
         }
@@ -259,11 +309,11 @@ export function createEmailSender(
           throw new Error(`Resend API error (${res.status}): ${errText}`);
         }
         const data = (await res.json()) as { id: string };
-        await persistDevEmail(msg);
         return { messageId: data.id };
       }
 
       if (config.EMAIL_PROVIDER === "postmark") {
+        await persistDevEmail(msg);
         if (!config.POSTMARK_SERVER_TOKEN) {
           throw new Error("POSTMARK_SERVER_TOKEN is required when EMAIL_PROVIDER=postmark");
         }
@@ -288,19 +338,17 @@ export function createEmailSender(
           throw new Error(`Postmark API error (${res.status}): ${errText}`);
         }
         const data = (await res.json()) as { MessageID: string };
-        await persistDevEmail(msg);
         return { messageId: data.MessageID };
       }
 
       if (config.EMAIL_PROVIDER === "smtp") {
+        await persistDevEmail(msg);
         if (!options?.smtpSend) {
           throw new Error(
             "SMTP email delivery is only available on Node.js runtimes. Use EMAIL_PROVIDER=cloudflare, resend, or postmark on Cloudflare Workers.",
           );
         }
-        const result = await options.smtpSend(msg);
-        await persistDevEmail(msg);
-        return result;
+        return options.smtpSend(msg);
       }
 
       throw new Error(`Unsupported EMAIL_PROVIDER: ${config.EMAIL_PROVIDER}`);

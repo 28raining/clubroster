@@ -1,0 +1,49 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // Replace with your club's unique Worker name (e.g. "myclub-clubroster")
+  "name": "myclub-clubroster",
+  // When using the published `clubroster` npm package, point at:
+  //   "main": "node_modules/clubroster/dist/worker.js"
+  // When deploying directly from the ClubRoster monorepo, use:
+  //   "main": "apps/api/src/worker.ts"
+  "main": "node_modules/clubroster/dist/worker.js",
+  "compatibility_date": "2026-12-05",
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "assets": {
+    "directory": "./dist-cf",
+    "binding": "ASSETS"
+  },
+  "vars": {
+    "NODE_ENV": "production",
+    "CLUB_NAME": "Your Club Name",
+    "CLUB_SHORT_NAME": "YCN",
+    "CLUB_DOMAIN": "yourclub.org",
+    "EMAIL_PROVIDER": "cloudflare",
+    "EMAIL_FROM": "Your Club Name <noreply@yourclub.org>",
+    "EMAIL_REPLY_TO": "board@yourclub.org",
+    "DEMO_MODE": "false",
+    "ENABLE_DEV_INBOX": "false",
+    "AUTO_SEED": "false"
+  },
+  "d1_databases": [
+    {
+      // Keep "binding" set to "DB" (ClubRoster's Worker expects env.DB)
+      "binding": "DB",
+      "database_name": "myclub-db",
+      // Create with: npx wrangler d1 create myclub-db --update-config=false
+      "database_id": "YOUR_D1_DATABASE_ID",
+      "migrations_dir": "node_modules/clubroster/migrations"
+    }
+  ],
+  // Cloudflare Email Sending binding (requires onboarding your domain via `wrangler email sending enable yourclub.org`)
+  "send_email": [
+    {
+      "name": "SEND_EMAIL"
+    }
+  ]
+}

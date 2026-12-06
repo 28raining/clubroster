@@ -89,10 +89,11 @@ export function registerAuthRoutes(
 
     const verifyUrl = `${config.APP_URL}/api/v1/auth/verify?token=${encodeURIComponent(rawToken)}`;
 
-    await emailSender.send({
-      to: email,
-      subject: `Sign in to ${config.CLUB_NAME} (Code: ${code})`,
-      html: `
+    try {
+      await emailSender.send({
+        to: email,
+        subject: `Sign in to ${config.CLUB_NAME} (Code: ${code})`,
+        html: `
         <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;max-width:520px;margin:0 auto;padding:24px;">
           <h2 style="margin:0 0 12px;color:#0f172a;">Sign in to ${config.CLUB_NAME}</h2>
           <p style="color:#334155;line-height:1.6;">Tap the button below to sign in instantly (you'll stay signed in for 90 days):</p>
@@ -104,8 +105,20 @@ export function registerAuthRoutes(
           <p style="margin-top:20px;font-size:13px;color:#64748b;">This link and code expire in 15 minutes.</p>
         </div>
       `,
-      text: `Sign in to ${config.CLUB_NAME}\n\nMagic link: ${verifyUrl}\n6-digit code: ${code}\n\nExpires in 15 minutes.`,
-    });
+        text: `Sign in to ${config.CLUB_NAME}\n\nMagic link: ${verifyUrl}\n6-digit code: ${code}\n\nExpires in 15 minutes.`,
+      });
+    } catch (err) {
+      console.error("[ClubRoster Auth] Failed to send magic link email:", err);
+      return c.json(
+        {
+          error:
+            err instanceof Error
+              ? err.message
+              : "Could not deliver sign-in email. Check your club's email provider settings.",
+        },
+        502,
+      );
+    }
 
     return c.json({
       ok: true,

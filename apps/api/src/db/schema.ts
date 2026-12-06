@@ -17,6 +17,7 @@ export const memberTypes = sqliteTable("member_types", {
   description: text("description").notNull().default(""),
   priceCents: integer("price_cents").notNull().default(0),
   billingInterval: text("billing_interval").notNull().default("year"), // year | month | one_time
+  fixedExpiresAt: integer("fixed_expires_at", { mode: "timestamp_ms" }),
   stripePriceId: text("stripe_price_id"),
   active: integer("active", { mode: "boolean" }).notNull().default(true),
   createdAt: nowMs("created_at"),
@@ -134,10 +135,14 @@ export const events = sqliteTable(
     priceCents: integer("price_cents").notNull().default(0),
     membershipRequired: integer("membership_required", { mode: "boolean" }).notNull().default(true),
     coachId: text("coach_id").references(() => users.id, { onDelete: "set null" }),
+    seriesId: text("series_id"),
     canceledAt: integer("canceled_at", { mode: "timestamp_ms" }),
     createdAt: nowMs("created_at"),
   },
-  (t) => [index("events_starts_at_idx").on(t.startsAt)],
+  (t) => [
+    index("events_starts_at_idx").on(t.startsAt),
+    index("events_series_idx").on(t.seriesId),
+  ],
 );
 
 export const eventRegistrations = sqliteTable(

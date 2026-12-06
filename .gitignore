@@ -12,3 +12,7 @@ data/
 .DS_Store
 coverage/
 backups/
+packages/clubroster/assets/
+packages/clubroster/migrations/
+packages/clubroster/templates/
+packages/clubroster/README.md

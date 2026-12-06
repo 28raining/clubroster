@@ -1,0 +1,37 @@
+{
+  "name": "clubroster",
+  "version": "0.3.0",
+  "description": "Free, open-source club management platform for Cloudflare Workers + D1 and decoupled static HTML sites.",
+  "license": "MIT",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/28raining/clubroster.git"
+  },
+  "homepage": "https://github.com/28raining/clubroster",
+  "bin": {
+    "clubroster": "./bin/clubroster.mjs"
+  },
+  "exports": {
+    "./worker": "./dist/worker.js"
+  },
+  "files": [
+    "bin",
+    "dist",
+    "assets",
+    "migrations",
+    "templates",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "peerDependencies": {
+    "wrangler": ">=4.0.0"
+  },
+  "peerDependenciesMeta": {
+    "wrangler": {
+      "optional": true
+    }
+  }
+}

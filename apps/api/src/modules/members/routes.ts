@@ -3,6 +3,8 @@ import { and, asc, desc, eq, or, sql } from "drizzle-orm";
 import {
   AcceptWaiverSchema,
   AdminUpsertMemberSchema,
+  CreateMemberTypeSchema,
+  UpdateMemberTypeSchema,
   UpdateProfileSchema,
 } from "@clubroster/shared";
 import type { Database } from "../../db/index.js";
@@ -520,6 +522,126 @@ export function registerMemberRoutes(app: Hono<AppEnv>, deps: { db: Database }) 
     }
 
     return c.json({ exportedAt: new Date().toISOString(), count: rows.length, members: rows });
+  });
+
+  app.get("/api/v1/admin/member-types", async (c) => {
+    const auth = requireRole(c, ["admin"]);
+    if ("error" in auth) return auth.error;
+
+    const rows = await db
+      .select()
+      .from(memberTypes)
+      .orderBy(asc(memberTypes.priceCents), asc(memberTypes.name));
+
+    return c.json({ memberTypes: rows });
+  });
+
+  app.post("/api/v1/admin/member-types", async (c) => {
+    const auth = requireRole(c, ["admin"]);
+    if ("error" in auth) return auth.error;
+    const { actor } = auth;
+
+    const body = await readJsonBody(c);
+    const parsed = CreateMemberTypeSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: "Invalid membership tier", details: parsed.error.flatten() }, 400);
+    }
+    const data = parsed.data;
+    const [existing] = await db
+      .select({ id: memberTypes.id })
+      .from(memberTypes)
+      .where(eq(memberTypes.slug, data.slug))
+      .limit(1);
+    if (existing) {
+      return c.json({ error: `A membership tier with slug "${data.slug}" already exists.` }, 409);
+    }
+
+    const [created] = await db
+      .insert(memberTypes)
+      .values({
+        slug: data.slug,
+        name: data.name,
+        description: data.description,
+        priceCents: data.priceCents,
+        billingInterval: data.billingInterval,
+        fixedExpiresAt: data.fixedExpiresAt ? new Date(data.fixedExpiresAt) : null,
+        stripePriceId: data.stripePriceId ?? null,
+        active: data.active,
+      })
+      .returning();
+
+    await logAudit(db, {
+      actorUserId: actor.viaApiKey ? null : actor.userId,
+      action: "member_type.created",
+      targetType: "member_type",
+      targetId: created.id,
+      metadata: { slug: created.slug, priceCents: created.priceCents },
+    });
+
+    return c.json({ memberType: created }, 201);
+  });
+
+  app.patch("/api/v1/admin/member-types/:id", async (c) => {
+    const auth = requireRole(c, ["admin"]);
+    if ("error" in auth) return auth.error;
+    const { actor } = auth;
+    const id = c.req.param("id");
+
+    const body = await readJsonBody(c);
+    const parsed = UpdateMemberTypeSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: "Invalid membership tier update", details: parsed.error.flatten() }, 400);
+    }
+    const data = parsed.data;
+
+    const patch: Record<string, unknown> = {};
+    if (data.name !== undefined) patch.name = data.name;
+    if (data.description !== undefined) patch.description = data.description;
+    if (data.priceCents !== undefined) patch.priceCents = data.priceCents;
+    if (data.billingInterval !== undefined) patch.billingInterval = data.billingInterval;
+    if (data.fixedExpiresAt !== undefined) {
+      patch.fixedExpiresAt = data.fixedExpiresAt ? new Date(data.fixedExpiresAt) : null;
+    }
+    if (data.stripePriceId !== undefined) patch.stripePriceId = data.stripePriceId;
+    if (data.active !== undefined) patch.active = data.active;
+
+    const [updated] = await db
+      .update(memberTypes)
+      .set(patch)
+      .where(eq(memberTypes.id, id))
+      .returning();
+
+    if (!updated) return c.json({ error: "Membership tier not found" }, 404);
+
+    await logAudit(db, {
+      actorUserId: actor.viaApiKey ? null : actor.userId,
+      action: "member_type.updated",
+      targetType: "member_type",
+      targetId: id,
+      metadata: patch,
+    });
+
+    return c.json({ memberType: updated });
+  });
+
+  app.delete("/api/v1/admin/member-types/:id", async (c) => {
+    const auth = requireRole(c, ["admin"]);
+    if ("error" in auth) return auth.error;
+    const { actor } = auth;
+    const id = c.req.param("id");
+
+    const [deleted] = await db.delete(memberTypes).where(eq(memberTypes.id, id)).returning();
+    if (!deleted) return c.json({ error: "Membership tier not found" }, 404);
+
+    await logAudit(db, {
+      actorUserId: actor.viaApiKey ? null : actor.userId,
+      action: "member_type.deleted",
+      targetType: "member_type",
+      targetId: id,
+      metadata: { slug: deleted.slug },
+    });
+
+    return c.json({ ok: true });
   });
 
   app.get("/api/v1/admin/audit-logs", async (c) => {

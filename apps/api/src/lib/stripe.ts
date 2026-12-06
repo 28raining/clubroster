@@ -30,6 +30,15 @@ export interface BillingProvider {
     successUrl: string;
     cancelUrl: string;
   }): Promise<CheckoutSessionResult>;
+  createDonationCheckout(params: {
+    email: string;
+    amountCents: number;
+    donorName?: string;
+    note?: string;
+    metadata: Record<string, string>;
+    successUrl: string;
+    cancelUrl: string;
+  }): Promise<CheckoutSessionResult>;
   createPortalSession(params: {
     stripeCustomerId: string;
     returnUrl: string;
@@ -110,6 +119,41 @@ export function createBillingProvider(config: AppConfig): BillingProvider {
               currency: "usd",
               unit_amount: params.priceCents,
               product_data: { name: params.eventTitle },
+            },
+          },
+        ],
+        metadata: params.metadata,
+        success_url: params.successUrl,
+        cancel_url: params.cancelUrl,
+      });
+
+      return {
+        sessionId: session.id,
+        checkoutUrl: session.url ?? params.successUrl,
+        mode: "stripe",
+      };
+    },
+
+    async createDonationCheckout(params) {
+      if (!stripe) {
+        const sessionId = `mock_cs_don_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        const checkoutUrl = `${config.APP_URL}/api/v1/billing/mock-checkout/${sessionId}?redirect=${encodeURIComponent(params.successUrl)}&cancel=${encodeURIComponent(params.cancelUrl)}`;
+        return { sessionId, checkoutUrl, mode: "mock" };
+      }
+
+      const session = await stripe.checkout.sessions.create({
+        mode: "payment",
+        customer_email: params.email,
+        line_items: [
+          {
+            quantity: 1,
+            price_data: {
+              currency: "usd",
+              unit_amount: params.amountCents,
+              product_data: {
+                name: `Donation to ${config.CLUB_NAME}`,
+                ...(params.note ? { description: params.note } : {}),
+              },
             },
           },
         ],

@@ -1,4 +1,10 @@
-import { defaultClient, type ClubEvent, type ClubUser, type PasskeyItem } from "./client.js";
+import {
+  defaultClient,
+  type ClubEvent,
+  type ClubPublicSettings,
+  type ClubUser,
+  type PasskeyItem,
+} from "./client.js";
 
 const BASE_STYLES = `
   .cr-wrap { font-family: var(--cr-font, inherit); color: var(--cr-text, #0f172a); }
@@ -34,6 +40,9 @@ const BASE_STYLES = `
   .cr-cat-clinic { background: #f3e8ff; color: #7e22ce; }
   .cr-cat-social { background: #fce7f3; color: #be185d; }
   .cr-cat-race { background: #fee2e2; color: #b91c1c; }
+  .cr-cat-volunteer { background: #ccfbf1; color: #0f766e; }
+  .cr-cat-board { background: #e2e8f0; color: #334155; }
+  .cr-cat-program { background: #e0e7ff; color: #4338ca; }
   .cr-cat-other { background: #f1f5f9; color: #475569; }
   .cr-badge-paid { background: #fef3c7; color: #92400e; }
   .cr-badge-active { background: #dcfce7; color: #166534; }
@@ -115,7 +124,18 @@ function escapeHtml(str: string): string {
 }
 
 function categoryClass(category: string): string {
-  const known = new Set(["swim", "bike", "run", "clinic", "social", "race", "other"]);
+  const known = new Set([
+    "swim",
+    "bike",
+    "run",
+    "clinic",
+    "social",
+    "race",
+    "volunteer",
+    "board",
+    "program",
+    "other",
+  ]);
   const slug = known.has(category) ? category : "other";
   return `cr-cat-${slug}`;
 }
@@ -320,34 +340,32 @@ class CrAuthElement extends HTMLElement {
   }
 }
 
-const CALENDAR_FILTER_CATEGORIES = ["swim", "bike", "run", "clinic"] as const;
+const FALLBACK_CALENDAR_CATEGORIES = [
+  { slug: "swim", label: "Swim" },
+  { slug: "bike", label: "Bike" },
+  { slug: "run", label: "Run" },
+  { slug: "clinic", label: "Clinic" },
+];
 
-/** <cr-calendar category="swim" limit="10" filters="true" grid="true"> — Workout calendar & monthly grid */
+/** <cr-calendar category="swim" categories="swim,bike,run,social" limit="10" filters="true" grid="true"> — Workout calendar & monthly grid */
 class CrCalendarElement extends HTMLElement {
   private unsub?: () => void;
   private fixedCategory = "";
-  private selectedCategories = new Set<string>(CALENDAR_FILTER_CATEGORIES);
+  private availableCategories: Array<{ slug: string; label: string }> = [...FALLBACK_CALENDAR_CATEGORIES];
+  private selectedCategories = new Set<string>(FALLBACK_CALENDAR_CATEGORIES.map((c) => c.slug));
+  private categoriesInitialized = false;
   private showMineOnly = false;
   private gridMonthOffset = 0;
   private auth: { authenticated: boolean; user: ClubUser | null } = { authenticated: false, user: null };
   private allEvents: ClubEvent[] = [];
   private hasLoaded = false;
   private shellMounted = false;
+  private shellCategoriesKey = "";
   private loadSeq = 0;
 
   connectedCallback() {
     injectGlobalStylesOnce();
     this.fixedCategory = (this.getAttribute("category") ?? "").trim();
-    if (this.fixedCategory) {
-      this.selectedCategories = new Set(
-        this.fixedCategory
-          .split(",")
-          .map((c) => c.trim())
-          .filter(Boolean),
-      );
-    } else {
-      this.selectedCategories = new Set<string>(CALENDAR_FILTER_CATEGORIES);
-    }
     this.unsub = defaultClient.onAuthChange(() => void this.loadData());
     void this.loadData();
   }
@@ -360,6 +378,47 @@ class CrCalendarElement extends HTMLElement {
     await this.loadData();
   }
 
+  private resolveCategories(settings: ClubPublicSettings | null, events: ClubEvent[]): Array<{ slug: string; label: string }> {
+    const labelBySlug = new Map<string, string>();
+    for (const c of settings?.eventCategories ?? FALLBACK_CALENDAR_CATEGORIES) {
+      labelBySlug.set(c.slug, c.label);
+    }
+    const formatLabel = (slug: string) =>
+      labelBySlug.get(slug) ?? slug.charAt(0).toUpperCase() + slug.slice(1);
+
+    const explicitAttr = (this.getAttribute("categories") ?? "").trim();
+    if (explicitAttr) {
+      return explicitAttr
+        .split(",")
+        .map((c) => c.trim().toLowerCase())
+        .filter(Boolean)
+        .map((slug) => ({ slug, label: formatLabel(slug) }));
+    }
+
+    const eventCats = new Set(events.map((e) => e.category));
+    if (eventCats.size === 0) {
+      return (settings?.eventCategories ?? FALLBACK_CALENDAR_CATEGORIES)
+        .slice(0, 6)
+        .map((c) => ({ slug: c.slug, label: c.label }));
+    }
+
+    const ordered: Array<{ slug: string; label: string }> = [];
+    const seen = new Set<string>();
+    for (const c of settings?.eventCategories ?? FALLBACK_CALENDAR_CATEGORIES) {
+      if (eventCats.has(c.slug)) {
+        ordered.push({ slug: c.slug, label: c.label });
+        seen.add(c.slug);
+      }
+    }
+    for (const slug of eventCats) {
+      if (!seen.has(slug)) {
+        ordered.push({ slug, label: formatLabel(slug) });
+        seen.add(slug);
+      }
+    }
+    return ordered;
+  }
+
   private async loadData() {
     const seq = ++this.loadSeq;
     if (!this.hasLoaded) {
@@ -367,14 +426,32 @@ class CrCalendarElement extends HTMLElement {
     }
 
     try {
-      const [auth, allEvents] = await Promise.all([
+      const [auth, allEvents, settings] = await Promise.all([
         defaultClient.getMe().catch(() => ({ authenticated: false, user: null })),
         defaultClient.listEvents(this.fixedCategory || undefined),
+        defaultClient.getSettings().catch(() => null),
       ]);
       if (seq !== this.loadSeq) return;
 
       this.auth = auth;
       this.allEvents = allEvents;
+      const nextCats = this.resolveCategories(settings, allEvents);
+      const nextKey = nextCats.map((c) => c.slug).join(",");
+
+      if (!this.categoriesInitialized) {
+        this.availableCategories = nextCats;
+        this.selectedCategories = new Set(nextCats.map((c) => c.slug));
+        this.categoriesInitialized = true;
+      } else if (nextKey !== this.shellCategoriesKey) {
+        // Select any newly discovered categories without overriding user toggles
+        const prevSlugs = new Set(this.availableCategories.map((c) => c.slug));
+        for (const c of nextCats) {
+          if (!prevSlugs.has(c.slug)) this.selectedCategories.add(c.slug);
+        }
+        this.availableCategories = nextCats;
+        this.shellMounted = false;
+      }
+
       this.hasLoaded = true;
       this.renderView();
     } catch (err) {
@@ -385,26 +462,29 @@ class CrCalendarElement extends HTMLElement {
   }
 
   private ensureShell(showFilters: boolean) {
-    if (this.shellMounted) return;
+    const currentKey = this.availableCategories.map((c) => c.slug).join(",");
+    if (this.shellMounted && this.shellCategoriesKey === currentKey) return;
 
     const filterBar = showFilters
       ? `
       <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;justify-content:space-between;margin-bottom:16px;">
         <div style="display:flex;gap:6px;flex-wrap:wrap;" role="group" aria-label="Filter session types">
-          ${CALENDAR_FILTER_CATEGORIES.map((cat) => {
-            const catChipClass = categoryClass(cat);
-            return `
+          ${this.availableCategories
+            .map((cat) => {
+              const catChipClass = categoryClass(cat.slug);
+              return `
               <button
                 type="button"
-                data-cat="${cat}"
+                data-cat="${escapeHtml(cat.slug)}"
                 aria-pressed="true"
                 class="cr-btn"
                 style="padding:6px 12px;font-size:13px;"
               >
-                <span class="cr-badge ${catChipClass}" style="padding:1px 6px;">${cat}</span>
+                <span class="cr-badge ${catChipClass}" style="padding:1px 6px;">${escapeHtml(cat.label)}</span>
               </button>
             `;
-          }).join("")}
+            })
+            .join("")}
         </div>
         <div class="cr-toggle-group" role="group" aria-label="Filter registered events">
           <button type="button" data-scope="all" class="cr-toggle-btn active">All Events</button>
@@ -443,6 +523,7 @@ class CrCalendarElement extends HTMLElement {
     });
 
     this.shellMounted = true;
+    this.shellCategoriesKey = currentKey;
   }
 
   private renderView() {
@@ -452,13 +533,8 @@ class CrCalendarElement extends HTMLElement {
 
     this.ensureShell(showFilters);
 
-    const allFourSelected = CALENDAR_FILTER_CATEGORIES.every((c) => this.selectedCategories.has(c));
     const categoryFiltered = showFilters
-      ? this.allEvents.filter((ev) => {
-          if (this.selectedCategories.has(ev.category)) return true;
-          // Include non-standard categories (e.g., social/race/other) when all 4 defaults are selected
-          return allFourSelected && !(CALENDAR_FILTER_CATEGORIES as readonly string[]).includes(ev.category);
-        })
+      ? this.allEvents.filter((ev) => this.selectedCategories.has(ev.category))
       : this.allEvents;
 
     const isActivelyRegistered = (ev: ClubEvent) =>
@@ -721,7 +797,7 @@ class CrCalendarElement extends HTMLElement {
   }
 }
 
-/** <cr-join> — Membership tier picker, waiver, and Stripe Checkout */
+/** <cr-join> — Membership tier picker, configurable custom fields & waiver, and Stripe Checkout */
 class CrJoinElement extends HTMLElement {
   connectedCallback() {
     injectGlobalStylesOnce();
@@ -731,7 +807,39 @@ class CrJoinElement extends HTMLElement {
   async render() {
     this.innerHTML = `<div class="cr-wrap cr-muted">Loading membership options...</div>`;
     try {
-      const types = await defaultClient.listMemberTypes();
+      const [types, settings] = await Promise.all([
+        defaultClient.listMemberTypes(),
+        defaultClient.getSettings().catch(() => null),
+      ]);
+      const customFields = settings?.customProfileFields ?? [
+        { key: "usatNumber", label: "Federation / Member # (optional)", placeholder: "" },
+        { key: "emergencyContact", label: "Emergency Contact", placeholder: "Name & phone", required: true },
+      ];
+      const waiverVersion = settings?.waiverVersion ?? "2026-v1";
+      const waiverText =
+        settings?.waiverText ??
+        "I accept the club Member Joining Agreement & Liability Waiver for club-organized training sessions and events.";
+
+      const formatTierPrice = (t: {
+        priceCents: number;
+        billingInterval: string;
+        fixedExpiresAt?: string | null;
+      }) => {
+        const price = t.priceCents === 0 ? "Free" : `$${(t.priceCents / 100).toFixed(0)}`;
+        const interval =
+          t.priceCents === 0
+            ? t.billingInterval === "month"
+              ? " / 1 month"
+              : ""
+            : t.billingInterval === "one_time"
+              ? " one-time"
+              : `/${escapeHtml(t.billingInterval)}`;
+        const fixed = t.fixedExpiresAt
+          ? `<div class="cr-muted" style="font-size:12px;">Valid through ${escapeHtml(new Date(t.fixedExpiresAt).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }))}</div>`
+          : "";
+        return `<div style="font-size:20px;font-weight:700;margin:6px 0;">${price}<span class="cr-muted">${interval}</span></div>${fixed}`;
+      };
+
       this.innerHTML = `
         <form class="cr-wrap cr-card cr-grid" data-join-form>
           <div>
@@ -743,7 +851,7 @@ class CrJoinElement extends HTMLElement {
                 <label class="cr-card" style="cursor:pointer;display:block;">
                   <input type="radio" name="memberTypeSlug" value="${escapeHtml(t.slug)}" ${idx === 0 ? "checked" : ""} />
                   <strong style="margin-left:6px;">${escapeHtml(t.name)}</strong>
-                  <div style="font-size:20px;font-weight:700;margin:6px 0;">$${(t.priceCents / 100).toFixed(0)}<span class="cr-muted">/${escapeHtml(t.billingInterval)}</span></div>
+                  ${formatTierPrice(t)}
                   <div class="cr-muted">${escapeHtml(t.description)}</div>
                 </label>
               `,
@@ -769,19 +877,21 @@ class CrJoinElement extends HTMLElement {
               <label style="font-weight:600;display:block;margin-bottom:4px;">Phone</label>
               <input class="cr-input" name="phone" placeholder="(555) 555-0199" />
             </div>
-            <div>
-              <label style="font-weight:600;display:block;margin-bottom:4px;">USAT # (optional)</label>
-              <input class="cr-input" name="usatNumber" />
-            </div>
-            <div>
-              <label style="font-weight:600;display:block;margin-bottom:4px;">Emergency Contact</label>
-              <input class="cr-input" name="emergencyContact" placeholder="Name & phone" required />
-            </div>
+            ${customFields
+              .map(
+                (f) => `
+              <div>
+                <label style="font-weight:600;display:block;margin-bottom:4px;">${escapeHtml(f.label)}</label>
+                <input class="cr-input" name="cf_${escapeHtml(f.key)}" placeholder="${escapeHtml(f.placeholder ?? "")}" ${f.required ? "required" : ""} />
+              </div>
+            `,
+              )
+              .join("")}
           </div>
 
           <label style="display:flex;gap:10px;align-items:flex-start;font-size:14px;background:#f8fafc;padding:12px;border-radius:8px;border:1px solid #e2e8f0;">
             <input type="checkbox" name="waiverAccepted" required style="margin-top:3px;" />
-            <span>I accept the club <strong>Member Joining Agreement &amp; Liability Waiver (2026-v1)</strong> for swim, bike, and run activities.</span>
+            <span>${escapeHtml(waiverText)} <span class="cr-muted" style="font-size:12px;">(${escapeHtml(waiverVersion)})</span></span>
           </label>
 
           <div>
@@ -798,6 +908,10 @@ class CrJoinElement extends HTMLElement {
         const statusEl = this.querySelector("[data-join-status]")!;
         statusEl.innerHTML = `<div class="cr-muted">Creating checkout session...</div>`;
         try {
+          const cfPayload: Record<string, string> = {};
+          for (const f of customFields) {
+            cfPayload[f.key] = String(fd.get(`cf_${f.key}`) || "");
+          }
           const res = await defaultClient.joinClub({
             memberTypeSlug: String(fd.get("memberTypeSlug")),
             firstName: String(fd.get("firstName")),
@@ -805,10 +919,8 @@ class CrJoinElement extends HTMLElement {
             email: String(fd.get("email")),
             phone: String(fd.get("phone") || ""),
             waiverAccepted: true,
-            customFields: {
-              usatNumber: String(fd.get("usatNumber") || ""),
-              emergencyContact: String(fd.get("emergencyContact") || ""),
-            },
+            waiverVersion,
+            customFields: cfPayload,
           });
           if (res.checkoutUrl) {
             window.location.href = toSafeCheckoutTarget(res.checkoutUrl);
@@ -887,12 +999,30 @@ class CrContactElement extends HTMLElement {
   }
 
   async render() {
-    const auth = await defaultClient.getMe().catch(() => ({ authenticated: false, user: null }));
+    const [auth, settings] = await Promise.all([
+      defaultClient.getMe().catch(() => ({ authenticated: false, user: null })),
+      defaultClient.getSettings().catch(() => null),
+    ]);
     const preName = auth.user ? `${auth.user.firstName} ${auth.user.lastName}` : "";
     const preEmail = auth.user?.email ?? "";
+    const recipients = settings?.contactRecipients ?? [];
 
     this.innerHTML = `
       <form class="cr-wrap cr-card cr-grid" data-contact-form style="max-width:680px;">
+        ${
+          recipients.length > 0
+            ? `
+          <div>
+            <label style="font-weight:600;display:block;margin-bottom:4px;">Send To</label>
+            <select class="cr-input" name="recipientId">
+              ${recipients
+                .map((r) => `<option value="${escapeHtml(r.id)}">${escapeHtml(r.label)}</option>`)
+                .join("")}
+            </select>
+          </div>
+        `
+            : ""
+        }
         <div class="cr-grid" style="grid-template-columns:repeat(auto-fit,minmax(220px,1fr));">
           <div>
             <label style="font-weight:600;display:block;margin-bottom:4px;">Your Name</label>
@@ -905,7 +1035,7 @@ class CrContactElement extends HTMLElement {
         </div>
         <div>
           <label style="font-weight:600;display:block;margin-bottom:4px;">Subject</label>
-          <input class="cr-input" name="subject" placeholder="Question about Masters Swim or Membership" required />
+          <input class="cr-input" name="subject" placeholder="Question about training or membership" required />
         </div>
         <div>
           <label style="font-weight:600;display:block;margin-bottom:4px;">Message</label>
@@ -924,6 +1054,7 @@ class CrContactElement extends HTMLElement {
       const btn = form.querySelector("button[type=submit]") as HTMLButtonElement;
       const statusEl = this.querySelector("[data-contact-status]")!;
       const fd = new FormData(form);
+      const recipientId = String(fd.get("recipientId") || "").trim();
       btn.disabled = true;
       btn.textContent = "Sending...";
       try {
@@ -932,6 +1063,7 @@ class CrContactElement extends HTMLElement {
           email: String(fd.get("email") || ""),
           subject: String(fd.get("subject") || ""),
           message: String(fd.get("message") || ""),
+          ...(recipientId ? { recipientId } : {}),
         });
         form.reset();
         statusEl.innerHTML = `<div class="cr-alert cr-alert-ok">${escapeHtml(res.message)}</div>`;
@@ -974,11 +1106,16 @@ class CrMemberProfileElement extends HTMLElement {
     }
 
     const u = auth.user;
-    const [lists, passkeys] = await Promise.all([
+    const [lists, passkeys, settings] = await Promise.all([
       defaultClient.listMailingLists().catch(() => []),
       defaultClient.listPasskeys().catch(() => [] as PasskeyItem[]),
+      defaultClient.getSettings().catch(() => null),
     ]);
     const passkeysSupported = defaultClient.isPasskeySupported();
+    const customFields = settings?.customProfileFields ?? [
+      { key: "usatNumber", label: "Federation / Member #", placeholder: "" },
+      { key: "emergencyContact", label: "Emergency Contact", placeholder: "Name & phone" },
+    ];
 
     const formatShortDate = (iso: string | null) =>
       iso ? new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }) : "";
@@ -1026,14 +1163,16 @@ class CrMemberProfileElement extends HTMLElement {
                 <label style="font-weight:600;display:block;margin-bottom:4px;">Phone</label>
                 <input class="cr-input" name="phone" value="${escapeHtml(u.phone ?? "")}" />
               </div>
-              <div>
-                <label style="font-weight:600;display:block;margin-bottom:4px;">USAT #</label>
-                <input class="cr-input" name="usatNumber" value="${escapeHtml(String(u.customFields?.usatNumber ?? ""))}" />
-              </div>
-              <div>
-                <label style="font-weight:600;display:block;margin-bottom:4px;">Emergency Contact</label>
-                <input class="cr-input" name="emergencyContact" value="${escapeHtml(String(u.customFields?.emergencyContact ?? ""))}" />
-              </div>
+              ${customFields
+                .map(
+                  (f) => `
+                <div>
+                  <label style="font-weight:600;display:block;margin-bottom:4px;">${escapeHtml(f.label)}</label>
+                  <input class="cr-input" name="cf_${escapeHtml(f.key)}" placeholder="${escapeHtml(f.placeholder ?? "")}" value="${escapeHtml(String(u.customFields?.[f.key] ?? ""))}" />
+                </div>
+              `,
+                )
+                .join("")}
             </div>
             <label style="display:flex;gap:8px;align-items:center;font-size:14px;">
               <input type="checkbox" name="directoryOptIn" ${u.directoryOptIn ? "checked" : ""} />
@@ -1142,13 +1281,14 @@ class CrMemberProfileElement extends HTMLElement {
       const fd = new FormData(e.currentTarget as HTMLFormElement);
       const msg = this.querySelector("[data-save-msg]")!;
       try {
+        const cfPayload: Record<string, string> = {};
+        for (const f of customFields) {
+          cfPayload[f.key] = String(fd.get(`cf_${f.key}`) || "");
+        }
         await defaultClient.updateProfile({
           phone: String(fd.get("phone") || ""),
           directoryOptIn: fd.get("directoryOptIn") === "on",
-          customFields: {
-            usatNumber: String(fd.get("usatNumber") || ""),
-            emergencyContact: String(fd.get("emergencyContact") || ""),
-          },
+          customFields: cfPayload,
         });
         msg.innerHTML = `<div class="cr-alert cr-alert-ok">Profile saved.</div>`;
       } catch (err) {
@@ -1215,6 +1355,183 @@ class CrDirectoryElement extends HTMLElement {
   }
 }
 
+/** <cr-donate> — Nonprofit / club donation widget powered by Stripe or Mock Checkout */
+class CrDonateElement extends HTMLElement {
+  connectedCallback() {
+    injectGlobalStylesOnce();
+    void this.render();
+  }
+
+  async render() {
+    this.innerHTML = `<div class="cr-wrap cr-muted">Loading donation form...</div>`;
+    const [auth, settings] = await Promise.all([
+      defaultClient.getMe().catch(() => ({ authenticated: false, user: null })),
+      defaultClient.getSettings().catch(() => null),
+    ]);
+
+    if (settings && !settings.donationsEnabled) {
+      this.innerHTML = "";
+      return;
+    }
+
+    const amounts = settings?.donationSuggestedAmountsCents ?? [2500, 5000, 10000, 25000];
+    let selectedCents = amounts[1] ?? amounts[0] ?? 5000;
+    const preName = auth.user ? `${auth.user.firstName} ${auth.user.lastName}` : "";
+    const preEmail = auth.user?.email ?? "";
+    const noteText =
+      this.getAttribute("note") ||
+      settings?.donationNote ||
+      "Thank you for supporting our community club.";
+
+    this.innerHTML = `
+      <form class="cr-wrap cr-card cr-grid" data-donate-form style="max-width:600px;">
+        <div>
+          <h3 style="margin:0 0 6px;">Support the Club</h3>
+          <p class="cr-muted" style="margin:0;">${escapeHtml(noteText)}</p>
+        </div>
+
+        <div>
+          <label style="font-weight:600;display:block;margin-bottom:8px;">Choose an amount</label>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;" data-amount-pills>
+            ${amounts
+              .map(
+                (cents) => `
+              <button
+                type="button"
+                class="cr-btn ${cents === selectedCents ? "" : "cr-btn-outline"}"
+                data-preset-cents="${cents}"
+                style="padding:8px 16px;"
+              >$${(cents / 100).toFixed(0)}</button>
+            `,
+              )
+              .join("")}
+          </div>
+          <label style="font-size:13px;font-weight:600;display:block;margin-bottom:4px;">Or enter a custom amount (USD)</label>
+          <input class="cr-input" type="number" min="1" step="1" name="customDollars" value="${(selectedCents / 100).toFixed(0)}" required />
+        </div>
+
+        <div class="cr-grid" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr));">
+          <div>
+            <label style="font-weight:600;display:block;margin-bottom:4px;">Your Name</label>
+            <input class="cr-input" name="name" value="${escapeHtml(preName)}" placeholder="Alex Morgan" />
+          </div>
+          <div>
+            <label style="font-weight:600;display:block;margin-bottom:4px;">Email (for receipt)</label>
+            <input class="cr-input" type="email" name="email" value="${escapeHtml(preEmail)}" placeholder="you@example.com" required />
+          </div>
+        </div>
+
+        <div>
+          <label style="font-weight:600;display:block;margin-bottom:4px;">Note or Dedication (optional)</label>
+          <input class="cr-input" name="note" placeholder="Youth scholarship fund, equipment, etc." />
+        </div>
+
+        <div>
+          <button type="submit" class="cr-btn" style="padding:11px 22px;">Continue to Donation Checkout</button>
+        </div>
+        <div data-donate-status></div>
+      </form>
+    `;
+
+    const customInput = this.querySelector<HTMLInputElement>("input[name=customDollars]");
+    const pills = this.querySelectorAll<HTMLButtonElement>("[data-preset-cents]");
+    pills.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        selectedCents = Number(btn.dataset.presetCents || 5000);
+        if (customInput) customInput.value = String(Math.round(selectedCents / 100));
+        pills.forEach((p) => {
+          p.className = `cr-btn ${Number(p.dataset.presetCents) === selectedCents ? "" : "cr-btn-outline"}`;
+        });
+      });
+    });
+
+    this.querySelector("[data-donate-form]")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const form = e.currentTarget as HTMLFormElement;
+      const btn = form.querySelector("button[type=submit]") as HTMLButtonElement;
+      const statusEl = this.querySelector("[data-donate-status]")!;
+      const fd = new FormData(form);
+      const dollars = Number(fd.get("customDollars") || 0);
+      const amountCents = Math.round(dollars * 100);
+      if (!Number.isFinite(amountCents) || amountCents < 100) {
+        statusEl.innerHTML = `<div class="cr-alert cr-alert-error">Please enter a donation of at least $1.</div>`;
+        return;
+      }
+
+      btn.disabled = true;
+      btn.textContent = "Redirecting to checkout...";
+      statusEl.innerHTML = "";
+      try {
+        const res = await defaultClient.donate({
+          amountCents,
+          email: String(fd.get("email") || ""),
+          name: String(fd.get("name") || "").trim() || undefined,
+          note: String(fd.get("note") || "").trim() || undefined,
+        });
+        window.location.href = toSafeCheckoutTarget(res.checkoutUrl);
+      } catch (err) {
+        statusEl.innerHTML = `<div class="cr-alert cr-alert-error">${escapeHtml((err as Error).message)}</div>`;
+        btn.disabled = false;
+        btn.textContent = "Continue to Donation Checkout";
+      }
+    });
+  }
+}
+
+/** <cr-members-only require-active="true"> — Declarative wrapper that hides inner static HTML until signed in */
+class CrMembersOnlyElement extends HTMLElement {
+  private unsub?: () => void;
+  private protectedHtml: string | null = null;
+
+  connectedCallback() {
+    injectGlobalStylesOnce();
+    if (this.protectedHtml === null) {
+      this.protectedHtml = this.innerHTML;
+      this.innerHTML = `<div class="cr-wrap cr-card cr-muted">Checking member access...</div>`;
+    }
+    this.unsub = defaultClient.onAuthChange(() => void this.render());
+    void this.render();
+  }
+
+  disconnectedCallback() {
+    this.unsub?.();
+  }
+
+  async render() {
+    const requireActive = this.getAttribute("require-active") !== "false";
+    const heading = this.getAttribute("heading") || "Members-Only Content";
+    const message =
+      this.getAttribute("message") ||
+      "Sign in with your club account to view this members-only section.";
+
+    const auth = await defaultClient.getMe().catch(() => ({ authenticated: false, user: null }));
+    if (!auth.authenticated || !auth.user) {
+      this.innerHTML = `
+        <div class="cr-wrap cr-card">
+          <h3 style="margin-top:0;">${escapeHtml(heading)}</h3>
+          <p class="cr-muted">${escapeHtml(message)}</p>
+          <button type="button" class="cr-btn" data-mo-signin>Member Sign In</button>
+        </div>
+      `;
+      this.querySelector("[data-mo-signin]")?.addEventListener("click", () => openLoginModal());
+      return;
+    }
+
+    if (requireActive && auth.user.membershipStatus !== "active" && auth.user.role === "member") {
+      this.innerHTML = `
+        <div class="cr-wrap cr-card">
+          <h3 style="margin-top:0;">Active Membership Required</h3>
+          <p class="cr-muted">Your membership is currently <strong>${escapeHtml(auth.user.membershipStatus)}</strong>. Renew to unlock this members-only content.</p>
+          <a href="/join.html" class="cr-btn">Renew Membership</a>
+        </div>
+      `;
+      return;
+    }
+
+    this.innerHTML = this.protectedHtml ?? "";
+  }
+}
+
 let loginTriggerBound = false;
 
 export function registerClubRosterComponents() {
@@ -1225,6 +1542,8 @@ export function registerClubRosterComponents() {
   if (!customElements.get("cr-contact")) customElements.define("cr-contact", CrContactElement);
   if (!customElements.get("cr-member-profile")) customElements.define("cr-member-profile", CrMemberProfileElement);
   if (!customElements.get("cr-directory")) customElements.define("cr-directory", CrDirectoryElement);
+  if (!customElements.get("cr-donate")) customElements.define("cr-donate", CrDonateElement);
+  if (!customElements.get("cr-members-only")) customElements.define("cr-members-only", CrMembersOnlyElement);
 
   if (!loginTriggerBound && typeof document !== "undefined") {
     loginTriggerBound = true;

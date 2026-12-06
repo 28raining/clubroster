@@ -37,12 +37,14 @@ Style all components to match your club's colors and typography using CSS custom
 | Component | HTML Tag | Purpose | Optional Attributes |
 | :--- | :--- | :--- | :--- |
 | **Member Sign-In** | `<cr-auth></cr-auth>` | Navbar sign-in button (opens passwordless modal with **Passkey / Face ID / Touch ID** sign-in and email magic-link + 6-digit code fallback), active/expired badge, Coach/Admin links, Sign Out | — |
-| **Training & Event Calendar** | `<cr-calendar></cr-calendar>` | Interactive calendar with multi-select sport filters (`swim`, `bike`, `run`, `clinic` — all 4 selected by default), `All Events / My Registered` toggle, navigable monthly grid, free `Register` / `Unregister`, waitlists, paid checkout, and logged-out privacy redaction | `category="swim"`, `limit="5"`, `filters="false"`, `grid="false"` |
-| **Membership Sign-Up** | `<cr-join></cr-join>` | Membership tier picker, custom fields (e.g., emergency contact, league/USAT #), waiver checkbox, and Stripe Checkout (or interactive local/demo mock checkout) | — |
+| **Training & Event Calendar** | `<cr-calendar></cr-calendar>` | Interactive calendar with dynamic multi-select category filters (loaded from Site Settings + upcoming events — supports `swim`, `bike`, `run`, `clinic`, `social`, `race`, `volunteer`, `board`, `program`, or custom club categories), `All Events / My Registered` toggle, navigable monthly grid, free `Register` / `Unregister`, waitlists, paid checkout, and logged-out privacy redaction | `category="swim"`, `categories="swim,bike,run,social"`, `limit="5"`, `filters="false"`, `grid="false"` |
+| **Membership Sign-Up** | `<cr-join></cr-join>` | Membership tier picker (annual, monthly, one-time, or fixed seasonal expiry), configurable custom profile fields and waiver text from Site Settings, and Stripe Checkout (or interactive local/demo mock checkout) | — |
 | **Club Announcements** | `<cr-announcements></cr-announcements>` | Club announcements archive (titles visible publicly; full HTML/Markdown bodies shown only when signed in) | `limit="5"` |
-| **Contact Form** | `<cr-contact></cr-contact>` | Contact Us form that delivers inquiries straight to the club board email (`POST /api/v1/comms/contact`) | — |
-| **Member Profile** | `<cr-member-profile></cr-member-profile>` | Signed-in member profile editor, **Passkeys (Face ID / Touch ID) management** (add/remove devices), mailing list checkboxes, and Stripe Billing Portal button | — |
+| **Contact Form** | `<cr-contact></cr-contact>` | Contact Us form with optional department/board recipient dropdown configured in Site Settings (`POST /api/v1/comms/contact` — recipient emails stay private on the server) | — |
+| **Member Profile** | `<cr-member-profile></cr-member-profile>` | Signed-in member profile editor (dynamic custom fields from Site Settings), **Passkeys (Face ID / Touch ID) management** (add/remove devices), mailing list checkboxes, and Stripe Billing Portal button | — |
 | **Member Directory** | `<cr-directory></cr-directory>` | Searchable opt-in directory (active signed-in members only) | — |
+| **Club Donations** | `<cr-donate></cr-donate>` | Nonprofit/club donation widget with preset and custom amounts via Stripe or Mock Checkout (`POST /api/v1/billing/donate`) | `note="Optional custom donation note"` |
+| **Members-Only Gate** | `<cr-members-only>...</cr-members-only>` | Declarative wrapper that hides static HTML content (e.g., volunteer sign-ups, Slack links, sponsor discount codes) until a member signs in | `require-active="true"`, `heading="..."`, `message="..."` |
 
 ### Quick Copy-Paste Snippets
 
@@ -68,6 +70,14 @@ Style all components to match your club's colors and typography using CSS custom
 <!-- Members Area page -->
 <cr-member-profile></cr-member-profile>
 <cr-directory></cr-directory>
+
+<!-- Donate / Support page -->
+<cr-donate></cr-donate>
+
+<!-- Gate any static HTML section for active signed-in members -->
+<cr-members-only heading="Member Perks &amp; Sponsor Codes">
+  <p>Exclusive member discounts and Slack invite link go here...</p>
+</cr-members-only>
 ```
 
 ### Declarative Quick-Login Triggers (Optional, for Demo Sites)

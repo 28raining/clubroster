@@ -9,7 +9,9 @@ import {
   resolveAuthActor,
   type AppEnv,
 } from "./lib/auth-context.js";
-import { getClubSettings, updateClubSettings } from "./lib/settings.js";
+import { getClubSettings, toPublicClubSettings, updateClubSettings } from "./lib/settings.js";
+
+export const CLUBROSTER_VERSION = "0.3.0";
 import { logAudit } from "./lib/audit.js";
 import {
   createEmailSender,
@@ -75,6 +77,7 @@ export function createClubRosterApp(deps: {
     c.json({
       ok: true,
       service: "clubroster-api",
+      version: CLUBROSTER_VERSION,
       clubName: config.CLUB_NAME,
       billingMode: billing.isLiveStripe() ? "stripe" : "mock",
       emailProvider: config.EMAIL_PROVIDER,
@@ -83,6 +86,13 @@ export function createClubRosterApp(deps: {
   );
 
   app.get("/api/v1/settings", async (c) => {
+    const settings = await getClubSettings(db);
+    return c.json({ settings: toPublicClubSettings(settings) });
+  });
+
+  app.get("/api/v1/admin/settings", async (c) => {
+    const auth = requireRole(c, ["admin"]);
+    if ("error" in auth) return auth.error;
     const settings = await getClubSettings(db);
     return c.json({ settings });
   });

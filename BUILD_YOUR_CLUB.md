@@ -3,34 +3,65 @@
 Give this file to **Claude Code**, **Codex**, or **Antigravity** to design, build, test, and deploy your club's entire website on top of ClubRoster.
 
 > **Suggested starting prompt:**
-> *"Read `BUILD_YOUR_CLUB.md` and `examples/demo-club/` and guide me step-by-step to build and deploy a website for my club."*
+> *"Build and deploy a website for my club using https://github.com/28raining/clubroster"*
+
+---
+
+## Step 0: Account Setup & Linking Checklist (Do This First!)
+
+Before writing code or deploying, check and guide the organizer through connecting their external accounts:
+
+1. **Cloudflare Account (required for Workers + D1 hosting — recommended):**
+   - Check `npx wrangler whoami`. If not signed in, guide the organizer to create a free Cloudflare account at https://dash.cloudflare.com and run `npx wrangler login`.
+   - When ready to send real emails from their club's domain, check `npx wrangler email sending list` and onboard the domain with `npx wrangler email sending enable <domain>` (Workers Free supports sending to verified destination addresses once a domain is onboarded; Workers Paid $5/month unlocks arbitrary recipients with 3,000 emails/month included).
+2. **Stripe Account (optional to start):**
+   - Ask whether the club already has a Stripe account.
+   - If **yes**, grab **Test Mode** keys first (`sk_test_...` and webhook signing secret `whsec_...`) so payments can be verified safely before switching to live keys.
+   - If **no**, offer a quick 3-step guide to create a free Stripe account (noting **501(c)(3) / 501(c)(7) nonprofit fee discounts** when going live) — OR let them skip Stripe for now and launch immediately with ClubRoster's built-in **Mock Checkout** until ready to collect real dues/clinics.
+
+### Opinionated Defaults (Do NOT Overwhelm the Organizer!)
+- **Default to Cloudflare Email Sending + Stripe Test Mode** on Cloudflare Workers + D1 — do **not** ask the organizer to choose between mock checkout, dev-inbox, Resend, Postmark, or Cloudflare Email. (Keep `ENABLE_DEV_INBOX: "true"` during initial beta testing so `/dev-inbox` captures sign-in codes safely even before their sending domain is onboarded; switch `ENABLE_DEV_INBOX: "false"` before public launch.)
+- **Auto-derive the Cloudflare Worker name and D1 database name** from the club's short name (e.g., `<short>-clubroster` and `<short>-db`) — do **not** ask the organizer to invent infrastructure names.
 
 ---
 
 ## Step 1: Interview the Club Organizer
 
-Before writing any HTML or CSS, ask the organizer these concise questions (all at once so it's fast):
+Ask the organizer these concise questions all at once:
 
 1. **Club identity**: Club name, short abbreviation (e.g., `TDC`), primary sport(s) or activity, city/region, and domain name (if they have one).
-2. **Look & feel**: Brand colors (primary accent, dark/light vibe), logo/photos (if available), and any existing website URL to draw inspiration or copy text from.
-3. **Pages needed**: Which public pages do they want? (Common set: Home, About, Training/Event Calendar, Join / Membership, Members Area, Sponsors/Partners, Contact Us.)
-4. **Membership tiers & pricing**: Tier names, annual/monthly price, and any custom profile fields to collect (e.g., emergency contact, league/federation ID, jersey size).
-5. **Sample schedule**: A few recurring weekly workouts or upcoming events (title, category, location, free vs. paid) to verify the calendar.
+2. **Look & feel**: Brand colors, logo/photos (if available), and any existing website URL to draw inspiration or copy text from.
+3. **Pages needed**: Common set: Home, About, Training/Event Calendar, Join / Membership, Members Area, Donate / Sponsors, Contact Us.
+4. **Membership tiers & pricing**: Tier names, billing interval (annual, monthly, one-time, or fixed seasonal expiration date), price, and any custom profile fields to collect (e.g., emergency contact, federation #, jersey size).
+5. **Sample schedule & categories**: Weekly recurring workouts or upcoming events (including non-workout categories like `social`, `race`, `volunteer`, `board`, or `program`).
 6. **Existing members**: Do they have an exported member CSV from a previous platform to migrate later?
-7. **Hosting preference**: **Cloudflare Workers + D1** (recommended: $5/mo Cloudflare Workers Paid + Stripe, zero Linux server) or **Docker on a VM** (Google Cloud, Hetzner, etc.).
 
 ---
 
 ## Step 2: Build the Club's Static Website (Keep It Decoupled)
 
-Create a **separate directory or Git repo** for the club's static site (for example, `../myclub-website/`) — **never fork or modify ClubRoster's backend or SDK** so the club can always pull ClubRoster updates cleanly.
+Create a **separate Git repo** for the club with all public static files inside a **`site/`** subdirectory — **never fork or modify ClubRoster's backend or SDK** so the club gets one-command upgrades cleanly:
+
+```text
+myclub-website/
+├── package.json        # depends on "clubroster": "^0.3.0"
+├── wrangler.jsonc      # club-specific Worker name, D1 database_id, and vars
+└── site/               # pure static HTML, CSS, and optimized images
+    ├── index.html
+    ├── calendar.html
+    ├── join.html
+    ├── members.html
+    ├── contact.html
+    └── assets/
+```
 
 ### Non-Negotiable Architecture Rules
-1. Keep the club's website **pure static HTML, CSS, and images** (no bundler required).
-2. Include `<script src="/sdk/clubroster.js" defer></script>` in the `<head>` of every HTML page.
-3. Communicate with ClubRoster **only** through the drop-in `<cr-*>` components (or `/api/v1/*`). Never import files from `apps/api`.
-4. Match the club's brand by overriding `--cr-*` CSS custom properties in `styles.css` rather than editing `packages/sdk`.
-5. Link coaches/captains to `/coach` and board administrators to `/admin` (also surfaced automatically inside `<cr-auth>` once signed in).
+1. Keep the club's website **pure static HTML, CSS, and images** inside `site/`.
+2. **Optimize images before deploying:** If migrating photos from a legacy club platform, resize and compress large images (e.g., max 1600px wide, WebP/JPEG quality ~80) so Workers Static Assets stay fast and lightweight.
+3. Include `<script src="/sdk/clubroster.js" defer></script>` in `<head>` on every HTML page.
+4. Communicate with ClubRoster **only** through `<cr-*>` Web Components (or `/api/v1/*`). Never import files from `apps/api`.
+5. Match the club's brand by overriding `--cr-*` CSS custom properties in `styles.css` rather than editing `packages/sdk`.
+6. Link coaches to `/coach` and board admins to `/admin` (also surfaced automatically in `<cr-auth>` once signed in).
 
 ### Drop-in Components Reference
 
@@ -38,84 +69,76 @@ Use `examples/demo-club/` as a complete working template. Drop these tags direct
 
 | Component | HTML Tag | Where to Place It | Optional Attributes |
 | :--- | :--- | :--- | :--- |
-| **Member Sign-In** | `<cr-auth></cr-auth>` | Top navigation bar on every page | — |
-| **Training & Event Calendar** | `<cr-calendar></cr-calendar>` | Calendar page (and homepage preview) | `category="swim"`, `limit="3"`, `filters="false"`, `grid="false"` |
-| **Membership Sign-Up** | `<cr-join></cr-join>` | Join / Renew page | — |
+| **Member Sign-In** | `<cr-auth></cr-auth>` | Top navigation bar on every page (Passkeys + email magic link/code) | — |
+| **Training & Event Calendar** | `<cr-calendar></cr-calendar>` | Calendar page & homepage preview (auto-discovers all club categories) | `category="swim"`, `categories="swim,bike,run,social"`, `limit="3"`, `filters="false"`, `grid="false"` |
+| **Membership Sign-Up** | `<cr-join></cr-join>` | Join / Renew page (dynamic custom fields & waiver from Site Settings) | — |
 | **Club Announcements** | `<cr-announcements></cr-announcements>` | Homepage or News page | `limit="5"` |
-| **Contact Form** | `<cr-contact></cr-contact>` | Contact Us page | — |
-| **Member Profile** | `<cr-member-profile></cr-member-profile>` | Members Area page | — |
+| **Contact Form** | `<cr-contact></cr-contact>` | Contact Us page (supports department dropdown from Site Settings) | — |
+| **Member Profile & Passkeys** | `<cr-member-profile></cr-member-profile>` | Members Area page | — |
 | **Member Directory** | `<cr-directory></cr-directory>` | Members Area page | — |
+| **Nonprofit Donations** | `<cr-donate></cr-donate>` | Donate / Support page | `note="Custom tax-deductible note"` |
+| **Members-Only Gate** | `<cr-members-only>...</cr-members-only>` | Wrap any static HTML (Slack links, sponsor codes, volunteer signups) | `require-active="true"`, `heading="..."`, `message="..."` |
 
 ### Theme Customization (`styles.css`)
 
-Override any of these CSS variables in `:root` to match the club's colors and typography:
-
 ```css
 :root {
-  --cr-accent: #0284c7;      /* Primary buttons & active highlights */
-  --cr-text: #0f172a;        /* Main body text */
-  --cr-muted: #64748b;       /* Secondary labels & metadata */
-  --cr-surface: #ffffff;     /* Card background */
-  --cr-border: #e2e8f0;      /* Card & input borders */
-  --cr-radius: 12px;         /* Border radius */
+  --cr-accent: #0284c7;
+  --cr-text: #0f172a;
+  --cr-muted: #64748b;
+  --cr-surface: #ffffff;
+  --cr-border: #e2e8f0;
+  --cr-radius: 12px;
   --cr-font: system-ui, -apple-system, sans-serif;
 }
 ```
 
-### Privacy Built In
-ClubRoster automatically protects member privacy when visitors are signed out:
-- `<cr-calendar>` redacts session times (`When`), locations (`Where`), roster counts, and the monthly grid until a member signs in.
-- `<cr-announcements>` shows announcement titles publicly but hides full message bodies until signed in.
-- `<cr-directory>` and `<cr-member-profile>` require an authenticated member session.
-
 ---
 
-## Step 3: Preview Your Club Site Locally
+## Step 3: Preview Locally
 
-Point ClubRoster at the new club site folder and preview it locally:
-
-```bash
-# Option 1: With Docker (mount your club folder over /app/examples/demo-club)
-CLUB_SITE_DIR=../myclub-website docker compose up
-
-# Option 2: With pnpm (no Docker required — uses local SQLite)
-STATIC_SITE_DIR=../myclub-website CLUB_NAME="My Club Name" pnpm dev:api
-```
+- **With the decoupled `clubroster` package (recommended):**
+  ```bash
+  npx clubroster dev
+  ```
+- **Or from a monorepo checkout:**
+  ```bash
+  CLUB_SITE_DIR=../myclub-website/site WRANGLER_CONFIG=wrangler.myclub.jsonc pnpm dev:cf
+  ```
 
 Verify the full flow before deploying:
-- [ ] Homepage, About, Calendar, Join, Contact, and Members pages render cleanly on desktop and mobile.
-- [ ] Signed-out visitors see redacted event times/locations and announcement bodies.
-- [ ] Signing in via `/dev-inbox` reveals full calendar details, lets active members register/unregister, and opens the mock checkout flow for paid sessions.
-- [ ] `/coach` shows the mobile check-in & walk-up deck; `/admin` loads the board control panel.
+- [ ] All public pages render cleanly on desktop and mobile.
+- [ ] Signed-out visitors see redacted event times/locations, announcement bodies, and `<cr-members-only>` blocks.
+- [ ] Signing in via `/dev-inbox` (or Passkey) reveals full calendar details, lets active members register/unregister, and completes checkout for paid clinics or donations.
+- [ ] `/coach` shows the mobile check-in & walk-up deck; `/admin` loads cleanly with **Tiers & Lists** and **Site Settings**.
 
 ---
 
-## Step 4: Deploy to Production
+## Step 4: Deploy to Production (Cloudflare Workers + D1)
 
-Follow `docs/SETUP_GUIDE.md` for full setup details:
-
-### Option A: Cloudflare Workers + D1 (Recommended — 2 Accounts: Cloudflare $5/mo + Stripe)
-1. **Use a unique Worker name & D1 database** (never reuse `clubroster-demo` or its `database_id` from the template!):
-   - Create a fresh D1 database: `npx wrangler d1 create myclub-db`
-   - Create a club-specific Wrangler config (e.g. `wrangler.myclub.jsonc` or edit `"name"`, `"database_name"`, and `"database_id"` in `wrangler.jsonc`).
-2. Apply migrations: `npx wrangler d1 migrations apply myclub-db --remote -c wrangler.myclub.jsonc`.
-3. Configure your club's variables (`CLUB_NAME`, `CLUB_SHORT_NAME`, `CLUB_DOMAIN`, `EMAIL_FROM`, `EMAIL_REPLY_TO`, `EMAIL_PROVIDER: "cloudflare"`, `DEMO_MODE: "false"`, `ENABLE_DEV_INBOX: "false"`, `AUTO_SEED: "false"`), remove the demo midnight reset `"triggers"` cron, and enable the `"send_email"` binding.
-4. Store production secrets:
+1. **Create a fresh D1 database** with the auto-derived name (`--update-config=false` prevents Wrangler v4 from overwriting `"binding": "DB"`!):
    ```bash
-   npx wrangler secret put SESSION_SECRET -c wrangler.myclub.jsonc
-   npx wrangler secret put JWT_SECRET -c wrangler.myclub.jsonc
-   npx wrangler secret put STRIPE_SECRET_KEY -c wrangler.myclub.jsonc
-   npx wrangler secret put STRIPE_WEBHOOK_SECRET -c wrangler.myclub.jsonc
+   npx wrangler d1 create <short>-db --update-config=false
    ```
-5. Build with your custom site and deploy:
+2. **Start from `wrangler.club.example.jsonc`** (never reuse the demo `wrangler.jsonc`'s `database_id` or midnight reset cron!):
+   - Set `"name": "<short>-clubroster"`, `"database_name": "<short>-db"`, `"database_id": "<returned-id>"`, and keep `"binding": "DB"`.
+   - Set `CLUB_NAME`, `CLUB_SHORT_NAME`, `CLUB_DOMAIN`, `EMAIL_FROM`, `EMAIL_REPLY_TO`, `EMAIL_PROVIDER: "cloudflare"`, `DEMO_MODE: "false"`, `AUTO_SEED: "false"`.
+3. **Store production secrets:**
    ```bash
-   CLUB_SITE_DIR=../myclub-website pnpm build:cf
-   npx wrangler deploy -c wrangler.myclub.jsonc
+   npx wrangler secret put SESSION_SECRET
+   npx wrangler secret put JWT_SECRET
+   # Optional until ready for Stripe Test/Live Mode:
+   npx wrangler secret put STRIPE_SECRET_KEY
+   npx wrangler secret put STRIPE_WEBHOOK_SECRET
    ```
-6. Attach your club's custom domain in the Cloudflare Dashboard, seed your club's membership tiers & mailing lists in D1, and create your first Board Admin user (see `docs/SETUP_GUIDE.md`).
-
-### Option B: Self-Hosted Docker (Google Cloud, Hetzner, or Any Linux VM)
-Use `deploy/docker-compose.yml` (single SQLite container + Caddy auto-HTTPS + nightly AES-256 encrypted backups to Cloudflare R2) with `CLUB_SITE_DIR=/path/to/myclub-website` in `.env`.
+4. **Apply migrations & deploy:**
+   - **Decoupled repo:** `npx clubroster deploy` (safely copies `site/`, applies pending D1 migrations with `--yes`, and deploys!)
+   - **Monorepo checkout:**
+     ```bash
+     npx wrangler d1 migrations apply <short>-db --remote --yes -c wrangler.<short>.jsonc
+     CLUB_SITE_DIR=../myclub-website/site WRANGLER_CONFIG=wrangler.<short>.jsonc pnpm deploy:cf
+     ```
+5. **Bootstrap the club** (see `docs/SETUP_GUIDE.md` for copy-paste SQL): insert the first Board Admin user + active membership + waiver acceptance, then configure Membership Tiers, Mailing Lists, Waiver text, Calendar Categories, Contact Departments, and Recurring Workouts right inside `/admin`!
 
 ---
 
@@ -124,5 +147,5 @@ Use `deploy/docker-compose.yml` (single SQLite container + Caddy auto-HTTPS + ni
 If the club is moving from another platform and has a member CSV export:
 1. Sign in to `/admin → API Keys` and generate a temporary Admin API key (`cr_live_...`).
 2. Read the OpenAPI schema at `/api/openapi.json` — specifically `POST /api/v1/admin/members` (idempotent by `email`).
-3. Write a small one-off Node or Python script to parse the club's CSV and `POST` each member (`email`, `firstName`, `lastName`, `status`, `expiresAt`, `role`, `customFields`, `waiverAcceptedAt`) using header `X-API-Key: cr_live_...`.
+3. Write a small Node or Python script to parse the CSV and `POST` each member (`email`, `firstName`, `lastName`, `status`, `expiresAt`, `role`, `customFields`, and **`waiverAcceptedAt`** so `/coach` shows waivers on file) with header `X-API-Key: cr_live_...`.
 4. Verify the roster in `/admin` and revoke the temporary API key.

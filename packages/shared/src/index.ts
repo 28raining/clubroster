@@ -14,8 +14,74 @@ export const RegistrationStatusSchema = z.enum([
 ]);
 export type RegistrationStatus = z.infer<typeof RegistrationStatusSchema>;
 
-export const EventCategorySchema = z.enum(["swim", "bike", "run", "clinic", "social", "race", "other"]);
+export const EventCategorySchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .regex(/^[a-z0-9][a-z0-9_-]{0,31}$/, "Category must be 1-32 lowercase letters, numbers, hyphens, or underscores");
 export type EventCategory = z.infer<typeof EventCategorySchema>;
+
+export const EventCategoryConfigSchema = z.object({
+  slug: EventCategorySchema,
+  label: z.string().trim().min(1).max(40),
+  color: z.string().trim().max(32).optional(),
+});
+export type EventCategoryConfig = z.infer<typeof EventCategoryConfigSchema>;
+
+export const CustomProfileFieldSchema = z.object({
+  key: z
+    .string()
+    .trim()
+    .regex(/^[a-zA-Z0-9_-]{1,40}$/, "Field key must be alphanumeric/underscore/hyphen"),
+  label: z.string().trim().min(1).max(80),
+  placeholder: z.string().trim().max(120).optional(),
+  required: z.boolean().optional(),
+});
+export type CustomProfileField = z.infer<typeof CustomProfileFieldSchema>;
+
+export const ContactRecipientSchema = z.object({
+  id: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .regex(/^[a-z0-9_-]{1,40}$/),
+  label: z.string().trim().min(1).max(80),
+  email: z.string().trim().toLowerCase().email(),
+});
+export type ContactRecipient = z.infer<typeof ContactRecipientSchema>;
+
+export const BillingIntervalSchema = z.enum(["year", "month", "one_time"]);
+export type BillingInterval = z.infer<typeof BillingIntervalSchema>;
+
+export const CreateMemberTypeSchema = z.object({
+  slug: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .regex(/^[a-z0-9][a-z0-9_-]{0,47}$/, "Slug must be lowercase alphanumeric/hyphen/underscore"),
+  name: z.string().trim().min(1).max(120),
+  description: z.string().max(1000).default(""),
+  priceCents: z.number().int().min(0).max(5000000).default(0),
+  billingInterval: BillingIntervalSchema.default("year"),
+  fixedExpiresAt: z.string().datetime().nullable().optional(),
+  stripePriceId: z.string().trim().max(120).nullable().optional(),
+  active: z.boolean().default(true),
+});
+
+export const UpdateMemberTypeSchema = CreateMemberTypeSchema.partial().omit({ slug: true });
+
+export const CreateMailingListSchema = z.object({
+  slug: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .regex(/^[a-z0-9][a-z0-9_-]{0,47}$/, "Slug must be lowercase alphanumeric/hyphen/underscore"),
+  name: z.string().trim().min(1).max(120),
+  description: z.string().max(500).default(""),
+  defaultSubscribed: z.boolean().default(true),
+});
+
+export const UpdateMailingListSchema = CreateMailingListSchema.partial().omit({ slug: true });
 
 export const MagicLinkRequestSchema = z.object({
   email: z.string().trim().toLowerCase().email(),
@@ -61,6 +127,11 @@ export const AcceptWaiverSchema = z.object({
   waiverVersion: z.string().trim().min(1).max(40).default("2026-v1"),
 });
 
+export const EventRecurrenceSchema = z.object({
+  frequency: z.enum(["weekly", "biweekly", "monthly"]),
+  count: z.number().int().min(2).max(52),
+});
+
 export const CreateEventSchema = z.object({
   title: z.string().trim().min(2).max(160),
   description: z.string().max(4000).default(""),
@@ -72,6 +143,7 @@ export const CreateEventSchema = z.object({
   priceCents: z.number().int().min(0).max(500000).default(0),
   membershipRequired: z.boolean().default(true),
   coachId: z.string().uuid().nullable().optional(),
+  recurrence: EventRecurrenceSchema.optional(),
 });
 
 export const CoachWalkupSchema = z
@@ -99,6 +171,16 @@ export const ContactFormSchema = z.object({
   email: z.string().trim().toLowerCase().email(),
   subject: z.string().trim().min(2).max(200),
   message: z.string().trim().min(5).max(5000),
+  recipientId: z.string().trim().toLowerCase().max(40).optional(),
+});
+
+export const DonateCheckoutSchema = z.object({
+  amountCents: z.number().int().min(100).max(10000000),
+  email: z.string().trim().toLowerCase().email(),
+  name: z.string().trim().min(1).max(120).optional(),
+  note: z.string().trim().max(500).optional(),
+  successUrl: z.string().url().optional(),
+  cancelUrl: z.string().url().optional(),
 });
 
 export const JoinCheckoutSchema = z.object({
@@ -139,5 +221,17 @@ export const BounceWebhookSchema = z.object({
 
 export const ClubSettingsSchema = z.object({
   enableCoachCheckin: z.boolean(),
+  eventCategories: z.array(EventCategoryConfigSchema).min(1).max(20),
+  waiverVersion: z.string().trim().min(1).max(40),
+  waiverText: z.string().trim().min(1).max(10000),
+  customProfileFields: z.array(CustomProfileFieldSchema).max(12),
+  contactRecipients: z.array(ContactRecipientSchema).max(30),
+  donationsEnabled: z.boolean(),
+  donationSuggestedAmountsCents: z.array(z.number().int().min(100).max(10000000)).min(1).max(8),
+  donationNote: z.string().max(500),
 });
 export type ClubSettings = z.infer<typeof ClubSettingsSchema>;
+
+export interface PublicClubSettings extends Omit<ClubSettings, "contactRecipients"> {
+  contactRecipients: Array<{ id: string; label: string }>;
+}

@@ -8,54 +8,136 @@ This guide covers both ways to host ClubRoster:
 
 ## Path A: Deploy on Cloudflare Workers + D1 (Recommended)
 
-### A1. Deploy the Free Live Demo Club ($0/month)
-Runs completely inside Cloudflare's **Always Free** tier (Workers Free + D1 Free) using built-in `/dev-inbox` (persisted in D1) and interactive Mock Checkout — no Stripe key or paid email plan required:
+### A1. Recommended Architecture: Decoupled Club Repo (No Monorepo Clone!)
+
+Every real club should live in its **own small Git repository** that installs `clubroster` as a versioned dependency instead of cloning or forking the full monorepo:
+
+```bash
+# Scaffold a clean decoupled club repo (site/, wrangler.jsonc, GitHub Actions, Dependabot)
+npx clubroster init --dir myclub-website --name "My Sports Club" --short MSC
+cd myclub-website
+npm install
+```
+
+Your club repository stays tiny:
+```text
+myclub-website/
+├── package.json              # pins "clubroster": "^0.3.0"
+├── wrangler.jsonc            # club's Worker name, D1 database_id, custom domain, vars
+├── .github/workflows/deploy.yml
+├── .github/dependabot.yml
+└── site/                     # pure static HTML, CSS, and optimized images
+    ├── index.html
+    ├── calendar.html
+    ├── join.html
+    ├── members.html
+    └── contact.html
+```
+
+#### Provision D1 & Deploy (Wrangler v4 Safe Flags)
+
+> [!IMPORTANT]
+> Always pass `--update-config=false` to `wrangler d1 create` so Wrangler v4 does not overwrite `"binding": "DB"` with your database name (ClubRoster's Worker expects `env.DB`). Always pass `--yes` for non-interactive remote migrations/queries.
 
 ```bash
 # 1. Authenticate Wrangler with your Cloudflare account
 npx wrangler login
+npx wrangler whoami
 
-# 2. Create a free D1 SQLite database (copy the returned database_id into wrangler.jsonc)
-npx wrangler d1 create clubroster-db
+# 2. Create your club's D1 database (copy the returned database_id into wrangler.jsonc)
+npx wrangler d1 create myclub-db --update-config=false
 
-# 3. Apply the SQLite schema to D1
-npx wrangler d1 migrations apply clubroster-db --remote
+# 3. Store production secrets
+npx wrangler secret put SESSION_SECRET
+npx wrangler secret put JWT_SECRET
+# Add Stripe keys when ready (start with Test Mode sk_test_... / whsec_...):
+npx wrangler secret put STRIPE_SECRET_KEY
+npx wrangler secret put STRIPE_WEBHOOK_SECRET
 
-# 4. Build the API, SDK, Console, and Demo Club static assets and deploy!
-pnpm deploy:cf
+# 4. Safely bundle site/ + SDK + Console, apply D1 migrations, and deploy!
+npx clubroster deploy
 ```
 
-Visit your `https://clubroster-demo.<subdomain>.workers.dev` URL — The Demo Club auto-seeds on first visit, with `/dev-inbox`, `/calendar.html`, `/coach`, and `/admin` ready immediately.
+#### Upgrading ClubRoster Later (SemVer)
+When a new version of ClubRoster ships (e.g., `0.3.0 → 0.4.0`):
+```bash
+npm install clubroster@latest
+npx clubroster deploy
+```
+`npx clubroster deploy` automatically applies any new additive D1 SQL migrations (`--remote --yes`) and deploys the updated Worker, SDK, and Coach/Admin Console without touching your club's HTML. If you keep `.github/dependabot.yml` + `.github/workflows/deploy.yml`, upgrading is as simple as merging the automated Dependabot PR on GitHub.
 
-### A2. Deploy a Real Club ($5/month Cloudflare Workers Paid + Stripe)
-1. Upgrade your Cloudflare account to **Workers Paid ($5/month)** — this unlocks **Cloudflare Email Sending** (3,000 emails/month to arbitrary recipients included, $0.35/1k after, with automatic SPF/DKIM on your Cloudflare domain).
-2. Point `CLUB_SITE_DIR` to your club's own static HTML folder when building:
+---
+
+### A2. Deploying From the Monorepo (Demo Club or Custom Club)
+
+- **Free Live Demo Club ($0/month on Cloudflare Always Free):**
+  ```bash
+  npx wrangler login
+  npx wrangler d1 create clubroster-db --update-config=false
+  # Copy database_id into wrangler.jsonc
+  npx wrangler d1 migrations apply clubroster-db --remote --yes
+  pnpm deploy:cf
+  ```
+- **Real Club from a monorepo checkout:**
+  1. Copy `wrangler.club.example.jsonc` to `wrangler.myclub.jsonc` (never reuse the demo `wrangler.jsonc`'s `database_id` or midnight reset cron!).
+  2. Update `"main": "apps/api/src/worker.ts"`, `"migrations_dir": "apps/api/migrations"`, `"name"`, `"database_name"`, `"database_id"`, and your club's `"vars"`.
+  3. Apply migrations and deploy:
+     ```bash
+     npx wrangler d1 migrations apply myclub-db --remote --yes -c wrangler.myclub.jsonc
+     CLUB_SITE_DIR=../myclub-website/site WRANGLER_CONFIG=wrangler.myclub.jsonc pnpm deploy:cf
+     ```
+  *(Note: `prepare-cf-assets.mjs` automatically filters out `.git/`, `.env*`, `.wrangler/`, `wrangler*.jsonc`, `*.sql`, and `*.md` so private repo files are never exposed as public static assets.)*
+
+---
+
+### A3. Cloudflare Email Sending Setup
+1. **Workers Paid ($5/month)** includes **3,000 emails/month** to arbitrary recipients ($0.35 per 1,000 after) with automatic SPF/DKIM on your Cloudflare domain. *(Workers Free can also send to verified destination addresses once your domain is onboarded.)*
+2. Check & enable your sending domain:
    ```bash
-   CLUB_SITE_DIR=../myclub-website pnpm build:cf
+   npx wrangler email sending list
+   npx wrangler email sending enable yourclub.org
    ```
-3. In `wrangler.jsonc`:
-   - Set `"CLUB_NAME"`, `"CLUB_SHORT_NAME"`, `"CLUB_DOMAIN"`, `"EMAIL_FROM"`, `"EMAIL_REPLY_TO"`.
-   - Set `"EMAIL_PROVIDER": "cloudflare"`, `"DEMO_MODE": "false"`, `"ENABLE_DEV_INBOX": "false"`, `"AUTO_SEED": "false"`.
-   - Uncomment the `"send_email": [{ "name": "SEND_EMAIL" }]` binding.
-4. Set production secrets via Wrangler:
-   ```bash
-   npx wrangler secret put SESSION_SECRET
-   npx wrangler secret put JWT_SECRET
-   npx wrangler secret put STRIPE_SECRET_KEY
-   npx wrangler secret put STRIPE_WEBHOOK_SECRET
-   ```
-5. Deploy with `CLUB_SITE_DIR=../myclub-website pnpm deploy:cf` and attach your custom domain in **Cloudflare Dashboard → Workers → Triggers → Custom Domains**.
-6. Seed your first Board Admin account via D1:
-   ```bash
-   npx wrangler d1 execute clubroster-db --remote --command "
-     INSERT INTO users (id, email, first_name, last_name, role, created_at, updated_at)
-     VALUES ('admin-001', 'president@yourclub.org', 'Alex', 'Morgan', 'admin', strftime('%s','now')*1000, strftime('%s','now')*1000)
-     ON CONFLICT(email) DO UPDATE SET role='admin';
-     INSERT INTO memberships (id, user_id, status, starts_at, expires_at, updated_at)
-     VALUES ('mem-001', 'admin-001', 'active', strftime('%s','now')*1000, (strftime('%s','now')+31536000)*1000, strftime('%s','now')*1000)
-     ON CONFLICT(user_id) DO UPDATE SET status='active';
-   "
-   ```
+3. During initial beta testing (before your domain is onboarded), you can leave `"ENABLE_DEV_INBOX": "true"` in `wrangler.jsonc` — ClubRoster persists every email to `/dev-inbox` before external delivery and falls back gracefully if Cloudflare Email Sending rejects an un-onboarded domain. Flip `"ENABLE_DEV_INBOX": "false"` before going live.
+
+---
+
+### A4. Complete First-Time Bootstrap Recipe for a Real Club (`DEMO_MODE=false`)
+
+When `DEMO_MODE="false"` and `AUTO_SEED="false"`, your D1 database starts clean. Run this one-time command to create your first Board Admin (with an active membership **and** a waiver acceptance row so `/coach` shows a green waiver badge instead of `NEEDS WAIVER`), plus starter membership tiers and mailing lists:
+
+```bash
+npx wrangler d1 execute myclub-db --remote --yes --command "
+  -- 1. First Board Admin account
+  INSERT INTO users (id, email, first_name, last_name, role, directory_opt_in, created_at, updated_at)
+  VALUES ('admin-001', 'president@yourclub.org', 'Alex', 'Morgan', 'admin', 1, strftime('%s','now')*1000, strftime('%s','now')*1000)
+  ON CONFLICT(email) DO UPDATE SET role='admin';
+
+  INSERT INTO memberships (id, user_id, status, starts_at, expires_at, updated_at)
+  VALUES ('mem-001', 'admin-001', 'active', strftime('%s','now')*1000, (strftime('%s','now')+31536000)*1000, strftime('%s','now')*1000)
+  ON CONFLICT(user_id) DO UPDATE SET status='active';
+
+  -- Record waiver acceptance so /coach shows waiver on file (not NEEDS WAIVER)
+  INSERT INTO waiver_acceptances (id, user_id, waiver_version, accepted_at)
+  VALUES ('waiver-001', 'admin-001', '2026-v1', strftime('%s','now')*1000)
+  ON CONFLICT(id) DO NOTHING;
+
+  -- 2. Starter Membership Tiers (or manage anytime in /admin -> Tiers & Lists)
+  INSERT INTO member_types (id, slug, name, description, price_cents, billing_interval, active, created_at)
+  VALUES
+    ('mt-annual', 'annual', 'Annual Membership', 'Full access to all weekly workouts, races, and social events.', 9500, 'year', 1, strftime('%s','now')*1000),
+    ('mt-trial', 'trial-month', '1-Month Trial', 'Try our club workouts free for 30 days.', 0, 'month', 1, strftime('%s','now')*1000)
+  ON CONFLICT(slug) DO NOTHING;
+
+  -- 3. Starter Mailing Lists (or manage anytime in /admin -> Tiers & Lists)
+  INSERT INTO mailing_lists (id, slug, name, description, default_subscribed, created_at)
+  VALUES
+    ('ml-general', 'general', 'Club Announcements', 'Weekly updates, schedule changes, and club news.', 1, strftime('%s','now')*1000),
+    ('ml-workouts', 'workouts', 'Workout Alerts', 'Weather updates and poolside/track announcements.', 1, strftime('%s','now')*1000)
+  ON CONFLICT(slug) DO NOTHING;
+"
+```
+
+Once that single command completes, sign in at `https://yourclub.org/admin` to manage **Membership Tiers**, **Mailing Lists**, **Recurring Workouts**, **Waiver Text**, **Custom Profile Fields**, **Calendar Categories**, **Contact Form Departments**, and **Donations** visually — no more SQL needed!
 
 ---
 
@@ -72,7 +154,7 @@ curl -fsSL https://get.docker.com | sh
 
 ### B2. Point DNS & Configure `.env`
 1. Create an `A` record for `@` and `www` pointing to `YOUR_VM_IP` (Caddy provisions Let's Encrypt HTTPS automatically).
-2. Clone ClubRoster and configure `.env`:
+2. Clone ClubRoster (or pull the published image `ghcr.io/28raining/clubroster:latest`) and configure `.env`:
    ```bash
    git clone https://github.com/28raining/clubroster.git ~/clubroster
    cd ~/clubroster
@@ -83,6 +165,7 @@ curl -fsSL https://get.docker.com | sh
    ```bash
    ./deploy/scripts/deploy.sh
    ```
+   Upgrading on Docker is simply `docker compose pull && docker compose up -d` — SQLite migrations run automatically on startup.
 
 ### B3. Automated Encrypted SQLite Backups (Cloudflare R2)
 `deploy/docker-compose.yml` includes a nightly backup container (`deploy/scripts/backup.sh`) that runs `sqlite3 .backup`, encrypts the archive with **AES-256-CBC (PBKDF2)**, and uploads it to **Cloudflare R2** (10 GB/mo free). Test it immediately:
@@ -92,12 +175,12 @@ docker compose -f deploy/docker-compose.yml exec backup /usr/local/bin/backup.sh
 
 ---
 
-## Stripe Setup (Memberships & Paid Sessions)
+## Stripe Setup (Memberships, Paid Sessions & Donations)
 
-ClubRoster never stores credit card numbers. Stripe handles subscriptions, promo codes, paid clinics, receipts, and self-serve card updates.
+ClubRoster never stores credit card numbers. Stripe handles subscriptions, promo codes, paid clinics, donations, receipts, and self-serve card updates.
 
-1. Create a Stripe account for your club (request nonprofit rates if 501(c)(3)/501(c)(7)).
-2. Copy your **Secret key** (`sk_live_...` or `sk_test_...`) into `STRIPE_SECRET_KEY`.
+1. Create a Stripe account for your club (request **nonprofit rates** if 501(c)(3)/501(c)(7)).
+2. Start with **Test Mode** keys (`sk_test_...`) while testing, then switch to Live Mode (`sk_live_...`) at launch.
 3. Enable the **Customer Portal** in **Settings → Billing → Customer portal** so members can update cards and view receipts from `/members.html`.
 4. Add a **Webhook Endpoint** at `https://yourclub.org/api/v1/billing/webhook` listening for:
    - `checkout.session.completed`
@@ -108,32 +191,11 @@ ClubRoster never stores credit card numbers. Stripe handles subscriptions, promo
 
 ---
 
-## Building Your Club's Custom Website (Separate Repo Pattern)
-
-Keep your real club's HTML in its **own small Git repo** (e.g., `myclub-website`) so you never have to fork ClubRoster:
-
-```text
-myclub-website/
-├── index.html
-├── about.html
-├── calendar.html
-├── sponsorships.html
-├── contact.html
-├── join.html
-├── members.html
-├── styles.css
-└── assets/logo.png
-```
-
-Copy `examples/demo-club/` as a starting template and give your AI coding agent `docs/HTML_GUIDELINES.md` + `AGENTS.md`.
-
----
-
 ## Migrating Existing Members (Using an LLM + Admin API)
 
 ClubRoster intentionally omits a brittle CSV importer UI. Instead:
 1. Export your existing members CSV from your current club platform.
 2. In ClubRoster `/admin → API Keys`, create a temporary key (e.g., `"Member Migration"`).
-3. Inspect the OpenAPI spec at `https://yourclub.org/api/openapi.json` (specifically `POST /api/v1/admin/members`, which is **idempotent by email** — safe to re-run).
-4. Have an LLM write a 30-line Node/Python script to read your exported CSV and `POST` each active/expired member (including custom fields and expiration dates) with header `X-API-Key: cr_live_...`.
+3. Inspect the OpenAPI spec at `https://yourclub.org/api/openapi.json` — specifically `POST /api/v1/admin/members` (which is **idempotent by email** — safe to re-run).
+4. Have an LLM write a 30-line Node/Python script to read your CSV and `POST` each member (`email`, `firstName`, `lastName`, `status`, `expiresAt`, `role`, `customFields`, and **`waiverAcceptedAt`** if they already signed a waiver — omitting `waiverAcceptedAt` will mark them `NEEDS WAIVER` on `/coach`).
 5. Revoke the temporary API key once migration is verified.

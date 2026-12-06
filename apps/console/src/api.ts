@@ -34,6 +34,7 @@ export interface SessionEvent {
   capacity: number | null;
   priceCents: number;
   membershipRequired: boolean;
+  seriesId?: string | null;
   confirmedCount: number;
   checkedInCount: number;
 }

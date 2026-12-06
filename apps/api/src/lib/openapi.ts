@@ -22,9 +22,10 @@ export function buildOpenApiSpec(config: AppConfig) {
         get: { tags: ["system"], summary: "Health check and club metadata" },
       },
       "/api/v1/settings": {
-        get: { tags: ["system"], summary: "Get public club site settings" },
+        get: { tags: ["system"], summary: "Get public club site settings (categories, waiver, custom fields, contact department labels, donations)" },
       },
       "/api/v1/admin/settings": {
+        get: { tags: ["admin"], summary: "Get full club site settings including contact recipient emails (admin only)" },
         patch: { tags: ["admin"], summary: "Update club site settings (admin only)" },
       },
       "/api/v1/auth/magic-link": {
@@ -95,18 +96,33 @@ export function buildOpenApiSpec(config: AppConfig) {
       "/api/v1/admin/export/members": {
         get: { tags: ["admin"], summary: "Export member roster as JSON or CSV" },
       },
+      "/api/v1/admin/member-types": {
+        get: { tags: ["admin"], summary: "List all membership tiers including inactive (admin)" },
+        post: { tags: ["admin"], summary: "Create a membership tier with billing interval and optional fixed expiry (admin)" },
+      },
+      "/api/v1/admin/member-types/{id}": {
+        patch: { tags: ["admin"], summary: "Update a membership tier (admin)" },
+        delete: { tags: ["admin"], summary: "Delete a membership tier (admin)" },
+      },
+      "/api/v1/admin/mailing-lists": {
+        post: { tags: ["admin"], summary: "Create a club mailing list (admin)" },
+      },
+      "/api/v1/admin/mailing-lists/{id}": {
+        patch: { tags: ["admin"], summary: "Update a club mailing list (admin)" },
+        delete: { tags: ["admin"], summary: "Delete a club mailing list (admin)" },
+      },
       "/api/v1/admin/audit-logs": {
         get: { tags: ["admin"], summary: "List recent audit log entries" },
       },
       "/api/v1/events": {
         get: { tags: ["events"], summary: "List upcoming sessions with spot counts (redacted when signed out)" },
-        post: { tags: ["events"], summary: "Create a club session/event (coach/admin)" },
+        post: { tags: ["events"], summary: "Create a single session or recurring series (weekly/biweekly/monthly) (coach/admin)" },
       },
       "/api/v1/events/calendar.ics": {
         get: { tags: ["events"], summary: "Subscribeable iCalendar (.ics) feed" },
       },
       "/api/v1/events/{id}": {
-        delete: { tags: ["events"], summary: "Cancel an event (admin)" },
+        delete: { tags: ["events"], summary: "Cancel a single event or entire future series (?scope=series) (admin)" },
       },
       "/api/v1/events/{id}/register": {
         post: { tags: ["events"], summary: "Register for a session (instant free or Stripe/mock checkout)" },
@@ -123,6 +139,9 @@ export function buildOpenApiSpec(config: AppConfig) {
       },
       "/api/v1/billing/join": {
         post: { tags: ["billing"], summary: "Join or renew club membership with waiver and Stripe Checkout" },
+      },
+      "/api/v1/billing/donate": {
+        post: { tags: ["billing"], summary: "Create a nonprofit club donation checkout session (Stripe or mock)" },
       },
       "/api/v1/billing/portal": {
         post: { tags: ["billing"], summary: "Create Stripe Customer Portal session" },

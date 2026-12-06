@@ -6,6 +6,7 @@ export const SCHEMA_STATEMENTS: string[] = [
     description TEXT NOT NULL DEFAULT '',
     price_cents INTEGER NOT NULL DEFAULT 0,
     billing_interval TEXT NOT NULL DEFAULT 'year',
+    fixed_expires_at INTEGER,
     stripe_price_id TEXT,
     active INTEGER NOT NULL DEFAULT 1,
     created_at INTEGER NOT NULL
@@ -94,10 +95,12 @@ export const SCHEMA_STATEMENTS: string[] = [
     price_cents INTEGER NOT NULL DEFAULT 0,
     membership_required INTEGER NOT NULL DEFAULT 1,
     coach_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+    series_id TEXT,
     canceled_at INTEGER,
     created_at INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS events_starts_at_idx ON events(starts_at)`,
+  `CREATE INDEX IF NOT EXISTS events_series_idx ON events(series_id)`,
 
   `CREATE TABLE IF NOT EXISTS event_registrations (
     id TEXT PRIMARY KEY,
@@ -232,4 +235,10 @@ export const SCHEMA_STATEMENTS: string[] = [
     created_at INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS webauthn_challenges_exp_idx ON webauthn_challenges(expires_at)`,
+];
+
+export const IDEMPOTENT_ALTER_STATEMENTS: string[] = [
+  `ALTER TABLE member_types ADD COLUMN fixed_expires_at INTEGER`,
+  `ALTER TABLE events ADD COLUMN series_id TEXT`,
+  `CREATE INDEX IF NOT EXISTS events_series_idx ON events(series_id)`,
 ];

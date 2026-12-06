@@ -1,6 +1,6 @@
 import type { Hono } from "hono";
 import { desc, eq } from "drizzle-orm";
-import { JoinCheckoutSchema } from "@clubroster/shared";
+import { DonateCheckoutSchema, JoinCheckoutSchema } from "@clubroster/shared";
 import type { Database } from "../../db/index.js";
 import type { AppConfig } from "../../config.js";
 import type { BillingProvider } from "../../lib/stripe.js";
@@ -23,6 +23,22 @@ import {
 } from "../../lib/auth-context.js";
 import { ensureDefaultMailingSubscriptions } from "../members/routes.js";
 import { logAudit } from "../../lib/audit.js";
+
+export function computeMembershipExpiry(
+  now: Date,
+  memberType?: { billingInterval?: string | null; fixedExpiresAt?: Date | null } | null,
+): Date {
+  if (memberType?.fixedExpiresAt && memberType.fixedExpiresAt.getTime() > now.getTime()) {
+    return new Date(memberType.fixedExpiresAt.getTime());
+  }
+  const expiresAt = new Date(now.getTime());
+  if (memberType?.billingInterval === "month") {
+    expiresAt.setMonth(expiresAt.getMonth() + 1);
+  } else {
+    expiresAt.setFullYear(expiresAt.getFullYear() + 1);
+  }
+  return expiresAt;
+}
 
 async function fulfillCheckoutSession(
   deps: { db: Database; config: AppConfig; emailSender: EmailSender },
@@ -61,7 +77,22 @@ async function fulfillCheckoutSession(
 
   if (tx.type === "membership" && tx.userId) {
     const now = new Date();
-    const expiresAt = new Date(now.getTime() + 1000 * 60 * 60 * 24 * 365);
+    const [memRow] = await db
+      .select({ memberTypeId: memberships.memberTypeId })
+      .from(memberships)
+      .where(eq(memberships.userId, tx.userId))
+      .limit(1);
+    const [mt] = memRow?.memberTypeId
+      ? await db
+          .select({
+            billingInterval: memberTypes.billingInterval,
+            fixedExpiresAt: memberTypes.fixedExpiresAt,
+          })
+          .from(memberTypes)
+          .where(eq(memberTypes.id, memRow.memberTypeId))
+          .limit(1)
+      : [];
+    const expiresAt = computeMembershipExpiry(now, mt);
     await db
       .update(memberships)
       .set({
@@ -109,6 +140,19 @@ async function fulfillCheckoutSession(
           });
         }
       }
+    }
+  } else if (tx.type === "donation") {
+    const [donor] = tx.userId
+      ? await db.select().from(users).where(eq(users.id, tx.userId)).limit(1)
+      : [];
+    if (donor) {
+      const amt = `$${(tx.amountCents / 100).toFixed(2)}`;
+      await emailSender.send({
+        to: donor.email,
+        subject: `Thank you for supporting ${config.CLUB_NAME}!`,
+        html: `<p>Hi ${donor.firstName},</p><p>Thank you for your generous donation of <strong>${amt}</strong> to <strong>${config.CLUB_NAME}</strong>.</p>`,
+        text: `Hi ${donor.firstName},\n\nThank you for your generous donation of ${amt} to ${config.CLUB_NAME}.`,
+      });
     }
   }
 
@@ -185,7 +229,7 @@ export function registerBillingRoutes(
 
     const isFreeTier = memberType.priceCents === 0;
     const now = new Date();
-    const nextYear = new Date(now.getTime() + 1000 * 60 * 60 * 24 * 365);
+    const computedExpiry = computeMembershipExpiry(now, memberType);
 
     await db
       .insert(memberships)
@@ -194,13 +238,14 @@ export function registerBillingRoutes(
         memberTypeId: memberType.id,
         status: isFreeTier ? "active" : "pending",
         startsAt: isFreeTier ? now : null,
-        expiresAt: isFreeTier ? nextYear : null,
+        expiresAt: isFreeTier ? computedExpiry : null,
       })
       .onConflictDoUpdate({
         target: memberships.userId,
         set: {
           memberTypeId: memberType.id,
           status: isFreeTier ? "active" : "pending",
+          ...(isFreeTier ? { startsAt: now, expiresAt: computedExpiry } : {}),
           updatedAt: now,
         },
       });
@@ -211,6 +256,7 @@ export function registerBillingRoutes(
         {
           ok: true,
           status: "active",
+          expiresAt: computedExpiry.toISOString(),
           checkoutUrl: null,
         },
         201,
@@ -244,6 +290,61 @@ export function registerBillingRoutes(
       status: "pending",
       stripeSessionId: checkout.sessionId,
       description: `Membership: ${memberType.name}`,
+    });
+
+    return c.json(
+      {
+        ok: true,
+        status: "pending_payment",
+        checkoutUrl: checkout.checkoutUrl,
+        checkoutMode: checkout.mode,
+        sessionId: checkout.sessionId,
+      },
+      201,
+    );
+  });
+
+  app.post("/api/v1/billing/donate", async (c) => {
+    const body = await readJsonBody(c);
+    const parsed = DonateCheckoutSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: "Invalid donation request", details: parsed.error.flatten() }, 400);
+    }
+    const data = parsed.data;
+    const actor = c.get("actor");
+
+    const [matchedUser] = actor
+      ? [{ id: actor.userId }]
+      : await db.select({ id: users.id }).from(users).where(eq(users.email, data.email)).limit(1);
+
+    const successUrl = data.successUrl ?? `${config.APP_URL}/?donated=1`;
+    const cancelUrl = data.cancelUrl ?? `${config.APP_URL}/`;
+
+    const checkout = await billing.createDonationCheckout({
+      email: data.email,
+      amountCents: data.amountCents,
+      donorName: data.name,
+      note: data.note,
+      metadata: {
+        kind: "donation",
+        email: data.email,
+        ...(data.name ? { donorName: data.name } : {}),
+        ...(data.note ? { note: data.note } : {}),
+      },
+      successUrl,
+      cancelUrl,
+    });
+
+    const descParts = [`Donation${data.name ? ` from ${data.name}` : ""}`];
+    if (data.note) descParts.push(data.note);
+
+    await db.insert(transactions).values({
+      userId: matchedUser?.id ?? null,
+      type: "donation",
+      amountCents: data.amountCents,
+      status: "pending",
+      stripeSessionId: checkout.sessionId,
+      description: descParts.join(" — "),
     });
 
     return c.json(

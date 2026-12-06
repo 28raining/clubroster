@@ -1,6 +1,6 @@
 {
-  "name": "clubroster",
-  "version": "0.2.0",
+  "name": "clubroster-monorepo",
+  "version": "0.3.0",
   "private": true,
   "description": "Open-source, self-hosted club management for the modern agent era.",
   "license": "MIT",
@@ -8,10 +8,11 @@
   "scripts": {
     "dev:api": "pnpm --filter @clubroster/api dev",
     "dev:console": "pnpm --filter @clubroster/console dev",
-    "dev:cf": "pnpm build:cf && pnpm --filter @clubroster/api exec wrangler dev -c ../../wrangler.jsonc",
+    "dev:cf": "pnpm build:cf && pnpm --filter @clubroster/api exec wrangler dev -c \"../../${WRANGLER_CONFIG:-wrangler.jsonc}\"",
     "build": "pnpm --filter @clubroster/shared build && pnpm --filter @clubroster/sdk build && pnpm --filter @clubroster/console build && pnpm --filter @clubroster/api build",
     "build:cf": "pnpm build && node scripts/prepare-cf-assets.mjs",
-    "deploy:cf": "pnpm build:cf && pnpm --filter @clubroster/api exec wrangler deploy -c ../../wrangler.jsonc",
+    "build:pkg": "pnpm build && node scripts/build-package.mjs",
+    "deploy:cf": "pnpm build:cf && pnpm --filter @clubroster/api exec wrangler deploy -c \"../../${WRANGLER_CONFIG:-wrangler.jsonc}\"",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm --filter @clubroster/api test",
     "db:migrate": "pnpm --filter @clubroster/api db:migrate",

@@ -32,6 +32,7 @@ export interface ClubEvent {
   capacity: number | null;
   priceCents: number;
   membershipRequired: boolean;
+  seriesId?: string | null;
   coachName: string | null;
   confirmedCount: number | null;
   waitlistedCount: number | null;
@@ -47,6 +48,19 @@ export interface MemberType {
   description: string;
   priceCents: number;
   billingInterval: string;
+  fixedExpiresAt?: string | null;
+}
+
+export interface ClubPublicSettings {
+  enableCoachCheckin: boolean;
+  eventCategories: Array<{ slug: string; label: string; color?: string }>;
+  waiverVersion: string;
+  waiverText: string;
+  customProfileFields: Array<{ key: string; label: string; placeholder?: string; required?: boolean }>;
+  contactRecipients: Array<{ id: string; label: string }>;
+  donationsEnabled: boolean;
+  donationSuggestedAmountsCents: number[];
+  donationNote: string;
 }
 
 export interface AnnouncementItem {
@@ -79,6 +93,7 @@ export interface PasskeyItem {
 export class ClubRosterClient {
   private baseUrl: string;
   private cachedAuth: { authenticated: boolean; user: ClubUser | null } | null = null;
+  private cachedSettings: ClubPublicSettings | null = null;
   private listeners = new Set<() => void>();
 
   constructor(baseUrl = "") {
@@ -117,6 +132,13 @@ export class ClubRosterClient {
       "/api/v1/auth/me",
     );
     return this.cachedAuth;
+  }
+
+  async getSettings(force = false): Promise<ClubPublicSettings> {
+    if (!force && this.cachedSettings) return this.cachedSettings;
+    const data = await this.request<{ settings: ClubPublicSettings }>("/api/v1/settings");
+    this.cachedSettings = data.settings;
+    return this.cachedSettings;
   }
 
   async requestMagicLink(email: string, redirectTo = window.location.pathname) {
@@ -233,6 +255,7 @@ export class ClubRosterClient {
     phone?: string;
     memberTypeSlug: string;
     waiverAccepted: true;
+    waiverVersion?: string;
     customFields?: Record<string, string>;
   }) {
     return this.request<{ ok: boolean; status: string; checkoutUrl: string | null }>(
@@ -243,6 +266,25 @@ export class ClubRosterClient {
           ...payload,
           successUrl: `${window.location.origin}/members.html?joined=1`,
           cancelUrl: `${window.location.origin}/join.html`,
+        }),
+      },
+    );
+  }
+
+  async donate(payload: {
+    amountCents: number;
+    email: string;
+    name?: string;
+    note?: string;
+  }) {
+    return this.request<{ ok: boolean; status: string; checkoutUrl: string }>(
+      "/api/v1/billing/donate",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          ...payload,
+          successUrl: `${window.location.origin}${window.location.pathname}?donated=1`,
+          cancelUrl: `${window.location.origin}${window.location.pathname}`,
         }),
       },
     );
@@ -302,6 +344,7 @@ export class ClubRosterClient {
     email: string;
     subject: string;
     message: string;
+    recipientId?: string;
   }) {
     return this.request<{ ok: boolean; message: string }>("/api/v1/comms/contact", {
       method: "POST",

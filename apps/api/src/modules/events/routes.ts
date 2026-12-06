@@ -71,6 +71,7 @@ export function registerEventRoutes(
         priceCents: events.priceCents,
         membershipRequired: events.membershipRequired,
         coachId: events.coachId,
+        seriesId: events.seriesId,
         coachFirstName: users.firstName,
         coachLastName: users.lastName,
       })
@@ -132,6 +133,7 @@ export function registerEventRoutes(
           capacity: null,
           priceCents: ev.priceCents,
           membershipRequired: ev.membershipRequired,
+          seriesId: ev.seriesId,
           coachName: null,
           confirmedCount: null,
           waitlistedCount: null,
@@ -152,6 +154,7 @@ export function registerEventRoutes(
         capacity: ev.capacity,
         priceCents: ev.priceCents,
         membershipRequired: ev.membershipRequired,
+        seriesId: ev.seriesId,
         coachName: ev.coachFirstName ? `${ev.coachFirstName} ${ev.coachLastName}` : null,
         confirmedCount: counts.confirmed,
         waitlistedCount: counts.waitlisted,
@@ -221,31 +224,60 @@ export function registerEventRoutes(
       return c.json({ error: "endsAt must be after startsAt" }, 400);
     }
 
-    const [created] = await db
-      .insert(events)
-      .values({
+    const durationMs = endsAt.getTime() - startsAt.getTime();
+    const totalCount = data.recurrence ? data.recurrence.count : 1;
+    const seriesId = data.recurrence ? crypto.randomUUID() : null;
+    const coachId = data.coachId ?? (actor.viaApiKey ? null : actor.userId);
+
+    const rowsToInsert = [];
+    for (let i = 0; i < totalCount; i += 1) {
+      const occStart = new Date(startsAt.getTime());
+      if (data.recurrence?.frequency === "weekly") {
+        occStart.setDate(occStart.getDate() + i * 7);
+      } else if (data.recurrence?.frequency === "biweekly") {
+        occStart.setDate(occStart.getDate() + i * 14);
+      } else if (data.recurrence?.frequency === "monthly") {
+        occStart.setMonth(occStart.getMonth() + i);
+      }
+      const occEnd = new Date(occStart.getTime() + durationMs);
+      rowsToInsert.push({
         title: data.title,
         description: data.description,
         category: data.category,
         location: data.location,
-        startsAt,
-        endsAt,
+        startsAt: occStart,
+        endsAt: occEnd,
         capacity: data.capacity ?? null,
         priceCents: data.priceCents,
         membershipRequired: data.membershipRequired,
-        coachId: data.coachId ?? (actor.viaApiKey ? null : actor.userId),
-      })
-      .returning();
+        coachId,
+        seriesId,
+      });
+    }
+
+    const createdRows = await db.insert(events).values(rowsToInsert).returning();
+    const created = createdRows[0];
 
     await logAudit(db, {
       actorUserId: actor.viaApiKey ? null : actor.userId,
-      action: "event.created",
+      action: data.recurrence ? "event.series_created" : "event.created",
       targetType: "event",
       targetId: created.id,
-      metadata: { title: created.title, priceCents: created.priceCents },
+      metadata: {
+        title: created.title,
+        priceCents: created.priceCents,
+        count: createdRows.length,
+        seriesId,
+      },
     });
 
-    return c.json({ event: created }, 201);
+    return c.json(
+      {
+        event: created,
+        ...(createdRows.length > 1 ? { events: createdRows, seriesId } : {}),
+      },
+      201,
+    );
   });
 
   app.delete("/api/v1/events/:id", async (c) => {
@@ -253,23 +285,39 @@ export function registerEventRoutes(
     if ("error" in auth) return auth.error;
     const { actor } = auth;
     const id = c.req.param("id");
+    const scope = c.req.query("scope");
 
-    const [updated] = await db
-      .update(events)
-      .set({ canceledAt: new Date() })
-      .where(eq(events.id, id))
-      .returning();
+    const [target] = await db.select().from(events).where(eq(events.id, id)).limit(1);
+    if (!target) return c.json({ error: "Event not found" }, 404);
 
-    if (!updated) return c.json({ error: "Event not found" }, 404);
+    const now = new Date();
+    let canceledCount = 1;
+    if (scope === "series" && target.seriesId) {
+      const canceledRows = await db
+        .update(events)
+        .set({ canceledAt: now })
+        .where(
+          and(
+            eq(events.seriesId, target.seriesId),
+            gte(events.startsAt, target.startsAt),
+            isNull(events.canceledAt),
+          ),
+        )
+        .returning();
+      canceledCount = canceledRows.length;
+    } else {
+      await db.update(events).set({ canceledAt: now }).where(eq(events.id, id));
+    }
 
     await logAudit(db, {
       actorUserId: actor.viaApiKey ? null : actor.userId,
-      action: "event.canceled",
+      action: scope === "series" ? "event.series_canceled" : "event.canceled",
       targetType: "event",
       targetId: id,
+      metadata: { canceledCount, seriesId: target.seriesId },
     });
 
-    return c.json({ ok: true });
+    return c.json({ ok: true, canceledCount });
   });
 
   // Session Registration (Free or Paid via Stripe Checkout / Mock Checkout)

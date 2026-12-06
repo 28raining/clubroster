@@ -15,25 +15,36 @@ In the **Members** tab, you can:
 - Manually add or update a member, change a member's role (**Member**, **Coach**, or **Admin**), or adjust expiration dates.
 - Click **Export CSV** (or JSON) anytime to download a complete backup spreadsheet of your club roster.
 
-## 3. Scheduling Workouts & Paid Clinics
-In the **Events** tab:
-- Create free recurring workouts (e.g., Masters Swim, Group Rides, Track Nights) or paid sessions/clinics (e.g., an Open-Water Clinic with a $25 fee).
+## 3. Scheduling Workouts, Recurring Series & Paid Clinics
+In the **Sessions & Calendar** tab:
+- Create one-off events or **recurring weekly, biweekly, or monthly series** (up to 52 sessions at once) for regular swims, track nights, group rides, socials, races, or board meetings.
+- Cancel a single session or cancel all future sessions in a series in one click.
 - Set optional capacity limits — free sessions automatically open a waitlist when full and promote the next waitlisted athlete if someone unregisters.
 - All sessions are **membership-gated** by default so only active members can register, and session times, locations, and rosters stay hidden from visitors who aren't signed in.
 
-## 4. Sending Full-Body Club Announcements
+## 4. Managing Membership Tiers & Mailing Lists
+In the **Tiers & Lists** tab:
+- Create, edit, or hide **Membership Tiers** (annual, monthly, one-time, free trials, or seasonal tiers with a fixed calendar expiration date) — no technical setup required.
+- Create or remove **Mailing Lists** (e.g., Masters Swim, Weekend Rides, Volunteers) and choose whether new members are subscribed automatically.
+
+## 5. Sending Full-Body Club Announcements
 In the **Announcements** tab:
 - Write your announcement (supports headings, bold text, bullet lists, and links).
 - Choose your audience: **All Active Members**, **Expired Members** (great for renewal reminders), a specific **Mailing List** (e.g., Masters Swim or Bike & Run), or **Event Attendees**.
 - ClubRoster delivers the **entire message directly inside the email** so members never have to click through to read it, and automatically skips bounced email addresses and respects one-click unsubscribes.
 
-## 5. Site Settings (Coach Check-In Toggle)
-In **Site Settings**:
-- Turn **Enable Coach Deck Check-In** on or off depending on whether your coaches actively check athletes in at workouts. When turned off, check-in buttons are hidden on `/coach` while coaches can still view rosters and add walk-ups.
+## 6. Site Settings (Check-Ins, Waiver, Custom Fields, Contact Departments & Donations)
+In **Site Settings**, your board can customize:
+- **Coach Deck Check-In:** Turn check-in buttons on or off on `/coach`.
+- **Liability Waiver:** Update your club's waiver text and version number shown on the Join page.
+- **Calendar Categories:** Add or remove event categories (such as Social, Race, Volunteer, Board, or Training Programs).
+- **Custom Member Profile Fields:** Choose which extra fields to collect during sign-up and in the Members Area (e.g., Emergency Contact, Federation #, Jersey Size).
+- **Contact Form Recipients:** Route Contact Us messages to different board officers or coaches via a department dropdown without exposing their email addresses publicly.
+- **Club Donations:** Turn nonprofit donations on or off, set suggested amounts, and customize your tax-deductible note.
 
-## 6. Payments & Backups
-- **Payments:** The **Transactions** tab lists membership dues and paid session charges processed through Stripe. Refunds, receipts, and nonprofit billing settings are managed in your club's Stripe Dashboard.
+## 7. Payments & Backups
+- **Payments:** The **Money** tab lists membership dues, paid session charges, and club donations processed through Stripe. Refunds, receipts, and nonprofit billing settings are managed in your club's Stripe Dashboard.
 - **Backups:** Your member database is backed up automatically (30-day point-in-time recovery on Cloudflare, or automated nightly encrypted backups when self-hosted), and you can download a fresh CSV export from `/admin` whenever you like.
 
-## 7. Migrating From a Previous Platform (API Keys)
+## 8. Migrating From a Previous Platform (API Keys)
 In the **API Keys** tab, you can generate a temporary key so a technical volunteer (or an AI assistant like Claude Code, Codex, or Antigravity) can import your club's existing member spreadsheet safely. Revoke the key once the import is verified.

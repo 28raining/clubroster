@@ -1,6 +1,13 @@
 import type { Hono } from "hono";
 import { and, asc, desc, eq } from "drizzle-orm";
-import { BounceWebhookSchema, ContactFormSchema, CreateAnnouncementSchema } from "@clubroster/shared";
+import {
+  BounceWebhookSchema,
+  ContactFormSchema,
+  CreateAnnouncementSchema,
+  CreateMailingListSchema,
+  UpdateMailingListSchema,
+} from "@clubroster/shared";
+import { getClubSettings } from "../../lib/settings.js";
 import type { Database } from "../../db/index.js";
 import type { AppConfig } from "../../config.js";
 import type { EmailSender } from "../../lib/email.js";
@@ -291,24 +298,34 @@ export function registerCommsRoutes(
         400,
       );
     }
-    const { name, email, subject, message } = parsed.data;
-    const recipient = config.EMAIL_REPLY_TO ?? config.EMAIL_FROM;
+    const { name, email, subject, message, recipientId } = parsed.data;
+    let recipient = config.EMAIL_REPLY_TO ?? config.EMAIL_FROM;
+    let recipientLabel: string | null = null;
+    if (recipientId) {
+      const settings = await getClubSettings(db);
+      const matched = settings.contactRecipients.find((r) => r.id === recipientId);
+      if (matched) {
+        recipient = matched.email;
+        recipientLabel = matched.label;
+      }
+    }
     const escape = (s: string) =>
       s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
     await deps.emailSender.send({
       to: recipient,
       replyTo: email,
-      subject: `[Contact Us] ${subject}`,
+      subject: recipientLabel ? `[Contact Us — ${recipientLabel}] ${subject}` : `[Contact Us] ${subject}`,
       html: `
         <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;max-width:600px;margin:0 auto;padding:20px;">
           <h2 style="margin:0 0 12px;color:#0f172a;">New Contact Us Message — ${escape(config.CLUB_NAME)}</h2>
+          ${recipientLabel ? `<p style="margin:0 0 6px;color:#475569;"><strong>Department:</strong> ${escape(recipientLabel)}</p>` : ""}
           <p style="margin:0 0 6px;color:#475569;"><strong>From:</strong> ${escape(name)} (&lt;${escape(email)}&gt;)</p>
           <p style="margin:0 0 16px;color:#475569;"><strong>Subject:</strong> ${escape(subject)}</p>
           <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:16px;white-space:pre-wrap;line-height:1.6;color:#1e293b;">${escape(message)}</div>
         </div>
       `,
-      text: `Contact Us message for ${config.CLUB_NAME}\nFrom: ${name} <${email}>\nSubject: ${subject}\n\n${message}`,
+      text: `Contact Us message for ${config.CLUB_NAME}${recipientLabel ? ` (${recipientLabel})` : ""}\nFrom: ${name} <${email}>\nSubject: ${subject}\n\n${message}`,
     });
 
     return c.json(
@@ -384,6 +401,105 @@ export function registerCommsRoutes(
       .limit(1);
 
     return c.json({ announcement: refreshed ?? created }, 201);
+  });
+
+  app.post("/api/v1/admin/mailing-lists", async (c) => {
+    const auth = requireRole(c, ["admin"]);
+    if ("error" in auth) return auth.error;
+    const { actor } = auth;
+
+    const body = await readJsonBody(c);
+    const parsed = CreateMailingListSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: "Invalid mailing list", details: parsed.error.flatten() }, 400);
+    }
+    const data = parsed.data;
+
+    const [existing] = await db
+      .select({ id: mailingLists.id })
+      .from(mailingLists)
+      .where(eq(mailingLists.slug, data.slug))
+      .limit(1);
+    if (existing) {
+      return c.json({ error: `A mailing list with slug "${data.slug}" already exists.` }, 409);
+    }
+
+    const [created] = await db
+      .insert(mailingLists)
+      .values({
+        slug: data.slug,
+        name: data.name,
+        description: data.description,
+        defaultSubscribed: data.defaultSubscribed,
+      })
+      .returning();
+
+    await logAudit(db, {
+      actorUserId: actor.viaApiKey ? null : actor.userId,
+      action: "mailing_list.created",
+      targetType: "mailing_list",
+      targetId: created.id,
+      metadata: { slug: created.slug },
+    });
+
+    return c.json({ list: created }, 201);
+  });
+
+  app.patch("/api/v1/admin/mailing-lists/:id", async (c) => {
+    const auth = requireRole(c, ["admin"]);
+    if ("error" in auth) return auth.error;
+    const { actor } = auth;
+    const id = c.req.param("id");
+
+    const body = await readJsonBody(c);
+    const parsed = UpdateMailingListSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: "Invalid mailing list update", details: parsed.error.flatten() }, 400);
+    }
+
+    const patch: Record<string, unknown> = {};
+    if (parsed.data.name !== undefined) patch.name = parsed.data.name;
+    if (parsed.data.description !== undefined) patch.description = parsed.data.description;
+    if (parsed.data.defaultSubscribed !== undefined) {
+      patch.defaultSubscribed = parsed.data.defaultSubscribed;
+    }
+
+    const [updated] = await db
+      .update(mailingLists)
+      .set(patch)
+      .where(eq(mailingLists.id, id))
+      .returning();
+    if (!updated) return c.json({ error: "Mailing list not found" }, 404);
+
+    await logAudit(db, {
+      actorUserId: actor.viaApiKey ? null : actor.userId,
+      action: "mailing_list.updated",
+      targetType: "mailing_list",
+      targetId: id,
+      metadata: patch,
+    });
+
+    return c.json({ list: updated });
+  });
+
+  app.delete("/api/v1/admin/mailing-lists/:id", async (c) => {
+    const auth = requireRole(c, ["admin"]);
+    if ("error" in auth) return auth.error;
+    const { actor } = auth;
+    const id = c.req.param("id");
+
+    const [deleted] = await db.delete(mailingLists).where(eq(mailingLists.id, id)).returning();
+    if (!deleted) return c.json({ error: "Mailing list not found" }, 404);
+
+    await logAudit(db, {
+      actorUserId: actor.viaApiKey ? null : actor.userId,
+      action: "mailing_list.deleted",
+      targetType: "mailing_list",
+      targetId: id,
+      metadata: { slug: deleted.slug },
+    });
+
+    return c.json({ ok: true });
   });
 
   // Email bounce webhook (flags undeliverable member emails automatically)
