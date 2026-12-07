@@ -6,11 +6,11 @@
   "type": "module",
   "repository": {
     "type": "git",
-    "url": "https://github.com/28raining/clubroster.git"
+    "url": "git+https://github.com/28raining/clubroster.git"
   },
   "homepage": "https://github.com/28raining/clubroster",
   "bin": {
-    "clubroster": "./bin/clubroster.mjs"
+    "clubroster": "bin/clubroster.mjs"
   },
   "exports": {
     "./worker": "./dist/worker.js"

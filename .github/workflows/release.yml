@@ -1,4 +1,4 @@
-name: Release ClubRoster (npm + GHCR + GitHub Release)
+name: Release ClubRoster (npm OIDC + GHCR + GitHub Release)
 
 on:
   push:
@@ -8,6 +8,7 @@ on:
 permissions:
   contents: write
   packages: write
+  id-token: write
 
 jobs:
   verify-and-publish:
@@ -19,8 +20,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
-          registry-url: "https://registry.npmjs.org"
+          node-version: 24
           cache: "pnpm"
 
       - run: pnpm install --frozen-lockfile
@@ -29,15 +29,14 @@ jobs:
       - run: pnpm test
       - run: pnpm build:pkg
 
-      - name: Publish clubroster to npm
+      - name: Publish clubroster to npm via OIDC Trusted Publishing
         working-directory: packages/clubroster
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN || secrets.NPM }}
         run: |
-          if [ -n "$NODE_AUTH_TOKEN" ]; then
-            npm publish --access public
+          PKG_VER=$(node -p "require('./package.json').version")
+          if npm view "clubroster@${PKG_VER}" version >/dev/null 2>&1; then
+            echo "clubroster@${PKG_VER} is already published on npm — skipping publish."
           else
-            echo "Skipping npm publish (neither NPM_TOKEN nor NPM secret is set)."
+            npm publish --access public
           fi
 
       - name: Log in to GitHub Container Registry
