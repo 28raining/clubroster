@@ -55,6 +55,10 @@ For the **simplest, lowest-maintenance setup**, you only need **two accounts** �
 | **Club Web Address (Domain)** | **Cloudflare** *(~$10/year for `yourclub.org`)* | Keep your current registrar (GoDaddy, Namecheap, Porkbun, etc.) | Gives your club its own web address and branded email sender |
 | **Credit Card Payments** | **Stripe** *(~2.9% + 30¢ per charge; nonprofit discounts available)* | — *(built natively for Stripe)* | Collects membership dues, paid clinics, promo codes, receipts, and card updates |
 
+**How many members does this support?** There are **no per-member fees and no member caps** in ClubRoster. Even Cloudflare's **free tier** (5 GB database storage and 100,000 daily visits) can easily hold **tens of thousands of members** and years of workout history — so for almost every sports club, **email volume is the only real limit**:
+- **Completely Free ($0/month):** Pair Cloudflare's free hosting/database with a free email tier (such as Resend's 3,000 free emails/month) to run a club of **hundreds of members** at $0/month (for example, 300–500 members receiving a weekly club email).
+- **Simplest Paid Setup (~$5/month):** Cloudflare's $5/month plan keeps everything under one roof and includes 3,000 emails/month ($0.35 per 1,000 extra) — so even a **2,000-member club** sending weekly announcements stays around **$6–$7/month total**.
+
 ---
 
 ## For Technical Volunteers & Developers
