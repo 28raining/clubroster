@@ -347,6 +347,7 @@ export const ClubSettingsSchema = z.object({
   donationNote: z.string().max(500),
   privacy: ClubPrivacySettingsSchema,
   pageVisibilityRules: z.array(PageVisibilityRuleSchema).max(50),
+  monthlyEmailLimit: z.number().int().min(100).max(10000000).default(3000),
 });
 export type ClubSettings = z.infer<typeof ClubSettingsSchema>;
 
@@ -356,7 +357,10 @@ export interface PublicMemberCommunityLinks {
 }
 
 export interface PublicClubSettings
-  extends Omit<ClubSettings, "contactRecipients" | "slackWebhooks" | "memberCommunityLinks"> {
+  extends Omit<
+    ClubSettings,
+    "contactRecipients" | "slackWebhooks" | "memberCommunityLinks" | "monthlyEmailLimit"
+  > {
   contactRecipients: Array<{ id: string; label: string }>;
   memberCommunityLinks?: PublicMemberCommunityLinks;
 }

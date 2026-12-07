@@ -650,7 +650,8 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
 
     const inboxHtml = await inject({ method: "GET", url: "/dev-inbox" });
     expect(inboxHtml.statusCode).toBe(200);
-    expect(inboxHtml.body).toContain("Demo Email Inbox");
+    expect(inboxHtml.body).toContain("The Demo Club Email Inbox");
+    expect(inboxHtml.body).toContain("Back to The Demo Club");
   });
 
   it("supports end-to-end WebAuthn passkey registration, login, replay protection, and deletion", async () => {
@@ -1669,5 +1670,126 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
         .getSentMemory()
         .some((m) => m.to === "admin@thedemoclub.org" && m.subject.includes("[Test]")),
     ).toBe(true);
+  });
+
+  it("brands /dev-inbox dynamically, signals Cloudflare email fallbacks, returns full OTP user payloads, and exposes /api/v1/admin/usage", async () => {
+    // 1. /dev-inbox uses CLUB_NAME dynamically (never hardcoded Demo Club)
+    let failCloudflare = true;
+    const cfConfig = loadConfig({
+      NODE_ENV: "production",
+      APP_URL: "https://bayareatri.org",
+      CLUB_NAME: "Bay Area Tri Club",
+      CLUB_DOMAIN: "bayareatri.org",
+      EMAIL_PROVIDER: "cloudflare",
+      EMAIL_FROM: "Bay Area Tri Club <noreply@bayareatri.org>",
+      ENABLE_DEV_INBOX: "true",
+      SESSION_SECRET: "test-session-secret-1234567890",
+      JWT_SECRET: "test-jwt-secret-1234567890",
+    });
+
+    const cfBuilt = createClubRosterApp({
+      db: testDb,
+      config: cfConfig,
+      cfEmailBinding: {
+        async send() {
+          if (failCloudflare) {
+            throw new Error("Sending domain not verified");
+          }
+          return { messageId: "cf_live_ok_1" };
+        },
+      },
+    });
+
+    const cfReq = async (method: string, url: string, payload?: unknown, cookie?: string) => {
+      const headers = new Headers();
+      if (cookie) headers.set("cookie", cookie);
+      if (payload !== undefined) headers.set("content-type", "application/json");
+      return cfBuilt.app.request(`http://localhost:3000${url}`, {
+        method,
+        headers,
+        body: payload !== undefined ? JSON.stringify(payload) : undefined,
+      });
+    };
+
+    const inboxPage = await cfReq("GET", "/dev-inbox");
+    expect(inboxPage.status).toBe(200);
+    const inboxHtml = await inboxPage.text();
+    expect(inboxHtml).toContain("Bay Area Tri Club Email Inbox");
+    expect(inboxHtml).toContain("Back to Bay Area Tri Club");
+    expect(inboxHtml).not.toContain("Back to Demo Club");
+
+    // 2. When Cloudflare Email Sending fails with ENABLE_DEV_INBOX=true, magic-link surfaces fallbackToDevInbox + /dev-inbox
+    const mlFallbackRes = await cfReq("POST", "/api/v1/auth/magic-link", {
+      email: "admin@thedemoclub.org",
+    });
+    expect(mlFallbackRes.status).toBe(200);
+    const mlFallbackJson = (await mlFallbackRes.json()) as {
+      ok: boolean;
+      message: string;
+      fallbackToDevInbox?: boolean;
+      devInboxUrl?: string;
+      fallbackReason?: string;
+    };
+    expect(mlFallbackJson.fallbackToDevInbox).toBe(true);
+    expect(mlFallbackJson.devInboxUrl).toBe("/dev-inbox");
+    expect(mlFallbackJson.message).toContain("bayareatri.org");
+    expect(mlFallbackJson.fallbackReason).toContain("Sending domain not verified");
+
+    // 3. Verify 6-digit OTP returns full user shape (including membershipStatus) & /auth/me sets Cache-Control: no-store
+    const sentMsg = cfBuilt.emailSender.getSentMemory().find((m) => m.to === "admin@thedemoclub.org");
+    const code = sentMsg?.text.match(/6-digit code:\s*(\d{6})/)?.[1];
+    expect(code).toBeTruthy();
+
+    const verifyRes = await cfReq("POST", "/api/v1/auth/verify-code", {
+      email: "admin@thedemoclub.org",
+      code,
+    });
+    expect(verifyRes.status).toBe(200);
+    const verifyJson = (await verifyRes.json()) as {
+      ok: boolean;
+      user: { role: string; membershipStatus: string };
+    };
+    expect(verifyJson.user.role).toBe("admin");
+    expect(verifyJson.user.membershipStatus).toBe("active");
+    const cfAdminCookie = (verifyRes.headers.get("set-cookie") ?? "").split(";")[0];
+
+    const meRes = await cfReq("GET", "/api/v1/auth/me", undefined, cfAdminCookie);
+    expect(meRes.headers.get("cache-control")).toBe("no-store");
+
+    // 4. GET /api/v1/admin/usage reports recent Cloudflare fallback + monthly email counts + D1 record counts
+    const usageFailRes = await cfReq("GET", "/api/v1/admin/usage", undefined, cfAdminCookie);
+    expect(usageFailRes.status).toBe(200);
+    const usageFail = (await usageFailRes.json()) as {
+      email: { sentThisMonth: number; authEmailsThisMonth: number; monthlyLimit: number };
+      emailHealth: { hasRecentFallback: boolean; recentFallbackCount: number; lastFallbackReason: string | null };
+      database: { members: number; activeMembers: number; events: number; announcements: number };
+      cloudflare: { configured: boolean };
+    };
+    expect(usageFail.emailHealth.hasRecentFallback).toBe(true);
+    expect(usageFail.emailHealth.recentFallbackCount).toBeGreaterThanOrEqual(1);
+    expect(usageFail.emailHealth.lastFallbackReason).toContain("Sending domain not verified");
+    expect(usageFail.email.sentThisMonth).toBeGreaterThan(0);
+    expect(usageFail.email.authEmailsThisMonth).toBeGreaterThan(0);
+    expect(usageFail.email.monthlyLimit).toBe(3000);
+    expect(usageFail.database.members).toBeGreaterThan(0);
+    expect(usageFail.database.activeMembers).toBeGreaterThan(0);
+    expect(usageFail.cloudflare.configured).toBe(false);
+
+    // 5. Once Cloudflare Email Sending succeeds, fallback flag clears automatically
+    failCloudflare = false;
+    const mlLiveRes = await cfReq("POST", "/api/v1/auth/magic-link", {
+      email: "admin@thedemoclub.org",
+    });
+    expect(mlLiveRes.status).toBe(200);
+    const mlLiveJson = (await mlLiveRes.json()) as { fallbackToDevInbox?: boolean };
+    expect(mlLiveJson.fallbackToDevInbox).toBeUndefined();
+
+    const usageOkRes = await cfReq("GET", "/api/v1/admin/usage", undefined, cfAdminCookie);
+    expect(usageOkRes.status).toBe(200);
+    const usageOk = (await usageOkRes.json()) as {
+      emailHealth: { hasRecentFallback: boolean; lastSuccessAt: string | null };
+    };
+    expect(usageOk.emailHealth.hasRecentFallback).toBe(false);
+    expect(usageOk.emailHealth.lastSuccessAt).toBeTruthy();
   });
 });

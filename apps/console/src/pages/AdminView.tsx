@@ -102,10 +102,52 @@ interface MailingListRecord {
 interface AnnouncementRecord {
   id: string;
   subject: string;
-  bodyHtml: string;
+  bodyMarkdown?: string | null;
+  bodyHtml: string | null;
   audienceType: string;
   recipientCount: number;
   sentAt: string | null;
+}
+
+interface UsageReport {
+  billingMonth: string;
+  periodStart: string;
+  email: {
+    sentThisMonth: number;
+    announcementEmailsThisMonth: number;
+    authEmailsThisMonth: number;
+    monthlyLimit: number;
+    percentUsed: number;
+    warning: boolean;
+  };
+  emailHealth: {
+    provider: string;
+    emailFrom: string;
+    devInboxEnabled: boolean;
+    hasRecentFallback: boolean;
+    recentFallbackCount: number;
+    lastFallbackAt: string | null;
+    lastFallbackReason: string | null;
+    lastSuccessAt: string | null;
+  };
+  database: {
+    members: number;
+    activeMembers: number;
+    events: number;
+    announcements: number;
+    transactions: number;
+    registrations: number;
+  };
+  cloudflare: {
+    configured: boolean;
+    periodStart?: string;
+    workersRequestsThisMonth?: number | null;
+    d1ReadQueriesThisMonth?: number | null;
+    d1WriteQueriesThisMonth?: number | null;
+    d1RowsReadThisMonth?: number | null;
+    d1RowsWrittenThisMonth?: number | null;
+    error?: string;
+  };
 }
 
 interface TransactionRecord {
@@ -170,6 +212,7 @@ interface FullClubSettings {
   donationNote: string;
   privacy: PrivacySettings;
   pageVisibilityRules: PageVisibilityRule[];
+  monthlyEmailLimit: number;
 }
 
 const DEFAULT_ADMIN_SETTINGS: FullClubSettings = {
@@ -210,25 +253,49 @@ const DEFAULT_ADMIN_SETTINGS: FullClubSettings = {
     publicShowAnnouncementBodies: false,
   },
   pageVisibilityRules: [],
+  monthlyEmailLimit: 3000,
 };
+
+function BusySpinner() {
+  return <span className="spinner" aria-hidden="true" />;
+}
 
 export function AdminView() {
   const [tab, setTab] = useState<
-    "members" | "roles" | "events" | "comms" | "tiers" | "money" | "apikeys" | "settings"
+    "members" | "roles" | "events" | "comms" | "tiers" | "money" | "usage" | "apikeys" | "settings"
   >("members");
   const [initialLoading, setInitialLoading] = useState(true);
+  const [busyKeys, setBusyKeys] = useState<Record<string, boolean>>({});
   const [counts, setCounts] = useState<Record<string, number>>({ active: 0, pending: 0, expired: 0 });
   const [members, setMembers] = useState<AdminMember[]>([]);
   const [clubRoles, setClubRoles] = useState<ClubRoleRecord[]>([]);
   const [memberTypes, setMemberTypes] = useState<MemberTypeRecord[]>([]);
   const [events, setEvents] = useState<SessionEvent[]>([]);
   const [announcements, setAnnouncements] = useState<AnnouncementRecord[]>([]);
+  const [expandedAnnIds, setExpandedAnnIds] = useState<Record<string, boolean>>({});
   const [transactions, setTransactions] = useState<TransactionRecord[]>([]);
   const [apiKeys, setApiKeys] = useState<ApiKeyRecord[]>([]);
   const [lists, setLists] = useState<MailingListRecord[]>([]);
   const [settings, setSettings] = useState<FullClubSettings>(DEFAULT_ADMIN_SETTINGS);
+  const [usage, setUsage] = useState<UsageReport | null>(null);
+  const [monthlyLimitInput, setMonthlyLimitInput] = useState("3000");
   const [statusMsg, setStatusMsg] = useState("");
   const [error, setError] = useState("");
+
+  const isBusy = (key: string) => Boolean(busyKeys[key]);
+  const runAction = async (key: string, fn: () => Promise<void>) => {
+    if (busyKeys[key]) return;
+    setBusyKeys((prev) => ({ ...prev, [key]: true }));
+    try {
+      await fn();
+    } finally {
+      setBusyKeys((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+    }
+  };
 
   // Club Role / Board Position creation state
   const [roleTitle, setRoleTitle] = useState("");
@@ -315,7 +382,7 @@ export function AdminView() {
 
   const loadAll = async () => {
     try {
-      const [mData, rData, mtData, eData, aData, tData, kData, lData, sData] = await Promise.all([
+      const [mData, rData, mtData, eData, aData, tData, kData, lData, sData, uData] = await Promise.all([
         apiFetch<{ counts: Record<string, number>; members: AdminMember[] }>("/api/v1/admin/members"),
         apiFetch<{ roles: ClubRoleRecord[] }>("/api/v1/admin/roles"),
         apiFetch<{ memberTypes: MemberTypeRecord[] }>("/api/v1/admin/member-types"),
@@ -325,6 +392,7 @@ export function AdminView() {
         apiFetch<{ apiKeys: ApiKeyRecord[] }>("/api/v1/auth/api-keys"),
         apiFetch<{ lists: MailingListRecord[] }>("/api/v1/comms/lists"),
         apiFetch<{ settings: FullClubSettings }>("/api/v1/admin/settings"),
+        apiFetch<UsageReport>("/api/v1/admin/usage").catch(() => null),
       ]);
       setCounts(mData.counts);
       setMembers(mData.members);
@@ -339,9 +407,11 @@ export function AdminView() {
         setAnnListSlug(lData.lists[0].slug);
       }
       setSettings(sData.settings);
+      setMonthlyLimitInput(String(sData.settings.monthlyEmailLimit ?? 3000));
       setDonationAmountsText(
         sData.settings.donationSuggestedAmountsCents.map((c) => Math.round(c / 100)).join(", "),
       );
+      if (uData) setUsage(uData);
       setError("");
     } catch (err) {
       setError((err as Error).message);
@@ -356,146 +426,177 @@ export function AdminView() {
 
   const handleUpsertMember = async (e: React.FormEvent) => {
     e.preventDefault();
-    try {
-      await apiFetch("/api/v1/admin/members", {
-        method: "POST",
-        body: JSON.stringify({
-          email: mEmail,
-          firstName: mFirst,
-          lastName: mLast,
-          role: mRole,
-          status: mStatus,
-        }),
-      });
-      setMEmail("");
-      setMFirst("");
-      setMLast("");
-      setStatusMsg("Member saved.");
-      await loadAll();
-    } catch (err) {
-      setError((err as Error).message);
-    }
+    await runAction("member:upsert", async () => {
+      try {
+        await apiFetch("/api/v1/admin/members", {
+          method: "POST",
+          body: JSON.stringify({
+            email: mEmail,
+            firstName: mFirst,
+            lastName: mLast,
+            role: mRole,
+            status: mStatus,
+          }),
+        });
+        setMEmail("");
+        setMFirst("");
+        setMLast("");
+        setStatusMsg("Member saved.");
+        await loadAll();
+      } catch (err) {
+        setError((err as Error).message);
+      }
+    });
   };
 
   const toggleMemberStatus = async (m: AdminMember) => {
-    const next = m.membershipStatus === "active" ? "expired" : "active";
-    await apiFetch(`/api/v1/admin/members/${m.id}`, {
-      method: "PATCH",
-      body: JSON.stringify({ status: next }),
+    await runAction(`member:status:${m.id}`, async () => {
+      try {
+        const next = m.membershipStatus === "active" ? "expired" : "active";
+        await apiFetch(`/api/v1/admin/members/${m.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ status: next }),
+        });
+        setStatusMsg(`Updated ${m.firstName} ${m.lastName} to ${next}.`);
+        await loadAll();
+      } catch (err) {
+        setError((err as Error).message);
+      }
     });
-    await loadAll();
   };
 
   const changeMemberAccessRole = async (m: AdminMember, nextRole: "member" | "coach" | "admin") => {
-    try {
-      await apiFetch(`/api/v1/admin/members/${m.id}`, {
-        method: "PATCH",
-        body: JSON.stringify({ role: nextRole }),
-      });
-      setStatusMsg(`Updated ${m.firstName} ${m.lastName} to ${nextRole}.`);
-      setError("");
-      await loadAll();
-    } catch (err) {
-      setError((err as Error).message);
-    }
+    await runAction(`member:role:${m.id}`, async () => {
+      try {
+        await apiFetch(`/api/v1/admin/members/${m.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ role: nextRole }),
+        });
+        setStatusMsg(`Updated ${m.firstName} ${m.lastName} to ${nextRole}.`);
+        setError("");
+        await loadAll();
+      } catch (err) {
+        setError((err as Error).message);
+      }
+    });
   };
 
   const handleCreateClubRole = async (e: React.FormEvent) => {
     e.preventDefault();
-    try {
-      await apiFetch("/api/v1/admin/roles", {
-        method: "POST",
-        body: JSON.stringify({
-          title: roleTitle.trim(),
-          description: roleDesc.trim(),
-          sortOrder: Number(roleOrder || 0),
-          isPublic: rolePublic,
-          showInContact: roleContact,
-        }),
-      });
-      setRoleTitle("");
-      setRoleDesc("");
-      setStatusMsg("Club role created.");
-      await loadAll();
-    } catch (err) {
-      setError((err as Error).message);
-    }
+    await runAction("role:create", async () => {
+      try {
+        await apiFetch("/api/v1/admin/roles", {
+          method: "POST",
+          body: JSON.stringify({
+            title: roleTitle.trim(),
+            description: roleDesc.trim(),
+            sortOrder: Number(roleOrder || 0),
+            isPublic: rolePublic,
+            showInContact: roleContact,
+          }),
+        });
+        setRoleTitle("");
+        setRoleDesc("");
+        setStatusMsg("Club role created.");
+        await loadAll();
+      } catch (err) {
+        setError((err as Error).message);
+      }
+    });
   };
 
-  const updateRoleMembers = async (role: ClubRoleRecord, nextUserIds: string[], msg: string) => {
-    try {
-      await apiFetch(`/api/v1/admin/roles/${role.id}`, {
-        method: "PATCH",
-        body: JSON.stringify({ userIds: nextUserIds }),
-      });
-      setStatusMsg(msg);
-      await loadAll();
-    } catch (err) {
-      setError((err as Error).message);
-    }
+  const updateRoleMembers = async (
+    role: ClubRoleRecord,
+    nextUserIds: string[],
+    msg: string,
+    actionKey = `role:members:${role.id}`,
+  ) => {
+    await runAction(actionKey, async () => {
+      try {
+        await apiFetch(`/api/v1/admin/roles/${role.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ userIds: nextUserIds }),
+        });
+        setStatusMsg(msg);
+        await loadAll();
+      } catch (err) {
+        setError((err as Error).message);
+      }
+    });
   };
 
-  const patchClubRole = async (role: ClubRoleRecord, patch: Record<string, unknown>, msg: string) => {
-    try {
-      await apiFetch(`/api/v1/admin/roles/${role.id}`, {
-        method: "PATCH",
-        body: JSON.stringify(patch),
-      });
-      setStatusMsg(msg);
-      await loadAll();
-    } catch (err) {
-      setError((err as Error).message);
-    }
+  const patchClubRole = async (
+    role: ClubRoleRecord,
+    patch: Record<string, unknown>,
+    msg: string,
+    actionKey: string,
+  ) => {
+    await runAction(actionKey, async () => {
+      try {
+        await apiFetch(`/api/v1/admin/roles/${role.id}`, {
+          method: "PATCH",
+          body: JSON.stringify(patch),
+        });
+        setStatusMsg(msg);
+        await loadAll();
+      } catch (err) {
+        setError((err as Error).message);
+      }
+    });
   };
 
   const handleDeleteClubRole = async (role: ClubRoleRecord) => {
-    try {
-      await apiFetch(`/api/v1/admin/roles/${role.id}`, { method: "DELETE" });
-      setStatusMsg(`Removed role "${role.title}".`);
-      await loadAll();
-    } catch (err) {
-      setError((err as Error).message);
-    }
+    await runAction(`role:delete:${role.id}`, async () => {
+      try {
+        await apiFetch(`/api/v1/admin/roles/${role.id}`, { method: "DELETE" });
+        setStatusMsg(`Removed role "${role.title}".`);
+        await loadAll();
+      } catch (err) {
+        setError((err as Error).message);
+      }
+    });
   };
 
   const handleCreateEvent = async (e: React.FormEvent) => {
     e.preventDefault();
-    try {
-      const recurrence =
-        evRepeat !== "none"
-          ? { frequency: evRepeat, count: Math.max(2, Math.min(52, Number(evRepeatCount || 4))) }
-          : undefined;
-      const res = await apiFetch<{ events?: SessionEvent[] }>("/api/v1/events", {
-        method: "POST",
-        body: JSON.stringify({
-          title: evTitle,
-          category: evCategory,
-          location: evLocation,
-          startsAt: new Date(evStarts).toISOString(),
-          endsAt: new Date(evEnds).toISOString(),
-          capacity: evCap ? Number(evCap) : null,
-          priceCents: Math.round(Number(evPrice || 0) * 100),
-          membershipRequired: true,
-          description: evDesc,
-          workoutNotes: evWorkout,
-          ...(evPostToSlack ? { postToSlack: true } : {}),
-          ...(recurrence ? { recurrence } : {}),
-        }),
-      });
-      setEvTitle("");
-      setEvDesc("");
-      setEvWorkout("");
-      setEvPostToSlack(false);
-      setEvRepeat("none");
-      setStatusMsg(
-        res.events && res.events.length > 1
-          ? `Created recurring series (${res.events.length} sessions).`
-          : "Session created.",
-      );
-      await loadAll();
-    } catch (err) {
-      setError((err as Error).message);
-    }
+    await runAction("event:create", async () => {
+      try {
+        const recurrence =
+          evRepeat !== "none"
+            ? { frequency: evRepeat, count: Math.max(2, Math.min(52, Number(evRepeatCount || 4))) }
+            : undefined;
+        const res = await apiFetch<{ events?: SessionEvent[] }>("/api/v1/events", {
+          method: "POST",
+          body: JSON.stringify({
+            title: evTitle,
+            category: evCategory,
+            location: evLocation,
+            startsAt: new Date(evStarts).toISOString(),
+            endsAt: new Date(evEnds).toISOString(),
+            capacity: evCap ? Number(evCap) : null,
+            priceCents: Math.round(Number(evPrice || 0) * 100),
+            membershipRequired: true,
+            description: evDesc,
+            workoutNotes: evWorkout,
+            ...(evPostToSlack ? { postToSlack: true } : {}),
+            ...(recurrence ? { recurrence } : {}),
+          }),
+        });
+        setEvTitle("");
+        setEvDesc("");
+        setEvWorkout("");
+        setEvPostToSlack(false);
+        setEvRepeat("none");
+        setStatusMsg(
+          res.events && res.events.length > 1
+            ? `Created recurring series (${res.events.length} sessions).`
+            : "Session created.",
+        );
+        await loadAll();
+      } catch (err) {
+        setError((err as Error).message);
+      }
+    });
   };
 
   const openEditWorkout = (ev: SessionEvent) => {
@@ -540,101 +641,122 @@ export function AdminView() {
   };
 
   const handleTestSlack = async (targetId: string) => {
-    try {
-      const res = await apiFetch<{ ok: boolean; channelLabel: string }>("/api/v1/admin/slack/test", {
-        method: "POST",
-        body: JSON.stringify({ slackTargetId: targetId }),
-      });
-      setStatusMsg(`Sent test Slack message to ${res.channelLabel}!`);
-      setError("");
-    } catch (err) {
-      setError((err as Error).message);
-    }
+    await runAction(`slack:test:${targetId}`, async () => {
+      try {
+        const res = await apiFetch<{ ok: boolean; channelLabel: string }>("/api/v1/admin/slack/test", {
+          method: "POST",
+          body: JSON.stringify({ slackTargetId: targetId }),
+        });
+        setStatusMsg(`Sent test Slack message to ${res.channelLabel}!`);
+        setError("");
+      } catch (err) {
+        setError((err as Error).message);
+      }
+    });
   };
 
   const handleCancelEvent = async (ev: SessionEvent, scope: "single" | "series") => {
-    const qs = scope === "series" ? "?scope=series" : "";
-    try {
-      const res = await apiFetch<{ canceledCount?: number }>(`/api/v1/events/${ev.id}${qs}`, {
-        method: "DELETE",
-      });
-      setStatusMsg(
-        scope === "series"
-          ? `Canceled ${res.canceledCount ?? 1} upcoming sessions in series.`
-          : `Canceled "${ev.title}".`,
-      );
-      await loadAll();
-    } catch (err) {
-      setError((err as Error).message);
-    }
+    await runAction(`event:cancel:${scope}:${ev.id}`, async () => {
+      const qs = scope === "series" ? "?scope=series" : "";
+      try {
+        const res = await apiFetch<{ canceledCount?: number }>(`/api/v1/events/${ev.id}${qs}`, {
+          method: "DELETE",
+        });
+        setStatusMsg(
+          scope === "series"
+            ? `Canceled ${res.canceledCount ?? 1} upcoming sessions in series.`
+            : `Canceled "${ev.title}".`,
+        );
+        await loadAll();
+      } catch (err) {
+        setError((err as Error).message);
+      }
+    });
   };
 
   const handleCreateMemberType = async (e: React.FormEvent) => {
     e.preventDefault();
-    try {
-      await apiFetch("/api/v1/admin/member-types", {
-        method: "POST",
-        body: JSON.stringify({
-          slug: mtSlug.trim().toLowerCase(),
-          name: mtName.trim(),
-          description: mtDesc.trim(),
-          priceCents: Math.round(Number(mtPrice || 0) * 100),
-          billingInterval: mtInterval,
-          fixedExpiresAt: mtFixedExp ? new Date(`${mtFixedExp}T23:59:59Z`).toISOString() : null,
-          availableFrom: mtAvailFrom ? new Date(`${mtAvailFrom}T00:00:00Z`).toISOString() : null,
-          availableUntil: mtAvailUntil ? new Date(`${mtAvailUntil}T23:59:59Z`).toISOString() : null,
-          stripePriceId: mtStripePriceId.trim() || null,
-          active: true,
-        }),
-      });
-      setMtSlug("");
-      setMtName("");
-      setMtDesc("");
-      setMtFixedExp("");
-      setMtAvailFrom("");
-      setMtAvailUntil("");
-      setMtStripePriceId("");
-      setStatusMsg("Membership tier created.");
-      await loadAll();
-    } catch (err) {
-      setError((err as Error).message);
-    }
+    await runAction("tier:create", async () => {
+      try {
+        await apiFetch("/api/v1/admin/member-types", {
+          method: "POST",
+          body: JSON.stringify({
+            slug: mtSlug.trim().toLowerCase(),
+            name: mtName.trim(),
+            description: mtDesc.trim(),
+            priceCents: Math.round(Number(mtPrice || 0) * 100),
+            billingInterval: mtInterval,
+            fixedExpiresAt: mtFixedExp ? new Date(`${mtFixedExp}T23:59:59Z`).toISOString() : null,
+            availableFrom: mtAvailFrom ? new Date(`${mtAvailFrom}T00:00:00Z`).toISOString() : null,
+            availableUntil: mtAvailUntil ? new Date(`${mtAvailUntil}T23:59:59Z`).toISOString() : null,
+            stripePriceId: mtStripePriceId.trim() || null,
+            active: true,
+          }),
+        });
+        setMtSlug("");
+        setMtName("");
+        setMtDesc("");
+        setMtFixedExp("");
+        setMtAvailFrom("");
+        setMtAvailUntil("");
+        setMtStripePriceId("");
+        setStatusMsg("Membership tier created.");
+        await loadAll();
+      } catch (err) {
+        setError((err as Error).message);
+      }
+    });
   };
 
   const toggleMemberTypeActive = async (mt: MemberTypeRecord) => {
-    await apiFetch(`/api/v1/admin/member-types/${mt.id}`, {
-      method: "PATCH",
-      body: JSON.stringify({ active: !mt.active }),
+    await runAction(`tier:toggle:${mt.id}`, async () => {
+      try {
+        await apiFetch(`/api/v1/admin/member-types/${mt.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ active: !mt.active }),
+        });
+        setStatusMsg(`${mt.name} ${mt.active ? "hidden" : "activated"}.`);
+        await loadAll();
+      } catch (err) {
+        setError((err as Error).message);
+      }
     });
-    await loadAll();
   };
 
   const handleCreateMailingList = async (e: React.FormEvent) => {
     e.preventDefault();
-    try {
-      await apiFetch("/api/v1/admin/mailing-lists", {
-        method: "POST",
-        body: JSON.stringify({
-          slug: mlSlug.trim().toLowerCase(),
-          name: mlName.trim(),
-          description: mlDesc.trim(),
-          defaultSubscribed: mlDefaultSub,
-        }),
-      });
-      setMlSlug("");
-      setMlName("");
-      setMlDesc("");
-      setStatusMsg("Mailing list created.");
-      await loadAll();
-    } catch (err) {
-      setError((err as Error).message);
-    }
+    await runAction("list:create", async () => {
+      try {
+        await apiFetch("/api/v1/admin/mailing-lists", {
+          method: "POST",
+          body: JSON.stringify({
+            slug: mlSlug.trim().toLowerCase(),
+            name: mlName.trim(),
+            description: mlDesc.trim(),
+            defaultSubscribed: mlDefaultSub,
+          }),
+        });
+        setMlSlug("");
+        setMlName("");
+        setMlDesc("");
+        setStatusMsg("Mailing list created.");
+        await loadAll();
+      } catch (err) {
+        setError((err as Error).message);
+      }
+    });
   };
 
   const handleDeleteMailingList = async (id: string) => {
-    await apiFetch(`/api/v1/admin/mailing-lists/${id}`, { method: "DELETE" });
-    setStatusMsg("Mailing list removed.");
-    await loadAll();
+    await runAction(`list:delete:${id}`, async () => {
+      try {
+        await apiFetch(`/api/v1/admin/mailing-lists/${id}`, { method: "DELETE" });
+        setStatusMsg("Mailing list removed.");
+        await loadAll();
+      } catch (err) {
+        setError((err as Error).message);
+      }
+    });
   };
 
   const insertEmailSnippet = (before: string, after = "", placeholder = "") => {
@@ -679,55 +801,70 @@ export function AdminView() {
 
   const handleSendAnnouncement = async (e: React.FormEvent) => {
     e.preventDefault();
-    try {
-      await apiFetch("/api/v1/comms/announcements", {
-        method: "POST",
-        body: JSON.stringify({
-          subject: annSubject,
-          bodyMarkdown: annBody,
-          audienceType: annAudience,
-          mailingListSlug: annAudience === "mailing_list" ? annListSlug : undefined,
-          isPublicArchive: true,
-          sendNow: true,
-        }),
-      });
-      setAnnSubject("");
-      setAnnBody("");
-      setEmailPreviewMode("edit");
-      setStatusMsg("Club email queued for delivery!");
-      await loadAll();
-    } catch (err) {
-      setError((err as Error).message);
-    }
+    await runAction("comms:send", async () => {
+      try {
+        await apiFetch("/api/v1/comms/announcements", {
+          method: "POST",
+          body: JSON.stringify({
+            subject: annSubject,
+            bodyMarkdown: annBody,
+            audienceType: annAudience,
+            mailingListSlug: annAudience === "mailing_list" ? annListSlug : undefined,
+            isPublicArchive: true,
+            sendNow: true,
+          }),
+        });
+        setAnnSubject("");
+        setAnnBody("");
+        setEmailPreviewMode("edit");
+        setStatusMsg("Club email queued for delivery!");
+        await loadAll();
+      } catch (err) {
+        setError((err as Error).message);
+      }
+    });
   };
 
   const handleCreateApiKey = async (e: React.FormEvent) => {
     e.preventDefault();
-    try {
-      const res = await apiFetch<{ apiKey: string }>("/api/v1/auth/api-keys", {
-        method: "POST",
-        body: JSON.stringify({ name: newKeyName }),
-      });
-      setCreatedKeySecret(res.apiKey);
-      setNewKeyName("");
-      await loadAll();
-    } catch (err) {
-      setError((err as Error).message);
-    }
+    await runAction("apikey:create", async () => {
+      try {
+        const res = await apiFetch<{ apiKey: string }>("/api/v1/auth/api-keys", {
+          method: "POST",
+          body: JSON.stringify({ name: newKeyName }),
+        });
+        setCreatedKeySecret(res.apiKey);
+        setNewKeyName("");
+        await loadAll();
+      } catch (err) {
+        setError((err as Error).message);
+      }
+    });
   };
 
-  const saveSettingsPatch = async (patch: Partial<FullClubSettings>, successMessage: string) => {
-    try {
-      const res = await apiFetch<{ settings: FullClubSettings }>("/api/v1/admin/settings", {
-        method: "PATCH",
-        body: JSON.stringify(patch),
-      });
-      setSettings(res.settings);
-      setStatusMsg(successMessage);
-      setError("");
-    } catch (err) {
-      setError((err as Error).message);
-    }
+  const saveSettingsPatch = async (
+    patch: Partial<FullClubSettings>,
+    successMessage: string,
+    actionKey = "settings:save",
+  ) => {
+    await runAction(actionKey, async () => {
+      try {
+        const res = await apiFetch<{ settings: FullClubSettings }>("/api/v1/admin/settings", {
+          method: "PATCH",
+          body: JSON.stringify(patch),
+        });
+        setSettings(res.settings);
+        setMonthlyLimitInput(String(res.settings.monthlyEmailLimit ?? 3000));
+        setStatusMsg(successMessage);
+        setError("");
+        if (patch.monthlyEmailLimit !== undefined) {
+          const uData = await apiFetch<UsageReport>("/api/v1/admin/usage").catch(() => null);
+          if (uData) setUsage(uData);
+        }
+      } catch (err) {
+        setError((err as Error).message);
+      }
+    });
   };
 
   if (initialLoading) {
@@ -785,7 +922,49 @@ export function AdminView() {
           <div className="stat-num" style={{ color: "#0284c7" }}>{events.length}</div>
           <div className="stat-label">Upcoming Sessions</div>
         </div>
+        {usage && (
+          <div
+            className="stat-card"
+            style={{
+              cursor: "pointer",
+              borderColor: usage.email.warning || usage.emailHealth.hasRecentFallback ? "#f59e0b" : undefined,
+            }}
+            onClick={() => setTab("usage")}
+          >
+            <div
+              className="stat-num"
+              style={{
+                color: usage.email.percentUsed >= 95 ? "#dc2626" : usage.email.warning ? "#d97706" : "#0f172a",
+                fontSize: 22,
+                paddingTop: 4,
+              }}
+            >
+              {usage.email.sentThisMonth.toLocaleString()} / {usage.email.monthlyLimit.toLocaleString()}
+            </div>
+            <div className="stat-label">Emails This Month ({usage.email.percentUsed}%)</div>
+          </div>
+        )}
       </div>
+
+      {usage?.emailHealth.hasRecentFallback && (
+        <div className="alert-warn" style={{ marginBottom: 14, display: "grid", gap: 6 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+            <strong>
+              Cloudflare Email Sending failed on {usage.emailHealth.recentFallbackCount} recent{" "}
+              {usage.emailHealth.recentFallbackCount === 1 ? "delivery" : "deliveries"} (fell back to /dev-inbox)
+            </strong>
+            <a href="/dev-inbox" target="_blank" rel="noreferrer" className="btn" style={{ padding: "5px 12px", fontSize: 12 }}>
+              Open /dev-inbox &rarr;
+            </a>
+          </div>
+          {usage.emailHealth.lastFallbackReason && (
+            <div style={{ fontSize: 13 }}>{usage.emailHealth.lastFallbackReason}</div>
+          )}
+          <div style={{ fontSize: 12, opacity: 0.9 }}>
+            Once your domain is onboarded onto Cloudflare Email Sending and a real email succeeds, this notice clears automatically.
+          </div>
+        </div>
+      )}
 
       {error && <div className="alert-err" style={{ marginBottom: 12 }}>{error}</div>}
       {statusMsg && <div className="alert-ok" style={{ marginBottom: 12 }}>{statusMsg}</div>}
@@ -799,6 +978,7 @@ export function AdminView() {
             ["comms", "Club Emails"],
             ["tiers", "Tiers & Lists"],
             ["money", "Money"],
+            ["usage", "Usage & Quotas"],
             ["apikeys", "API Keys"],
             ["settings", "Site Settings"],
           ] as const
@@ -813,6 +993,9 @@ export function AdminView() {
             }}
           >
             {label}
+            {id === "usage" && (usage?.email.warning || usage?.emailHealth.hasRecentFallback) && (
+              <span className="badge badge-amber" style={{ marginLeft: 6 }}>!</span>
+            )}
           </button>
         ))}
       </div>
@@ -835,7 +1018,9 @@ export function AdminView() {
                 <option value="pending">Pending</option>
                 <option value="expired">Expired</option>
               </select>
-              <button type="submit" className="btn">Save Member</button>
+              <button type="submit" className="btn" disabled={isBusy("member:upsert")}>
+                {isBusy("member:upsert") ? (<><BusySpinner /> Saving...</>) : "Save Member"}
+              </button>
             </div>
           </form>
 
@@ -868,19 +1053,23 @@ export function AdminView() {
                       {m.emailBounced && <span className="badge badge-red" style={{ marginLeft: 6 }}>Bounced</span>}
                     </td>
                     <td>
-                      <select
-                        className="select"
-                        style={{ padding: "4px 8px", fontSize: 12, width: "auto" }}
-                        value={m.role}
-                        aria-label={`Access level for ${m.firstName} ${m.lastName}`}
-                        onChange={(e) =>
-                          void changeMemberAccessRole(m, e.target.value as "member" | "coach" | "admin")
-                        }
-                      >
-                        <option value="member">Member</option>
-                        <option value="coach">Coach</option>
-                        <option value="admin">Admin</option>
-                      </select>
+                      <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                        <select
+                          className="select"
+                          style={{ padding: "4px 8px", fontSize: 12, width: "auto" }}
+                          value={m.role}
+                          disabled={isBusy(`member:role:${m.id}`)}
+                          aria-label={`Access level for ${m.firstName} ${m.lastName}`}
+                          onChange={(e) =>
+                            void changeMemberAccessRole(m, e.target.value as "member" | "coach" | "admin")
+                          }
+                        >
+                          <option value="member">Member</option>
+                          <option value="coach">Coach</option>
+                          <option value="admin">Admin</option>
+                        </select>
+                        {isBusy(`member:role:${m.id}`) && <BusySpinner />}
+                      </div>
                     </td>
                     <td>
                       <span className={`badge ${m.membershipStatus === "active" ? "badge-green" : "badge-slate"}`}>
@@ -888,8 +1077,14 @@ export function AdminView() {
                       </span>
                     </td>
                     <td>
-                      <button type="button" className="btn btn-outline" style={{ padding: "5px 10px", fontSize: 12 }} onClick={() => void toggleMemberStatus(m)}>
-                        Toggle Active
+                      <button
+                        type="button"
+                        className="btn btn-outline"
+                        style={{ padding: "5px 10px", fontSize: 12 }}
+                        disabled={isBusy(`member:status:${m.id}`)}
+                        onClick={() => void toggleMemberStatus(m)}
+                      >
+                        {isBusy(`member:status:${m.id}`) ? (<><BusySpinner /> Updating...</>) : "Toggle Active"}
                       </button>
                     </td>
                   </tr>
@@ -924,7 +1119,11 @@ export function AdminView() {
                 Include in Contact Us dropdown (<code>&lt;cr-contact&gt;</code>)
               </label>
             </div>
-            <div><button type="submit" className="btn">Create Role</button></div>
+            <div>
+              <button type="submit" className="btn" disabled={isBusy("role:create")}>
+                {isBusy("role:create") ? (<><BusySpinner /> Creating...</>) : "Create Role"}
+              </button>
+            </div>
           </form>
 
           <div className="grid">
@@ -949,37 +1148,54 @@ export function AdminView() {
                         type="button"
                         className="btn btn-outline"
                         style={{ padding: "5px 10px", fontSize: 12 }}
+                        disabled={isBusy(`role:public:${role.id}`)}
                         onClick={() =>
                           void patchClubRole(
                             role,
                             { isPublic: !role.isPublic },
                             `${role.title} ${role.isPublic ? "hidden from" : "shown on"} public board list.`,
+                            `role:public:${role.id}`,
                           )
                         }
                       >
-                        {role.isPublic ? "Hide Public" : "Show Public"}
+                        {isBusy(`role:public:${role.id}`) ? (
+                          <><BusySpinner /> Updating...</>
+                        ) : role.isPublic ? (
+                          "Hide Public"
+                        ) : (
+                          "Show Public"
+                        )}
                       </button>
                       <button
                         type="button"
                         className="btn btn-outline"
                         style={{ padding: "5px 10px", fontSize: 12 }}
+                        disabled={isBusy(`role:contact:${role.id}`)}
                         onClick={() =>
                           void patchClubRole(
                             role,
                             { showInContact: !role.showInContact },
                             `${role.title} ${role.showInContact ? "removed from" : "added to"} Contact Form.`,
+                            `role:contact:${role.id}`,
                           )
                         }
                       >
-                        {role.showInContact ? "Disable Contact" : "Enable Contact"}
+                        {isBusy(`role:contact:${role.id}`) ? (
+                          <><BusySpinner /> Updating...</>
+                        ) : role.showInContact ? (
+                          "Disable Contact"
+                        ) : (
+                          "Enable Contact"
+                        )}
                       </button>
                       <button
                         type="button"
                         className="btn btn-outline"
                         style={{ padding: "5px 10px", fontSize: 12, color: "#b91c1c" }}
+                        disabled={isBusy(`role:delete:${role.id}`)}
                         onClick={() => void handleDeleteClubRole(role)}
                       >
-                        Delete Role
+                        {isBusy(`role:delete:${role.id}`) ? (<><BusySpinner /> Deleting...</>) : "Delete Role"}
                       </button>
                     </div>
                   </div>
@@ -1008,16 +1224,18 @@ export function AdminView() {
                           <button
                             type="button"
                             aria-label={`Remove ${holder.firstName} ${holder.lastName} from ${role.title}`}
+                            disabled={isBusy(`role:remove:${role.id}:${holder.id}`)}
                             style={{ border: "none", background: "none", cursor: "pointer", padding: 0, fontWeight: 700, color: "#64748b" }}
                             onClick={() =>
                               void updateRoleMembers(
                                 role,
                                 role.members.filter((m) => m.id !== holder.id).map((m) => m.id),
                                 `Removed ${holder.firstName} ${holder.lastName} from ${role.title}.`,
+                                `role:remove:${role.id}:${holder.id}`,
                               )
                             }
                           >
-                            &times;
+                            {isBusy(`role:remove:${role.id}:${holder.id}`) ? <BusySpinner /> : <>&times;</>}
                           </button>
                         </span>
                       ))}
@@ -1043,7 +1261,7 @@ export function AdminView() {
                     <button
                       type="button"
                       className="btn btn-outline"
-                      disabled={!pickedId}
+                      disabled={!pickedId || isBusy(`role:assign:${role.id}`)}
                       onClick={() => {
                         if (!pickedId) return;
                         const picked = unassignedMembers.find((m) => m.id === pickedId);
@@ -1052,10 +1270,11 @@ export function AdminView() {
                           role,
                           [...role.members.map((m) => m.id), pickedId],
                           `Assigned ${picked ? `${picked.firstName} ${picked.lastName}` : "member"} to ${role.title}.`,
+                          `role:assign:${role.id}`,
                         );
                       }}
                     >
-                      Assign Member
+                      {isBusy(`role:assign:${role.id}`) ? (<><BusySpinner /> Assigning...</>) : "Assign Member"}
                     </button>
                   </div>
                 </div>
@@ -1109,7 +1328,15 @@ export function AdminView() {
             <textarea className="textarea" rows={2} placeholder="Session description (meeting spot, pace groups, Zwift event link...)" value={evDesc} onChange={(e) => setEvDesc(e.target.value)} />
             <textarea className="textarea" rows={3} placeholder="Workout notes (optional — coaches can also add or update this weekly from /coach)" value={evWorkout} onChange={(e) => setEvWorkout(e.target.value)} />
             <div style={{ display: "flex", gap: 14, alignItems: "center", flexWrap: "wrap" }}>
-              <button type="submit" className="btn">{evRepeat === "none" ? "Create Session" : `Create ${evRepeatCount} Recurring Sessions`}</button>
+              <button type="submit" className="btn" disabled={isBusy("event:create")}>
+                {isBusy("event:create") ? (
+                  <><BusySpinner /> Creating...</>
+                ) : evRepeat === "none" ? (
+                  "Create Session"
+                ) : (
+                  `Create ${evRepeatCount} Recurring Sessions`
+                )}
+              </button>
               {settings.slackWebhooks.length > 0 && (
                 <label style={{ display: "inline-flex", gap: 6, alignItems: "center", fontSize: 14, cursor: "pointer" }}>
                   <input
@@ -1166,18 +1393,20 @@ export function AdminView() {
                           type="button"
                           className="btn btn-outline"
                           style={{ padding: "5px 10px", fontSize: 12 }}
+                          disabled={isBusy(`event:cancel:single:${ev.id}`)}
                           onClick={() => void handleCancelEvent(ev, "single")}
                         >
-                          Cancel
+                          {isBusy(`event:cancel:single:${ev.id}`) ? (<><BusySpinner /> Canceling...</>) : "Cancel"}
                         </button>
                         {ev.seriesId && (
                           <button
                             type="button"
                             className="btn btn-outline"
                             style={{ padding: "5px 10px", fontSize: 12, color: "#b91c1c" }}
+                            disabled={isBusy(`event:cancel:series:${ev.id}`)}
                             onClick={() => void handleCancelEvent(ev, "series")}
                           >
-                            Cancel Series
+                            {isBusy(`event:cancel:series:${ev.id}`) ? (<><BusySpinner /> Canceling...</>) : "Cancel Series"}
                           </button>
                         )}
                       </div>
@@ -1313,14 +1542,16 @@ export function AdminView() {
             )}
 
             <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
-              <button type="submit" className="btn">Send Club Email</button>
+              <button type="submit" className="btn" disabled={isBusy("comms:send")}>
+                {isBusy("comms:send") ? (<><BusySpinner /> Sending...</>) : "Send Club Email"}
+              </button>
               <button
                 type="button"
                 className="btn btn-outline"
                 disabled={sendingTestEmail}
                 onClick={() => void handleSendTestEmail()}
               >
-                {sendingTestEmail ? "Sending Test..." : "Send Test Email to Me"}
+                {sendingTestEmail ? (<><BusySpinner /> Sending Test...</>) : "Send Test Email to Me"}
               </button>
             </div>
           </form>
@@ -1328,17 +1559,66 @@ export function AdminView() {
           <div className="card">
             <h3 style={{ marginTop: 0 }}>Recent Sent Announcements</h3>
             <div className="grid">
-              {announcements.map((a) => (
-                <div key={a.id} style={{ padding: 12, border: "1px solid #e2e8f0", borderRadius: 8 }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
-                    <strong>{a.subject}</strong>
-                    <span className="badge badge-green">{a.recipientCount} delivered</span>
+              {announcements.map((a) => {
+                const isExpanded = Boolean(expandedAnnIds[a.id]);
+                const renderedHtml =
+                  a.bodyHtml?.trim() ||
+                  (a.bodyMarkdown ? renderSimpleEmailPreviewHtml(a.bodyMarkdown) : "");
+                return (
+                  <div key={a.id} style={{ padding: 12, border: "1px solid #e2e8f0", borderRadius: 10 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                      <div>
+                        <strong>{a.subject}</strong>
+                        <div className="muted" style={{ fontSize: 12, marginTop: 3 }}>
+                          Audience: {a.audienceType} &middot; {a.sentAt ? new Date(a.sentAt).toLocaleString() : "Queued"}
+                        </div>
+                      </div>
+                      <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                        <span className="badge badge-green">{a.recipientCount} delivered</span>
+                        <button
+                          type="button"
+                          className="btn btn-outline"
+                          style={{ padding: "4px 10px", fontSize: 12 }}
+                          onClick={() =>
+                            setExpandedAnnIds((prev) => ({ ...prev, [a.id]: !prev[a.id] }))
+                          }
+                        >
+                          {isExpanded ? "Hide Email" : "Preview Email"}
+                        </button>
+                      </div>
+                    </div>
+                    {isExpanded && (
+                      <div
+                        style={{
+                          marginTop: 12,
+                          border: "1px solid #cbd5e1",
+                          borderRadius: 10,
+                          overflow: "hidden",
+                          background: "#ffffff",
+                        }}
+                      >
+                        <div style={{ background: "#0f172a", color: "#fff", padding: "12px 16px" }}>
+                          <div style={{ fontSize: 11, textTransform: "uppercase", color: "#38bdf8", fontWeight: 700 }}>
+                            Sent Email Body
+                          </div>
+                          <div style={{ fontSize: 16, fontWeight: 700, marginTop: 2 }}>{a.subject}</div>
+                        </div>
+                        <div
+                          style={{ padding: 16, fontSize: 15, lineHeight: 1.6, color: "#1e293b", overflowWrap: "anywhere" }}
+                          dangerouslySetInnerHTML={{
+                            __html:
+                              renderedHtml ||
+                              '<span style="color:#94a3b8;">(No email body recorded)</span>',
+                          }}
+                        />
+                      </div>
+                    )}
                   </div>
-                  <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
-                    Audience: {a.audienceType} &middot; {a.sentAt ? new Date(a.sentAt).toLocaleString() : "Queued"}
-                  </div>
-                </div>
-              ))}
+                );
+              })}
+              {announcements.length === 0 && (
+                <div className="muted">No announcements sent yet.</div>
+              )}
             </div>
           </div>
         </div>
@@ -1374,7 +1654,11 @@ export function AdminView() {
               </div>
             </div>
             <input className="input" placeholder="Short description shown on the Join page" value={mtDesc} onChange={(e) => setMtDesc(e.target.value)} />
-            <div><button type="submit" className="btn">Add Membership Tier</button></div>
+            <div>
+              <button type="submit" className="btn" disabled={isBusy("tier:create")}>
+                {isBusy("tier:create") ? (<><BusySpinner /> Adding...</>) : "Add Membership Tier"}
+              </button>
+            </div>
           </form>
 
           <div className="card table-wrap">
@@ -1405,8 +1689,14 @@ export function AdminView() {
                     <td>{mt.fixedExpiresAt ? new Date(mt.fixedExpiresAt).toLocaleDateString() : "Rolling"}</td>
                     <td><span className={`badge ${mt.active ? "badge-green" : "badge-slate"}`}>{mt.active ? "Active" : "Hidden"}</span></td>
                     <td>
-                      <button type="button" className="btn btn-outline" style={{ padding: "5px 10px", fontSize: 12 }} onClick={() => void toggleMemberTypeActive(mt)}>
-                        {mt.active ? "Hide" : "Activate"}
+                      <button
+                        type="button"
+                        className="btn btn-outline"
+                        style={{ padding: "5px 10px", fontSize: 12 }}
+                        disabled={isBusy(`tier:toggle:${mt.id}`)}
+                        onClick={() => void toggleMemberTypeActive(mt)}
+                      >
+                        {isBusy(`tier:toggle:${mt.id}`) ? (<><BusySpinner /> Updating...</>) : mt.active ? "Hide" : "Activate"}
                       </button>
                     </td>
                   </tr>
@@ -1426,7 +1716,11 @@ export function AdminView() {
               <input type="checkbox" checked={mlDefaultSub} onChange={(e) => setMlDefaultSub(e.target.checked)} />
               Auto-subscribe new members to this list
             </label>
-            <div><button type="submit" className="btn">Add Mailing List</button></div>
+            <div>
+              <button type="submit" className="btn" disabled={isBusy("list:create")}>
+                {isBusy("list:create") ? (<><BusySpinner /> Adding...</>) : "Add Mailing List"}
+              </button>
+            </div>
           </form>
 
           <div className="card table-wrap">
@@ -1446,8 +1740,14 @@ export function AdminView() {
                     <td><code>{l.slug}</code></td>
                     <td>{l.defaultSubscribed ? "Yes" : "Opt-in"}</td>
                     <td>
-                      <button type="button" className="btn btn-outline" style={{ padding: "5px 10px", fontSize: 12 }} onClick={() => void handleDeleteMailingList(l.id)}>
-                        Remove
+                      <button
+                        type="button"
+                        className="btn btn-outline"
+                        style={{ padding: "5px 10px", fontSize: 12 }}
+                        disabled={isBusy(`list:delete:${l.id}`)}
+                        onClick={() => void handleDeleteMailingList(l.id)}
+                      >
+                        {isBusy(`list:delete:${l.id}`) ? (<><BusySpinner /> Removing...</>) : "Remove"}
                       </button>
                     </td>
                   </tr>
@@ -1491,6 +1791,192 @@ export function AdminView() {
         </div>
       )}
 
+      {tab === "usage" && (
+        <div className="grid" style={{ maxWidth: 820 }}>
+          <div className="card grid">
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+              <div>
+                <h3 style={{ margin: 0 }}>Monthly Email Quota ({usage?.billingMonth ?? "Current Month"})</h3>
+                <div className="muted" style={{ fontSize: 13 }}>
+                  Tracks club announcements plus member sign-in emails sent this UTC calendar month (Cloudflare Email Sending includes 3,000 emails/mo on the $5 Paid plan).
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn btn-outline"
+                style={{ padding: "6px 12px", fontSize: 12 }}
+                disabled={isBusy("usage:refresh")}
+                onClick={() =>
+                  void runAction("usage:refresh", async () => {
+                    const uData = await apiFetch<UsageReport>("/api/v1/admin/usage");
+                    setUsage(uData);
+                    setStatusMsg("Usage stats refreshed.");
+                  })
+                }
+              >
+                {isBusy("usage:refresh") ? (<><BusySpinner /> Refreshing...</>) : "Refresh"}
+              </button>
+            </div>
+
+            {usage ? (
+              <>
+                {usage.email.warning && (
+                  <div className="alert-warn">
+                    <strong>Approaching monthly email threshold ({usage.email.percentUsed}%):</strong>{" "}
+                    You have sent {usage.email.sentThisMonth.toLocaleString()} of your{" "}
+                    {usage.email.monthlyLimit.toLocaleString()} monthly email threshold.
+                  </div>
+                )}
+
+                <div>
+                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: 14, fontWeight: 700, marginBottom: 6 }}>
+                    <span>
+                      {usage.email.sentThisMonth.toLocaleString()} / {usage.email.monthlyLimit.toLocaleString()} emails sent
+                    </span>
+                    <span>{usage.email.percentUsed}%</span>
+                  </div>
+                  <div className="progress-track">
+                    <div
+                      className={`progress-fill ${usage.email.percentUsed >= 95 ? "danger" : usage.email.warning ? "warn" : ""}`}
+                      style={{ width: `${Math.min(100, Math.max(0, usage.email.percentUsed))}%` }}
+                    />
+                  </div>
+                </div>
+
+                <div className="stats-grid">
+                  <div className="stat-card">
+                    <div className="stat-num" style={{ fontSize: 22 }}>{usage.email.announcementEmailsThisMonth.toLocaleString()}</div>
+                    <div className="stat-label">Club Announcements</div>
+                  </div>
+                  <div className="stat-card">
+                    <div className="stat-num" style={{ fontSize: 22 }}>{usage.email.authEmailsThisMonth.toLocaleString()}</div>
+                    <div className="stat-label">Sign-In Links / Codes</div>
+                  </div>
+                  <div className="stat-card">
+                    <div className="stat-num" style={{ fontSize: 22 }}>{usage.emailHealth.provider}</div>
+                    <div className="stat-label">Email Provider</div>
+                  </div>
+                </div>
+
+                <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", paddingTop: 4 }}>
+                  <label className="muted" style={{ fontSize: 13 }}>Monthly warning threshold:</label>
+                  <input
+                    className="input"
+                    type="number"
+                    min={100}
+                    max={10000000}
+                    style={{ maxWidth: 140 }}
+                    value={monthlyLimitInput}
+                    onChange={(e) => setMonthlyLimitInput(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    disabled={isBusy("settings:email-limit")}
+                    onClick={() => {
+                      const nextLimit = Math.floor(Number(monthlyLimitInput));
+                      if (!Number.isFinite(nextLimit) || nextLimit < 100) {
+                        setError("Monthly email threshold must be at least 100.");
+                        return;
+                      }
+                      void saveSettingsPatch(
+                        { monthlyEmailLimit: nextLimit },
+                        `Monthly email threshold updated to ${nextLimit.toLocaleString()}.`,
+                        "settings:email-limit",
+                      );
+                    }}
+                  >
+                    {isBusy("settings:email-limit") ? (<><BusySpinner /> Saving...</>) : "Save Limit"}
+                  </button>
+                </div>
+
+                <div className="muted" style={{ fontSize: 12 }}>
+                  Sending from <code>{usage.emailHealth.emailFrom}</code>
+                  {usage.emailHealth.lastSuccessAt
+                    ? ` · Last live send: ${new Date(usage.emailHealth.lastSuccessAt).toLocaleString()}`
+                    : ""}
+                  {usage.emailHealth.devInboxEnabled ? (
+                    <>
+                      {" · "}
+                      <a href="/dev-inbox" target="_blank" rel="noreferrer" style={{ color: "#0284c7", fontWeight: 600 }}>
+                        /dev-inbox enabled
+                      </a>
+                    </>
+                  ) : null}
+                </div>
+              </>
+            ) : (
+              <div className="muted">Usage stats are currently unavailable.</div>
+            )}
+          </div>
+
+          <div className="card grid">
+            <h3 style={{ margin: 0 }}>Database Records (D1 / SQLite)</h3>
+            {usage ? (
+              <div className="stats-grid">
+                <div className="stat-card">
+                  <div className="stat-num" style={{ fontSize: 22 }}>{usage.database.members.toLocaleString()}</div>
+                  <div className="stat-label">Total Members ({usage.database.activeMembers.toLocaleString()} active)</div>
+                </div>
+                <div className="stat-card">
+                  <div className="stat-num" style={{ fontSize: 22 }}>{usage.database.events.toLocaleString()}</div>
+                  <div className="stat-label">Events / Sessions</div>
+                </div>
+                <div className="stat-card">
+                  <div className="stat-num" style={{ fontSize: 22 }}>{usage.database.registrations.toLocaleString()}</div>
+                  <div className="stat-label">Event Registrations</div>
+                </div>
+                <div className="stat-card">
+                  <div className="stat-num" style={{ fontSize: 22 }}>{usage.database.announcements.toLocaleString()}</div>
+                  <div className="stat-label">Announcements</div>
+                </div>
+                <div className="stat-card">
+                  <div className="stat-num" style={{ fontSize: 22 }}>{usage.database.transactions.toLocaleString()}</div>
+                  <div className="stat-label">Transactions</div>
+                </div>
+              </div>
+            ) : (
+              <div className="muted">Database counts unavailable.</div>
+            )}
+          </div>
+
+          <div className="card grid">
+            <h3 style={{ margin: 0 }}>Cloudflare Account Headroom (Optional)</h3>
+            {usage?.cloudflare.configured ? (
+              usage.cloudflare.error ? (
+                <div className="alert-warn">{usage.cloudflare.error}</div>
+              ) : (
+                <div className="stats-grid">
+                  <div className="stat-card">
+                    <div className="stat-num" style={{ fontSize: 22 }}>
+                      {(usage.cloudflare.workersRequestsThisMonth ?? 0).toLocaleString()}
+                    </div>
+                    <div className="stat-label">Workers Requests This Month</div>
+                  </div>
+                  <div className="stat-card">
+                    <div className="stat-num" style={{ fontSize: 22 }}>
+                      {(usage.cloudflare.d1RowsReadThisMonth ?? 0).toLocaleString()}
+                    </div>
+                    <div className="stat-label">D1 Rows Read ({(usage.cloudflare.d1ReadQueriesThisMonth ?? 0).toLocaleString()} queries)</div>
+                  </div>
+                  <div className="stat-card">
+                    <div className="stat-num" style={{ fontSize: 22 }}>
+                      {(usage.cloudflare.d1RowsWrittenThisMonth ?? 0).toLocaleString()}
+                    </div>
+                    <div className="stat-label">D1 Rows Written ({(usage.cloudflare.d1WriteQueriesThisMonth ?? 0).toLocaleString()} queries)</div>
+                  </div>
+                </div>
+              )
+            ) : (
+              <div className="muted" style={{ fontSize: 13, lineHeight: 1.55 }}>
+                To see live Cloudflare Workers request counts and D1 read/write usage right here, set optional read-only{" "}
+                <code>CF_ACCOUNT_ID</code> and <code>CF_API_TOKEN</code> (with <strong>Account Analytics:Read</strong> permission) in your Worker secrets or GitHub Actions Secrets.
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {tab === "apikeys" && (
         <div className="grid">
           <form className="card" onSubmit={(e) => void handleCreateApiKey(e)}>
@@ -1507,7 +1993,9 @@ export function AdminView() {
                 onChange={(e) => setNewKeyName(e.target.value)}
                 required
               />
-              <button type="submit" className="btn">Generate API Key</button>
+              <button type="submit" className="btn" disabled={isBusy("apikey:create")}>
+                {isBusy("apikey:create") ? (<><BusySpinner /> Generating...</>) : "Generate API Key"}
+              </button>
             </div>
             {createdKeySecret && (
               <div className="alert-ok" style={{ marginTop: 12 }}>
@@ -1579,17 +2067,22 @@ export function AdminView() {
                 }}
               >
                 <span>{label}</span>
-                <input
-                  type="checkbox"
-                  checked={settings.privacy[key]}
-                  style={{ width: 18, height: 18 }}
-                  onChange={(e) =>
-                    void saveSettingsPatch(
-                      { privacy: { ...settings.privacy, [key]: e.target.checked } },
-                      "Privacy settings updated.",
-                    )
-                  }
-                />
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                  {isBusy(`settings:privacy:${key}`) && <BusySpinner />}
+                  <input
+                    type="checkbox"
+                    checked={settings.privacy[key]}
+                    disabled={isBusy(`settings:privacy:${key}`)}
+                    style={{ width: 18, height: 18 }}
+                    onChange={(e) =>
+                      void saveSettingsPatch(
+                        { privacy: { ...settings.privacy, [key]: e.target.checked } },
+                        "Privacy settings updated.",
+                        `settings:privacy:${key}`,
+                      )
+                    }
+                  />
+                </span>
               </label>
             ))}
           </div>
@@ -1625,6 +2118,7 @@ export function AdminView() {
                   type="button"
                   className="btn btn-outline"
                   style={{ padding: "4px 10px", fontSize: 12 }}
+                  disabled={isBusy(`settings:pagerule:rm:${rule.path}`)}
                   onClick={() =>
                     void saveSettingsPatch(
                       {
@@ -1633,10 +2127,11 @@ export function AdminView() {
                         ),
                       },
                       `Removed rule for ${rule.path}.`,
+                      `settings:pagerule:rm:${rule.path}`,
                     )
                   }
                 >
-                  Remove
+                  {isBusy(`settings:pagerule:rm:${rule.path}`) ? (<><BusySpinner /> Removing...</>) : "Remove"}
                 </button>
               </div>
             ))}
@@ -1663,6 +2158,7 @@ export function AdminView() {
               <button
                 type="button"
                 className="btn btn-outline"
+                disabled={isBusy("settings:pagerule:add")}
                 onClick={() => {
                   const p = newRulePath.trim();
                   if (!p.startsWith("/")) {
@@ -1673,11 +2169,12 @@ export function AdminView() {
                   void saveSettingsPatch(
                     { pageVisibilityRules: [...filtered, { path: p, access: newRuleAccess }] },
                     `Saved visibility rule for ${p}.`,
+                    "settings:pagerule:add",
                   );
                   setNewRulePath("");
                 }}
               >
-                Add Page Rule
+                {isBusy("settings:pagerule:add") ? (<><BusySpinner /> Saving...</>) : "Add Page Rule"}
               </button>
             </div>
           </div>
@@ -1689,24 +2186,44 @@ export function AdminView() {
                 <strong>Enable Coach Deck Check-In</strong>
                 <div className="muted" style={{ fontSize: 13 }}>Show check-in buttons on <code>/coach</code>.</div>
               </div>
-              <input
-                type="checkbox"
-                checked={settings.enableCoachCheckin}
-                style={{ width: 20, height: 20 }}
-                onChange={(e) => void saveSettingsPatch({ enableCoachCheckin: e.target.checked }, "Coach check-in setting saved.")}
-              />
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                {isBusy("settings:checkin") && <BusySpinner />}
+                <input
+                  type="checkbox"
+                  checked={settings.enableCoachCheckin}
+                  disabled={isBusy("settings:checkin")}
+                  style={{ width: 20, height: 20 }}
+                  onChange={(e) =>
+                    void saveSettingsPatch(
+                      { enableCoachCheckin: e.target.checked },
+                      "Coach check-in setting saved.",
+                      "settings:checkin",
+                    )
+                  }
+                />
+              </span>
             </label>
             <label style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 16, padding: "12px 14px", border: "1px solid #e2e8f0", borderRadius: 10, cursor: "pointer" }}>
               <div>
                 <strong>Enable Nonprofit Donations Widget</strong>
                 <div className="muted" style={{ fontSize: 13 }}>Allow donations via <code>&lt;cr-donate&gt;</code>.</div>
               </div>
-              <input
-                type="checkbox"
-                checked={settings.donationsEnabled}
-                style={{ width: 20, height: 20 }}
-                onChange={(e) => void saveSettingsPatch({ donationsEnabled: e.target.checked }, "Donation setting saved.")}
-              />
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                {isBusy("settings:donations-toggle") && <BusySpinner />}
+                <input
+                  type="checkbox"
+                  checked={settings.donationsEnabled}
+                  disabled={isBusy("settings:donations-toggle")}
+                  style={{ width: 20, height: 20 }}
+                  onChange={(e) =>
+                    void saveSettingsPatch(
+                      { donationsEnabled: e.target.checked },
+                      "Donation setting saved.",
+                      "settings:donations-toggle",
+                    )
+                  }
+                />
+              </span>
             </label>
             <div style={{ display: "grid", gap: 10, gridTemplateColumns: "1fr 2fr" }}>
               <input
@@ -1726,6 +2243,7 @@ export function AdminView() {
               <button
                 type="button"
                 className="btn"
+                disabled={isBusy("settings:donations")}
                 onClick={() => {
                   const amounts = donationAmountsText
                     .split(",")
@@ -1737,10 +2255,11 @@ export function AdminView() {
                       ...(amounts.length > 0 ? { donationSuggestedAmountsCents: amounts } : {}),
                     },
                     "Donation details saved.",
+                    "settings:donations",
                   );
                 }}
               >
-                Save Donation Details
+                {isBusy("settings:donations") ? (<><BusySpinner /> Saving...</>) : "Save Donation Details"}
               </button>
             </div>
           </div>
@@ -1763,14 +2282,16 @@ export function AdminView() {
               <button
                 type="button"
                 className="btn"
+                disabled={isBusy("settings:waiver")}
                 onClick={() =>
                   void saveSettingsPatch(
                     { waiverVersion: settings.waiverVersion, waiverText: settings.waiverText },
                     "Waiver updated.",
+                    "settings:waiver",
                   )
                 }
               >
-                Save Waiver
+                {isBusy("settings:waiver") ? (<><BusySpinner /> Saving...</>) : "Save Waiver"}
               </button>
             </div>
           </div>
@@ -1804,6 +2325,7 @@ export function AdminView() {
               <button
                 type="button"
                 className="btn btn-outline"
+                disabled={isBusy("settings:cat:add")}
                 onClick={() => {
                   const slug = newCatSlug.trim().toLowerCase();
                   const label = newCatLabel.trim();
@@ -1811,12 +2333,13 @@ export function AdminView() {
                   void saveSettingsPatch(
                     { eventCategories: [...settings.eventCategories, { slug, label }] },
                     "Category added.",
+                    "settings:cat:add",
                   );
                   setNewCatSlug("");
                   setNewCatLabel("");
                 }}
               >
-                Add Category
+                {isBusy("settings:cat:add") ? (<><BusySpinner /> Adding...</>) : "Add Category"}
               </button>
             </div>
           </div>
@@ -1830,14 +2353,16 @@ export function AdminView() {
                   type="button"
                   className="btn btn-outline"
                   style={{ padding: "4px 10px", fontSize: 12 }}
+                  disabled={isBusy(`settings:field:rm:${f.key}`)}
                   onClick={() =>
                     void saveSettingsPatch(
                       { customProfileFields: settings.customProfileFields.filter((x) => x.key !== f.key) },
                       "Profile field removed.",
+                      `settings:field:rm:${f.key}`,
                     )
                   }
                 >
-                  Remove
+                  {isBusy(`settings:field:rm:${f.key}`) ? (<><BusySpinner /> Removing...</>) : "Remove"}
                 </button>
               </div>
             ))}
@@ -1848,6 +2373,7 @@ export function AdminView() {
               <button
                 type="button"
                 className="btn btn-outline"
+                disabled={isBusy("settings:field:add")}
                 onClick={() => {
                   const key = newFieldKey.trim();
                   const label = newFieldLabel.trim();
@@ -1860,13 +2386,14 @@ export function AdminView() {
                       ],
                     },
                     "Profile field added.",
+                    "settings:field:add",
                   );
                   setNewFieldKey("");
                   setNewFieldLabel("");
                   setNewFieldPlaceholder("");
                 }}
               >
-                Add Field
+                {isBusy("settings:field:add") ? (<><BusySpinner /> Adding...</>) : "Add Field"}
               </button>
             </div>
           </div>
@@ -1883,14 +2410,16 @@ export function AdminView() {
                   type="button"
                   className="btn btn-outline"
                   style={{ padding: "4px 10px", fontSize: 12 }}
+                  disabled={isBusy(`settings:recip:rm:${r.id}`)}
                   onClick={() =>
                     void saveSettingsPatch(
                       { contactRecipients: settings.contactRecipients.filter((x) => x.id !== r.id) },
                       "Contact recipient removed.",
+                      `settings:recip:rm:${r.id}`,
                     )
                   }
                 >
-                  Remove
+                  {isBusy(`settings:recip:rm:${r.id}`) ? (<><BusySpinner /> Removing...</>) : "Remove"}
                 </button>
               </div>
             ))}
@@ -1900,6 +2429,7 @@ export function AdminView() {
               <button
                 type="button"
                 className="btn btn-outline"
+                disabled={isBusy("settings:recip:add")}
                 onClick={() => {
                   const label = newRecipLabel.trim();
                   const email = newRecipEmail.trim().toLowerCase();
@@ -1908,12 +2438,13 @@ export function AdminView() {
                   void saveSettingsPatch(
                     { contactRecipients: [...settings.contactRecipients, { id, label, email }] },
                     "Contact recipient added.",
+                    "settings:recip:add",
                   );
                   setNewRecipLabel("");
                   setNewRecipEmail("");
                 }}
               >
-                Add Recipient
+                {isBusy("settings:recip:add") ? (<><BusySpinner /> Adding...</>) : "Add Recipient"}
               </button>
             </div>
           </div>
@@ -2008,6 +2539,7 @@ export function AdminView() {
               <button
                 type="button"
                 className="btn"
+                disabled={isBusy("settings:community")}
                 onClick={() => {
                   const links = settings.memberCommunityLinks;
                   const slackUrl = links.slackInviteUrl.trim();
@@ -2038,10 +2570,11 @@ export function AdminView() {
                       },
                     },
                     "Members Area community buttons saved.",
+                    "settings:community",
                   );
                 }}
               >
-                Save Community Buttons
+                {isBusy("settings:community") ? (<><BusySpinner /> Saving...</>) : "Save Community Buttons"}
               </button>
             </div>
           </div>
@@ -2094,22 +2627,25 @@ export function AdminView() {
                     type="button"
                     className="btn btn-outline"
                     style={{ padding: "4px 10px", fontSize: 12 }}
+                    disabled={isBusy(`slack:test:${w.id}`)}
                     onClick={() => void handleTestSlack(w.id)}
                   >
-                    Send Test
+                    {isBusy(`slack:test:${w.id}`) ? (<><BusySpinner /> Testing...</>) : "Send Test"}
                   </button>
                   <button
                     type="button"
                     className="btn btn-outline"
                     style={{ padding: "4px 10px", fontSize: 12 }}
+                    disabled={isBusy(`settings:slack:rm:${w.id}`)}
                     onClick={() =>
                       void saveSettingsPatch(
                         { slackWebhooks: settings.slackWebhooks.filter((x) => x.id !== w.id) },
                         "Slack webhook removed.",
+                        `settings:slack:rm:${w.id}`,
                       )
                     }
                   >
-                    Remove
+                    {isBusy(`settings:slack:rm:${w.id}`) ? (<><BusySpinner /> Removing...</>) : "Remove"}
                   </button>
                 </div>
               </div>
@@ -2155,6 +2691,7 @@ export function AdminView() {
                 <button
                   type="button"
                   className="btn btn-outline"
+                  disabled={isBusy("settings:slack:add")}
                   onClick={() => {
                     const label = newSlackLabel.trim();
                     const webhookUrl = newSlackUrl.trim();
@@ -2183,13 +2720,14 @@ export function AdminView() {
                         ],
                       },
                       `Slack webhook "${label}" added.`,
+                      "settings:slack:add",
                     );
                     setNewSlackLabel("");
                     setNewSlackUrl("");
                     setNewSlackCats([]);
                   }}
                 >
-                  Add Slack Webhook
+                  {isBusy("settings:slack:add") ? (<><BusySpinner /> Adding...</>) : "Add Slack Webhook"}
                 </button>
               </div>
             </div>
@@ -2231,7 +2769,7 @@ export function AdminView() {
                   disabled={savingEventEdit}
                   onClick={() => void handleSaveWorkoutEdit(false)}
                 >
-                  Save
+                  {savingEventEdit ? (<><BusySpinner /> Saving...</>) : "Save"}
                 </button>
                 {settings.slackWebhooks.length > 0 && (
                   <>
@@ -2254,7 +2792,13 @@ export function AdminView() {
                       disabled={savingEventEdit}
                       onClick={() => void handleSaveWorkoutEdit(true)}
                     >
-                      {editingEvent.slackPostedAt ? "Save & Re-post to Slack" : "Save & Post to Slack"}
+                      {savingEventEdit ? (
+                        <><BusySpinner /> Posting...</>
+                      ) : editingEvent.slackPostedAt ? (
+                        "Save & Re-post to Slack"
+                      ) : (
+                        "Save & Post to Slack"
+                      )}
                     </button>
                   </>
                 )}

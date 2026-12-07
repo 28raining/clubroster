@@ -179,6 +179,13 @@ export function buildOpenApiSpec(config: AppConfig) {
       "/api/v1/admin/transactions": {
         get: { tags: ["admin"], summary: "List payment transactions (admin)" },
       },
+      "/api/v1/admin/usage": {
+        get: {
+          tags: ["admin"],
+          summary:
+            "Monthly email quota, email delivery health, D1 record counts, and optional Cloudflare account analytics (admin)",
+        },
+      },
       "/api/v1/comms/lists": {
         get: { tags: ["comms"], summary: "List club mailing lists" },
       },

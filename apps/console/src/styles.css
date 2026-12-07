@@ -156,6 +156,35 @@ th { font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: 
 .muted { color: var(--muted); font-size: 14px; }
 .alert-err { background: #fef2f2; color: #991b1b; border: 1px solid #fecaca; padding: 10px 12px; border-radius: 8px; font-size: 14px; }
 .alert-ok { background: #f0fdf4; color: #166534; border: 1px solid #bbf7d0; padding: 10px 12px; border-radius: 8px; font-size: 14px; }
+.alert-warn { background: #fffbeb; color: #92400e; border: 1px solid #fcd34d; padding: 12px 14px; border-radius: 10px; font-size: 14px; }
+@keyframes cr-spin {
+  to { transform: rotate(360deg); }
+}
+.spinner {
+  display: inline-block;
+  width: 13px;
+  height: 13px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: cr-spin 0.65s linear infinite;
+  flex-shrink: 0;
+}
+.progress-track {
+  width: 100%;
+  height: 12px;
+  background: #e2e8f0;
+  border-radius: 999px;
+  overflow: hidden;
+}
+.progress-fill {
+  height: 100%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+.progress-fill.warn { background: var(--amber); }
+.progress-fill.danger { background: var(--red); }
 @keyframes cr-shimmer {
   0% { background-position: 200% 0; }
   100% { background-position: -200% 0; }

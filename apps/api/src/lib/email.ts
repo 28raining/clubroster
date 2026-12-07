@@ -1,8 +1,8 @@
-import { desc, notInArray } from "drizzle-orm";
+import { desc, eq, notInArray } from "drizzle-orm";
 import { marked } from "marked";
 import type { AppConfig } from "../config.js";
 import type { Database } from "../db/index.js";
-import { devEmails } from "../db/schema.js";
+import { clubSettings, devEmails } from "../db/schema.js";
 
 export interface OutgoingEmail {
   to: string;
@@ -18,8 +18,25 @@ export interface SentEmailRecord extends OutgoingEmail {
   sentAt: string;
 }
 
+export interface EmailSendResult {
+  messageId: string;
+  fallbackUsed?: boolean;
+  fallbackReason?: string;
+}
+
+export interface EmailHealthStatus {
+  provider: string;
+  emailFrom: string;
+  devInboxEnabled: boolean;
+  hasRecentFallback: boolean;
+  recentFallbackCount: number;
+  lastFallbackAt: string | null;
+  lastFallbackReason: string | null;
+  lastSuccessAt: string | null;
+}
+
 export interface EmailSender {
-  send(msg: OutgoingEmail): Promise<{ messageId: string }>;
+  send(msg: OutgoingEmail): Promise<EmailSendResult>;
   getSentMemory(): SentEmailRecord[];
   clearMemory(): void;
 }
@@ -149,6 +166,49 @@ export function renderAnnouncementEmail(params: {
   return { html, text: textParts.join("\n") };
 }
 
+const EMAIL_STATUS_KEY = "email_status";
+
+interface StoredEmailStatus {
+  hasRecentFallback?: boolean;
+  recentFallbackCount?: number;
+  lastFallbackAt?: string | null;
+  lastFallbackReason?: string | null;
+  lastSuccessAt?: string | null;
+}
+
+export async function getEmailHealthStatus(
+  db: Database,
+  config: AppConfig,
+): Promise<EmailHealthStatus> {
+  const devInboxEnabled =
+    config.NODE_ENV !== "production" || config.DEMO_MODE || config.ENABLE_DEV_INBOX;
+  let stored: StoredEmailStatus = {};
+  try {
+    const [row] = await db
+      .select()
+      .from(clubSettings)
+      .where(eq(clubSettings.key, EMAIL_STATUS_KEY))
+      .limit(1);
+    if (row?.value && typeof row.value === "object") {
+      stored = row.value as StoredEmailStatus;
+    }
+  } catch {
+    // Table may not exist during partial test setups
+  }
+
+  return {
+    provider: config.EMAIL_PROVIDER,
+    emailFrom: config.EMAIL_FROM,
+    devInboxEnabled,
+    hasRecentFallback: Boolean(stored.hasRecentFallback) && config.EMAIL_PROVIDER === "cloudflare",
+    recentFallbackCount: typeof stored.recentFallbackCount === "number" ? stored.recentFallbackCount : 0,
+    lastFallbackAt: typeof stored.lastFallbackAt === "string" ? stored.lastFallbackAt : null,
+    lastFallbackReason:
+      typeof stored.lastFallbackReason === "string" ? stored.lastFallbackReason : null,
+    lastSuccessAt: typeof stored.lastSuccessAt === "string" ? stored.lastSuccessAt : null,
+  };
+}
+
 export function createEmailSender(
   config: AppConfig,
   options?: {
@@ -164,6 +224,54 @@ export function createEmailSender(
       config.ENABLE_DEV_INBOX ||
       config.EMAIL_PROVIDER === "console" ||
       config.EMAIL_PROVIDER === "memory");
+
+  const recordEmailStatus = async (update: {
+    ok: boolean;
+    fallbackReason?: string;
+  }) => {
+    if (!options?.db) return;
+    try {
+      const [existing] = await options.db
+        .select()
+        .from(clubSettings)
+        .where(eq(clubSettings.key, EMAIL_STATUS_KEY))
+        .limit(1);
+      const prev = (existing?.value as StoredEmailStatus | undefined) ?? {};
+      const nowIso = new Date().toISOString();
+      const next: StoredEmailStatus = update.ok
+        ? {
+            hasRecentFallback: false,
+            recentFallbackCount: 0,
+            lastFallbackAt: prev.lastFallbackAt ?? null,
+            lastFallbackReason: null,
+            lastSuccessAt: nowIso,
+          }
+        : {
+            hasRecentFallback: true,
+            recentFallbackCount: (prev.recentFallbackCount ?? 0) + 1,
+            lastFallbackAt: nowIso,
+            lastFallbackReason: update.fallbackReason ?? "External email delivery failed",
+            lastSuccessAt: prev.lastSuccessAt ?? null,
+          };
+
+      await options.db
+        .insert(clubSettings)
+        .values({
+          key: EMAIL_STATUS_KEY,
+          value: next as unknown as Record<string, unknown>,
+          updatedAt: new Date(),
+        })
+        .onConflictDoUpdate({
+          target: clubSettings.key,
+          set: {
+            value: next as unknown as Record<string, unknown>,
+            updatedAt: new Date(),
+          },
+        });
+    } catch {
+      // Non-fatal
+    }
+  };
 
   const persistDevEmail = async (msg: OutgoingEmail) => {
     if (!shouldPersistDevInbox || !options?.db) return;
@@ -200,7 +308,7 @@ export function createEmailSender(
     clearMemory() {
       memoryInbox.length = 0;
     },
-    async send(msg: OutgoingEmail): Promise<{ messageId: string }> {
+    async send(msg: OutgoingEmail): Promise<EmailSendResult> {
       if (config.EMAIL_PROVIDER === "memory") {
         const messageId = `mem_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
         memoryInbox.push({ ...msg, messageId, sentAt: new Date().toISOString() });
@@ -233,6 +341,7 @@ export function createEmailSender(
               replyTo: msg.replyTo ?? config.EMAIL_REPLY_TO,
               headers: msg.headers,
             });
+            await recordEmailStatus({ ok: true });
             return { messageId: res?.messageId ?? res?.message_id ?? res?.id ?? `cf_${Date.now()}` };
           }
           if (!config.CF_ACCOUNT_ID || !config.CF_API_TOKEN) {
@@ -268,6 +377,7 @@ export function createEmailSender(
           const data = (await res.json()) as {
             result?: { messageId?: string; message_id?: string; id?: string };
           };
+          await recordEmailStatus({ ok: true });
           return {
             messageId: data.result?.messageId ?? data.result?.message_id ?? data.result?.id ?? `cf_${Date.now()}`,
           };
@@ -275,9 +385,10 @@ export function createEmailSender(
           const diagnostic = formatCloudflareEmailError(err, parsedFrom.email);
           if (shouldPersistDevInbox) {
             console.warn(`[ClubRoster Email Fallback -> /dev-inbox] ${diagnostic}`);
+            await recordEmailStatus({ ok: false, fallbackReason: diagnostic });
             const messageId = `dev_fallback_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
             memoryInbox.push({ ...msg, messageId, sentAt: new Date().toISOString() });
-            return { messageId };
+            return { messageId, fallbackUsed: true, fallbackReason: diagnostic };
           }
           throw new Error(diagnostic);
         }

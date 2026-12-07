@@ -9,6 +9,7 @@ import {
 import type { Database } from "../../db/index.js";
 import type { AppConfig } from "../../config.js";
 import type { EmailSender } from "../../lib/email.js";
+import { parseEmailAddress } from "../../lib/email.js";
 import { apiKeys, authTokens, memberships, sessions, users, waiverAcceptances } from "../../db/schema.js";
 import { randomSixDigitCode, randomToken, sha256, signBearerToken } from "../../lib/crypto.js";
 import {
@@ -52,6 +53,51 @@ export async function createSessionForUser(
   return { rawSession, expiresAt, bearerToken };
 }
 
+export async function buildAuthUserPayload(
+  db: Database,
+  user: typeof users.$inferSelect,
+  roleOverride?: string,
+  membershipStatusOverride?: string,
+) {
+  const [membership] = await db
+    .select()
+    .from(memberships)
+    .where(eq(memberships.userId, user.id))
+    .limit(1);
+
+  const [latestWaiver] = await db
+    .select()
+    .from(waiverAcceptances)
+    .where(eq(waiverAcceptances.userId, user.id))
+    .orderBy(desc(waiverAcceptances.acceptedAt))
+    .limit(1);
+
+  let effectiveStatus = membershipStatusOverride ?? membership?.status ?? "pending";
+  if (
+    !membershipStatusOverride &&
+    effectiveStatus === "active" &&
+    membership?.expiresAt &&
+    membership.expiresAt.getTime() < Date.now()
+  ) {
+    effectiveStatus = "expired";
+  }
+
+  return {
+    id: user.id,
+    email: user.email,
+    firstName: user.firstName,
+    lastName: user.lastName,
+    phone: user.phone,
+    role: roleOverride ?? user.role,
+    directoryOptIn: user.directoryOptIn,
+    customFields: user.customFields,
+    membershipStatus: effectiveStatus,
+    membershipExpiresAt: membership?.expiresAt ?? null,
+    waiverAcceptedAt: latestWaiver?.acceptedAt ?? null,
+    waiverVersion: latestWaiver?.waiverVersion ?? null,
+  };
+}
+
 export function registerAuthRoutes(
   app: Hono<AppEnv>,
   deps: { db: Database; config: AppConfig; emailSender: EmailSender },
@@ -89,8 +135,9 @@ export function registerAuthRoutes(
 
     const verifyUrl = `${config.APP_URL}/api/v1/auth/verify?token=${encodeURIComponent(rawToken)}`;
 
+    let sendResult;
     try {
-      await emailSender.send({
+      sendResult = await emailSender.send({
         to: email,
         subject: `Sign in to ${config.CLUB_NAME} (Code: ${code})`,
         html: `
@@ -120,9 +167,28 @@ export function registerAuthRoutes(
       );
     }
 
+    const devInboxEnabled =
+      config.NODE_ENV !== "production" || config.DEMO_MODE || config.ENABLE_DEV_INBOX;
+
+    if (sendResult.fallbackUsed && devInboxEnabled) {
+      const fromEmail = parseEmailAddress(config.EMAIL_FROM).email;
+      const domain = fromEmail.includes("@") ? fromEmail.split("@")[1] : config.CLUB_DOMAIN;
+      return c.json({
+        ok: true,
+        message: `Email sending isn't active for ${domain} yet — open /dev-inbox to get your sign-in link or 6-digit code.`,
+        fallbackToDevInbox: true,
+        devInboxUrl: "/dev-inbox",
+        fallbackReason: sendResult.fallbackReason,
+      });
+    }
+
+    const usingLocalInbox =
+      devInboxEnabled && (config.EMAIL_PROVIDER === "memory" || config.EMAIL_PROVIDER === "console");
+
     return c.json({
       ok: true,
       message: "If an account exists for that email, a sign-in link and 6-digit code have been sent.",
+      ...(usingLocalInbox ? { devInboxAvailable: true, devInboxUrl: "/dev-inbox" } : {}),
     });
   });
 
@@ -164,6 +230,13 @@ export function registerAuthRoutes(
       secure: isSecureCookie(config),
       path: "/",
       expires: expiresAt,
+    });
+    setCookie(c, "cr_just_signed_in", "1", {
+      httpOnly: false,
+      sameSite: "Lax",
+      secure: isSecureCookie(config),
+      path: "/",
+      maxAge: 120,
     });
 
     return c.redirect(sanitizeRedirect(record.redirectTo), 302);
@@ -220,20 +293,17 @@ export function registerAuthRoutes(
       expires: expiresAt,
     });
 
+    const authUser = await buildAuthUserPayload(db, user);
+
     return c.json({
       ok: true,
-      user: {
-        id: user.id,
-        email: user.email,
-        firstName: user.firstName,
-        lastName: user.lastName,
-        role: user.role,
-      },
+      user: authUser,
       ...(bearerToken ? { bearerToken } : {}),
     });
   });
 
   app.get("/api/v1/auth/me", async (c) => {
+    c.header("Cache-Control", "no-store");
     const actor = c.get("actor");
     if (!actor) {
       return c.json({ authenticated: false, user: null });
@@ -244,35 +314,11 @@ export function registerAuthRoutes(
       return c.json({ authenticated: false, user: null });
     }
 
-    const [membership] = await db
-      .select()
-      .from(memberships)
-      .where(eq(memberships.userId, user.id))
-      .limit(1);
-
-    const [latestWaiver] = await db
-      .select()
-      .from(waiverAcceptances)
-      .where(eq(waiverAcceptances.userId, user.id))
-      .orderBy(desc(waiverAcceptances.acceptedAt))
-      .limit(1);
+    const authUser = await buildAuthUserPayload(db, user, actor.role, actor.membershipStatus);
 
     return c.json({
       authenticated: true,
-      user: {
-        id: user.id,
-        email: user.email,
-        firstName: user.firstName,
-        lastName: user.lastName,
-        phone: user.phone,
-        role: actor.role,
-        directoryOptIn: user.directoryOptIn,
-        customFields: user.customFields,
-        membershipStatus: actor.membershipStatus,
-        membershipExpiresAt: membership?.expiresAt ?? null,
-        waiverAcceptedAt: latestWaiver?.acceptedAt ?? null,
-        waiverVersion: latestWaiver?.waiverVersion ?? null,
-      },
+      user: authUser,
     });
   });
 
@@ -373,5 +419,5 @@ export function registerAuthRoutes(
     return c.json({ ok: true });
   });
 
-  registerPasskeyRoutes(app, { db, config, createSessionForUser });
+  registerPasskeyRoutes(app, { db, config, createSessionForUser, buildAuthUserPayload });
 }

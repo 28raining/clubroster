@@ -20,11 +20,14 @@ export function App() {
   const [email, setEmail] = useState("");
   const [code, setCode] = useState("");
   const [step, setStep] = useState<"email" | "code">("email");
+  const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState("");
   const [authNotice, setAuthNotice] = useState("");
+  const [devInboxNotice, setDevInboxNotice] = useState<{ text: string; url: string; isFallback: boolean } | null>(null);
   const [passkeyBusy, setPasskeyBusy] = useState(false);
   const [passkeyCount, setPasskeyCount] = useState<number | null>(null);
   const [platformPasskeyReady, setPlatformPasskeyReady] = useState(false);
+  const [showPasskeyOffer, setShowPasskeyOffer] = useState(false);
   const [bannerMsg, setBannerMsg] = useState("");
   const passkeyAbortRef = useRef<AbortController | null>(null);
   const passkeysSupported = isPasskeySupported();
@@ -71,29 +74,70 @@ export function App() {
   const requestMagicLink = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError("");
+    setAuthNotice("");
+    setDevInboxNotice(null);
+    setAuthBusy(true);
     try {
-      await apiFetch("/api/v1/auth/magic-link", {
+      const res = await apiFetch<{
+        ok: boolean;
+        message: string;
+        fallbackToDevInbox?: boolean;
+        devInboxAvailable?: boolean;
+        devInboxUrl?: string;
+      }>("/api/v1/auth/magic-link", {
         method: "POST",
         body: JSON.stringify({ email, redirectTo: window.location.pathname }),
       });
       setStep("code");
-      setAuthNotice("Check your email for the magic link or 6-digit code.");
+      if (res.fallbackToDevInbox && res.devInboxUrl) {
+        setDevInboxNotice({ text: res.message, url: res.devInboxUrl, isFallback: true });
+      } else if (res.devInboxAvailable && res.devInboxUrl) {
+        setDevInboxNotice({
+          text: "Emails on this site go to the built-in test inbox instead of external email.",
+          url: res.devInboxUrl,
+          isFallback: false,
+        });
+        setAuthNotice("Magic link & 6-digit code sent.");
+      } else {
+        setAuthNotice("Check your email for the magic link or 6-digit code.");
+      }
     } catch (err) {
       setAuthError((err as Error).message);
+    } finally {
+      setAuthBusy(false);
     }
   };
 
   const verifyCode = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError("");
+    setAuthBusy(true);
     try {
       await apiFetch("/api/v1/auth/verify-code", {
         method: "POST",
         body: JSON.stringify({ email, code }),
       });
       await loadAuth();
+      const dismissed = (() => {
+        try {
+          return localStorage.getItem("cr_passkey_prompt_dismissed") === "1";
+        } catch {
+          return false;
+        }
+      })();
+      if (!dismissed) {
+        const platformAvail = await isPlatformPasskeyAvailable().catch(() => false);
+        if (platformAvail) {
+          const pkRes = await apiFetch<{ passkeys: Array<{ id: string }> }>("/api/v1/auth/passkeys").catch(() => null);
+          if (pkRes && pkRes.passkeys.length === 0) {
+            setShowPasskeyOffer(true);
+          }
+        }
+      }
     } catch (err) {
       setAuthError((err as Error).message);
+    } finally {
+      setAuthBusy(false);
     }
   };
 
@@ -270,12 +314,28 @@ export function App() {
                     onChange={(e) => setEmail(e.target.value)}
                     required
                   />
-                  <button type="submit" className="btn btn-lg" disabled={passkeyBusy}>Send Magic Link &amp; Code</button>
+                  <button type="submit" className="btn btn-lg" disabled={passkeyBusy || authBusy}>
+                    {authBusy ? (<><span className="spinner" aria-hidden="true" /> Sending...</>) : "Send Magic Link & Code"}
+                  </button>
                 </form>
               </div>
             ) : (
               <form className="grid" onSubmit={(e) => void verifyCode(e)}>
-                <div className="muted">Enter the 6-digit code sent to <strong>{email}</strong>:</div>
+                {devInboxNotice ? (
+                  <div className={devInboxNotice.isFallback ? "alert-warn" : "alert-ok"} style={{ display: "grid", gap: 8 }}>
+                    <div>
+                      <strong>{devInboxNotice.isFallback ? "Email Delivery Fallback Active" : "Local / Demo Inbox Active"}:</strong>{" "}
+                      {devInboxNotice.text}
+                    </div>
+                    <div>
+                      <a href={devInboxNotice.url} target="_blank" rel="noreferrer" className="btn" style={{ padding: "6px 12px", fontSize: 12 }}>
+                        Open {devInboxNotice.url} &rarr;
+                      </a>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="muted">Enter the 6-digit code sent to <strong>{email}</strong>:</div>
+                )}
                 <input
                   className="input"
                   inputMode="numeric"
@@ -287,8 +347,10 @@ export function App() {
                   required
                 />
                 <div style={{ display: "flex", gap: 8 }}>
-                  <button type="button" className="btn btn-outline" onClick={() => setStep("email")}>Back</button>
-                  <button type="submit" className="btn" style={{ flex: 1 }}>Verify &amp; Sign In</button>
+                  <button type="button" className="btn btn-outline" disabled={authBusy} onClick={() => { setStep("email"); setDevInboxNotice(null); }}>Back</button>
+                  <button type="submit" className="btn" disabled={authBusy} style={{ flex: 1 }}>
+                    {authBusy ? (<><span className="spinner" aria-hidden="true" /> Verifying...</>) : "Verify & Sign In"}
+                  </button>
                 </div>
               </form>
             )}
@@ -310,6 +372,68 @@ export function App() {
         <AdminView />
       ) : (
         <CoachView />
+      )}
+
+      {showPasskeyOffer && user && (
+        <div
+          className="modal-bg"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !passkeyBusy) setShowPasskeyOffer(false);
+          }}
+        >
+          <div className="modal-panel grid" style={{ gap: 14 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <h3 style={{ margin: 0 }}>You&rsquo;re signed in!</h3>
+              <button
+                type="button"
+                style={{ background: "none", border: "none", fontSize: 20, cursor: "pointer", color: "#64748b" }}
+                onClick={() => {
+                  passkeyAbortRef.current?.abort();
+                  setShowPasskeyOffer(false);
+                }}
+              >
+                &times;
+              </button>
+            </div>
+            <p className="muted" style={{ margin: 0, lineHeight: 1.55 }}>
+              Save a <strong>Passkey (Face ID / Touch ID)</strong> on this device for 1-tap sign-in next time?
+            </p>
+            <div style={{ display: "flex", gap: 8 }}>
+              <button
+                type="button"
+                className="btn"
+                style={{ flex: 1, background: "#0f172a" }}
+                disabled={passkeyBusy}
+                onClick={async () => {
+                  await addPasskey();
+                  setShowPasskeyOffer(false);
+                }}
+              >
+                {passkeyBusy ? (<><span className="spinner" aria-hidden="true" /> Waiting for passkey...</>) : "Save Passkey"}
+              </button>
+              {passkeyBusy ? (
+                <button type="button" className="btn btn-outline" onClick={cancelPasskey}>
+                  Cancel
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  onClick={() => {
+                    try {
+                      localStorage.setItem("cr_passkey_prompt_dismissed", "1");
+                    } catch {
+                      // ignore
+                    }
+                    setShowPasskeyOffer(false);
+                  }}
+                >
+                  Skip
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

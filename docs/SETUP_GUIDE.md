@@ -216,6 +216,8 @@ ClubRoster can post session workouts straight into your club's Slack channels us
 4. In ClubRoster `/admin → Site Settings → Slack Integration`, paste the channel label and webhook URL, optionally select which event categories route to that channel (leave unchecked for a default fallback channel), and click **Send Test** to verify.
 5. *(Optional)* You can also set a default fallback webhook via the `SLACK_WEBHOOK_URL` environment variable or Cloudflare secret (`npx wrangler secret put SLACK_WEBHOOK_URL`).
 
+- **Optional Cloudflare Analytics in `/admin → Usage & Quotas`:** If you add `CF_ACCOUNT_ID` and a read-only `CF_API_TOKEN` (with `Account Analytics:Read`) to your Worker secrets or GitHub Actions Secrets, `/admin → Usage & Quotas` will also display live monthly Workers request counts and D1 read/write headroom alongside your email quota.
+
 ---
 
 ## Migrating Existing Members (Using an LLM + Admin API)

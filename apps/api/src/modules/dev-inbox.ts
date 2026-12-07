@@ -35,12 +35,22 @@ function extractHelpers(text: string): { code: string | null; magicVerifyPath: s
   };
 }
 
-const DEV_INBOX_HTML = `<!doctype html>
+function escapeHtml(str: string): string {
+  return str
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function renderDevInboxHtml(clubName: string): string {
+  const safeClubName = escapeHtml(clubName.trim() || "Club");
+  return `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Demo Email Inbox — ClubRoster</title>
+  <title>${safeClubName} Email Inbox — ClubRoster</title>
   <style>
     * { box-sizing: border-box; }
     body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f8fafc; color: #0f172a; }
@@ -62,11 +72,11 @@ const DEV_INBOX_HTML = `<!doctype html>
 <body>
   <header>
     <div>
-      <strong>Demo Email Inbox</strong>
+      <strong>${safeClubName} Email Inbox</strong>
       <span style="margin-left:10px;font-size:13px;color:#94a3b8;">Auto-refreshes every 3s</span>
     </div>
     <div style="display:flex;gap:14px;align-items:center;">
-      <a href="/">Back to Demo Club</a>
+      <a href="/">Back to ${safeClubName}</a>
       <a href="/calendar.html">Calendar</a>
       <a href="/coach">Coach Deck</a>
       <a href="/admin">Admin</a>
@@ -123,6 +133,7 @@ const DEV_INBOX_HTML = `<!doctype html>
   </script>
 </body>
 </html>`;
+}
 
 export function registerDevInboxRoutes(
   app: Hono<AppEnv>,
@@ -172,5 +183,5 @@ export function registerDevInboxRoutes(
     return c.json({ source: "memory", messages: mem });
   });
 
-  app.get("/dev-inbox", (c) => c.html(DEV_INBOX_HTML));
+  app.get("/dev-inbox", (c) => c.html(renderDevInboxHtml(config.CLUB_NAME)));
 }

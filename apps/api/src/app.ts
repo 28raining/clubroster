@@ -36,6 +36,7 @@ import { registerEventRoutes } from "./modules/events/routes.js";
 import { registerBillingRoutes } from "./modules/billing/routes.js";
 import { registerCommsRoutes } from "./modules/comms/routes.js";
 import { registerDevInboxRoutes } from "./modules/dev-inbox.js";
+import { registerUsageRoutes } from "./modules/usage.js";
 
 export interface BuiltApp {
   app: Hono<AppEnv>;
@@ -213,6 +214,7 @@ export function createClubRosterApp(deps: {
   registerBillingRoutes(app, { db, config, billing, emailSender });
   registerCommsRoutes(app, { db, config, emailSender, queue });
   registerDevInboxRoutes(app, { db, config, emailSender });
+  registerUsageRoutes(app, { db, config });
 
   return {
     app,

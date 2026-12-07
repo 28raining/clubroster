@@ -6,7 +6,7 @@ This guide is for club presidents, treasurers, membership directors, and board v
 1. Go to `https://yourclub.org/admin` (or sign in from your club's homepage and click **Admin** in the top bar).
 2. Enter your board email address — ClubRoster emails you a one-click sign-in link and a 6-digit code.
 3. You stay signed in for **90 days** on that device (no password to remember).
-4. **Optional one-tap sign-in:** Once signed in, click **Add Passkey** in the top bar (or in the Members Area) to save Face ID, Touch ID, or Windows Hello for instant sign-in next time.
+4. **Optional one-tap sign-in:** Right after signing in on a supported device, ClubRoster offers a quick 1-step prompt to save a **Passkey** (Face ID, Touch ID, or Windows Hello) for instant 1-tap sign-in next time. You can also manage passkeys anytime in the top bar or Members Area.
 
 ## 2. Managing Members, Multiple Admins & Board Positions
 In the **People** tab, you can:
@@ -35,6 +35,7 @@ In the **Tiers & Lists** tab:
 In the **Club Emails** tab:
 - Write your message using the formatting toolbar (headings, bold/italic text, bullet lists, links, and images), preview it in **Desktop** or **Mobile** view, and click **Send Test Email to Me** to verify how it looks before sending.
 - Choose your audience: **All Active Members**, **Expired Members** (great for renewal reminders), a specific **Mailing List** (e.g., Masters Swim or Bike & Run), or **Event Attendees**.
+- Click **Preview Email** on any item under **Recent Sent Announcements** to inspect the full rendered email body, formatting, images, and links right inside `/admin`.
 - ClubRoster delivers messages directly to members' inboxes, skips bounced email addresses, and respects one-click unsubscribes.
 
 ## 6. Site Settings (Privacy Controls, Page Visibility, Check-Ins, Waiver, Custom Fields, Contact Departments & Donations)
@@ -50,8 +51,9 @@ In **Site Settings**, your board can customize:
 - **Slack Workout Posting (Free Plan Compatible):** Add one or more Slack Incoming Webhooks (with built-in 60-second setup steps right inside Site Settings, optional per-category routing like `run` → `#track`, and one-click **Send Test**) so coaches can share workouts straight to Slack from `/coach`.
 - **Club Donations:** Turn nonprofit donations on or off, set suggested amounts, and customize your tax-deductible note.
 
-## 7. Payments & Backups
+## 7. Payments, Usage & Quotas, and Backups
 - **Payments:** The **Money** tab lists membership dues, paid session charges, and club donations processed through Stripe. Refunds, receipts, and nonprofit billing settings are managed in your club's Stripe Dashboard.
+- **Usage & Quotas:** The **Usage & Quotas** tab tracks monthly emails sent (club announcements plus sign-in links/codes) against your club's configurable monthly warning threshold (default 3,000/month), displays live database record counts, alerts admins if external email delivery recently fell back to `/dev-inbox`, and optionally shows live Cloudflare Workers & D1 usage when `CF_ACCOUNT_ID` and a read-only `CF_API_TOKEN` are configured.
 - **Backups:** Your member database is backed up automatically (30-day point-in-time recovery on Cloudflare, or automated nightly encrypted backups when self-hosted), and you can download a fresh CSV export from `/admin` whenever you like.
 
 ## 8. Migrating From a Previous Platform (API Keys)

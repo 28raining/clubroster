@@ -118,6 +118,8 @@ export interface ClubRoleItem {
 export class ClubRosterClient {
   private baseUrl: string;
   private cachedAuth: { authenticated: boolean; user: ClubUser | null } | null = null;
+  private inFlightAuth: Promise<{ authenticated: boolean; user: ClubUser | null }> | null = null;
+  private authEpoch = 0;
   private cachedSettings: ClubPublicSettings | null = null;
   private listeners = new Set<() => void>();
 
@@ -130,15 +132,27 @@ export class ClubRosterClient {
     return () => this.listeners.delete(cb);
   }
 
-  notifyAuthChange(): void {
-    this.cachedAuth = null;
+  notifyAuthChange(nextAuth?: { authenticated: boolean; user: ClubUser | null } | null): void {
+    this.authEpoch += 1;
+    this.inFlightAuth = null;
+    this.cachedAuth = nextAuth ?? null;
     this.cachedSettings = null;
-    for (const cb of this.listeners) cb();
+    for (const cb of Array.from(this.listeners)) cb();
+    if (typeof window !== "undefined") {
+      try {
+        window.dispatchEvent(
+          new CustomEvent("clubroster:auth-change", { detail: nextAuth ?? null }),
+        );
+      } catch {
+        // Ignore in non-browser environments
+      }
+    }
   }
 
   private async request<T>(path: string, init?: RequestInit): Promise<T> {
     const res = await fetch(`${this.baseUrl}${path}`, {
       credentials: "include",
+      cache: "no-store",
       headers: {
         ...(init?.body ? { "Content-Type": "application/json" } : {}),
         ...(init?.headers ?? {}),
@@ -154,10 +168,24 @@ export class ClubRosterClient {
 
   async getMe(force = false): Promise<{ authenticated: boolean; user: ClubUser | null }> {
     if (!force && this.cachedAuth) return this.cachedAuth;
-    this.cachedAuth = await this.request<{ authenticated: boolean; user: ClubUser | null }>(
+    if (!force && this.inFlightAuth) return this.inFlightAuth;
+    const epoch = this.authEpoch;
+    const promise = this.request<{ authenticated: boolean; user: ClubUser | null }>(
       "/api/v1/auth/me",
-    );
-    return this.cachedAuth;
+    ).then((data) => {
+      if (epoch === this.authEpoch) {
+        this.cachedAuth = data;
+        this.inFlightAuth = null;
+      }
+      return data;
+    }).catch((err) => {
+      if (epoch === this.authEpoch) {
+        this.inFlightAuth = null;
+      }
+      throw err;
+    });
+    this.inFlightAuth = promise;
+    return promise;
   }
 
   async getSettings(force = false): Promise<ClubPublicSettings> {
@@ -168,7 +196,14 @@ export class ClubRosterClient {
   }
 
   async requestMagicLink(email: string, redirectTo = window.location.pathname) {
-    return this.request<{ ok: boolean; message: string }>("/api/v1/auth/magic-link", {
+    return this.request<{
+      ok: boolean;
+      message: string;
+      fallbackToDevInbox?: boolean;
+      devInboxAvailable?: boolean;
+      devInboxUrl?: string;
+      fallbackReason?: string;
+    }>("/api/v1/auth/magic-link", {
       method: "POST",
       body: JSON.stringify({ email, redirectTo }),
     });
@@ -179,13 +214,13 @@ export class ClubRosterClient {
       method: "POST",
       body: JSON.stringify({ email, code }),
     });
-    this.notifyAuthChange();
+    this.notifyAuthChange(result.user ? { authenticated: true, user: result.user } : null);
     return result;
   }
 
   async logout() {
     await this.request("/api/v1/auth/logout", { method: "POST" });
-    this.notifyAuthChange();
+    this.notifyAuthChange({ authenticated: false, user: null });
   }
 
   isPasskeySupported(): boolean {
@@ -242,7 +277,7 @@ export class ClubRosterClient {
         body: JSON.stringify({ challengeId, response }),
       },
     );
-    this.notifyAuthChange();
+    this.notifyAuthChange(result.user ? { authenticated: true, user: result.user } : null);
     return result;
   }
 

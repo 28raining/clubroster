@@ -233,6 +233,24 @@ function toSafeCheckoutTarget(url: string): string {
   return url;
 }
 
+const PASSKEY_PROMPT_DISMISSED_KEY = "cr_passkey_prompt_dismissed";
+
+function isPasskeyPromptDismissed(): boolean {
+  try {
+    return localStorage.getItem(PASSKEY_PROMPT_DISMISSED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function dismissPasskeyPrompt(): void {
+  try {
+    localStorage.setItem(PASSKEY_PROMPT_DISMISSED_KEY, "1");
+  } catch {
+    // Ignore storage errors (private mode, etc.)
+  }
+}
+
 export function openLoginModal(onSuccess?: () => void, prefillEmail = "") {
   injectGlobalStylesOnce();
   const existing = document.getElementById("cr-login-modal");
@@ -242,9 +260,10 @@ export function openLoginModal(onSuccess?: () => void, prefillEmail = "") {
   backdrop.id = "cr-login-modal";
   backdrop.className = "cr-modal-backdrop";
 
-  let step: "email" | "code" = "email";
+  let step: "email" | "code" | "passkey-offer" = "email";
   let email = prefillEmail;
   let message = "";
+  let devInboxNotice: { text: string; url: string; isFallback: boolean } | null = null;
   let error = "";
   let busy = false;
   let passkeyAbort: AbortController | null = null;
@@ -260,10 +279,11 @@ export function openLoginModal(onSuccess?: () => void, prefillEmail = "") {
   });
 
   const render = () => {
+    const title = step === "passkey-offer" ? "You're signed in!" : "Member Sign In";
     backdrop.innerHTML = `
       <div class="cr-modal">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
-          <h3 style="margin:0;font-size:19px;">Member Sign In</h3>
+          <h3 style="margin:0;font-size:19px;">${title}</h3>
           <button type="button" data-close style="background:none;border:none;font-size:20px;cursor:pointer;color:#64748b;">&times;</button>
         </div>
         ${
@@ -292,19 +312,51 @@ export function openLoginModal(onSuccess?: () => void, prefillEmail = "") {
           <form data-email-form>
             <input class="cr-input" type="email" name="email" placeholder="you@example.com" value="${escapeHtml(email)}" required autofocus />
             <div style="margin-top:12px;display:flex;gap:8px;justify-content:flex-end;">
-              <button type="submit" class="cr-btn" ${busy ? "disabled" : ""} style="width:100%;">Send Magic Link &amp; Code</button>
+              <button type="submit" class="cr-btn" ${busy ? "disabled" : ""} style="width:100%;">
+                ${busy ? "Sending..." : "Send Magic Link &amp; Code"}
+              </button>
             </div>
           </form>
         `
-            : `
-          <p class="cr-muted" style="margin-top:0;">Check <strong>${escapeHtml(email)}</strong>! Click the link in your email or paste the 6-digit code below:</p>
+            : step === "code"
+              ? `
+          ${
+            devInboxNotice
+              ? `
+            <div style="background:${devInboxNotice.isFallback ? "#fffbeb" : "#f0f9ff"};border:1px solid ${devInboxNotice.isFallback ? "#fcd34d" : "#bae6fd"};color:${devInboxNotice.isFallback ? "#92400e" : "#075985"};border-radius:10px;padding:12px 14px;margin-bottom:14px;font-size:13px;line-height:1.5;">
+              <div style="font-weight:700;margin-bottom:4px;">${devInboxNotice.isFallback ? "Email Delivery Fallback Active" : "Local / Demo Inbox Active"}</div>
+              <div>${escapeHtml(devInboxNotice.text)}</div>
+              <div style="margin-top:8px;">
+                <a href="${escapeHtml(devInboxNotice.url)}" target="_blank" rel="noopener" class="cr-btn" style="padding:6px 12px;font-size:12px;">Open ${escapeHtml(devInboxNotice.url)} &rarr;</a>
+              </div>
+            </div>
+          `
+              : `<p class="cr-muted" style="margin-top:0;">Check <strong>${escapeHtml(email)}</strong>! Click the link in your email or paste the 6-digit code below:</p>`
+          }
           <form data-code-form>
             <input class="cr-input" type="text" inputmode="numeric" pattern="\\d{6}" maxlength="6" name="code" placeholder="123456" style="font-size:22px;letter-spacing:0.25em;text-align:center;" required autofocus />
             <div style="margin-top:12px;display:flex;gap:8px;">
-              <button type="button" data-back class="cr-btn cr-btn-outline">Back</button>
-              <button type="submit" class="cr-btn" style="flex:1;">Verify Code</button>
+              <button type="button" data-back class="cr-btn cr-btn-outline" ${busy ? "disabled" : ""}>Back</button>
+              <button type="submit" class="cr-btn" ${busy ? "disabled" : ""} style="flex:1;">
+                ${busy ? "Verifying..." : "Verify Code"}
+              </button>
             </div>
           </form>
+        `
+              : `
+          <p class="cr-muted" style="margin-top:0;line-height:1.55;">
+            Save a <strong>Passkey (Face ID / Touch ID)</strong> on this device for 1-tap sign-in next time — no email codes needed.
+          </p>
+          <div style="display:flex;gap:8px;margin-top:14px;">
+            <button type="button" class="cr-btn" data-save-passkey ${busy ? "disabled" : ""} style="flex:1;background:#0f172a;">
+              ${busy ? "Waiting for passkey..." : "Save Passkey"}
+            </button>
+            ${
+              busy
+                ? `<button type="button" class="cr-btn cr-btn-outline" data-passkey-cancel>Cancel</button>`
+                : `<button type="button" class="cr-btn cr-btn-outline" data-skip-passkey>Skip</button>`
+            }
+          </div>
         `
         }
         ${message ? `<div class="cr-alert cr-alert-ok">${escapeHtml(message)}</div>` : ""}
@@ -344,12 +396,34 @@ export function openLoginModal(onSuccess?: () => void, prefillEmail = "") {
       const form = e.currentTarget as HTMLFormElement;
       email = new FormData(form).get("email")?.toString().trim() ?? "";
       error = "";
+      message = "";
+      devInboxNotice = null;
+      busy = true;
+      render();
       try {
-        await defaultClient.requestMagicLink(email);
+        const res = await defaultClient.requestMagicLink(email);
+        busy = false;
         step = "code";
-        message = "Magic link & 6-digit code sent!";
+        if (res.fallbackToDevInbox && res.devInboxUrl) {
+          devInboxNotice = {
+            text: res.message,
+            url: res.devInboxUrl,
+            isFallback: true,
+          };
+          message = "";
+        } else if (res.devInboxAvailable && res.devInboxUrl) {
+          devInboxNotice = {
+            text: "Emails on this site go to the built-in test inbox instead of external email.",
+            url: res.devInboxUrl,
+            isFallback: false,
+          };
+          message = "Magic link & 6-digit code sent!";
+        } else {
+          message = "Magic link & 6-digit code sent!";
+        }
         render();
       } catch (err) {
+        busy = false;
         error = (err as Error).message;
         render();
       }
@@ -359,6 +433,7 @@ export function openLoginModal(onSuccess?: () => void, prefillEmail = "") {
       step = "email";
       error = "";
       message = "";
+      devInboxNotice = null;
       render();
     });
 
@@ -367,17 +442,153 @@ export function openLoginModal(onSuccess?: () => void, prefillEmail = "") {
       const form = e.currentTarget as HTMLFormElement;
       const code = new FormData(form).get("code")?.toString().trim() ?? "";
       error = "";
+      message = "";
+      busy = true;
+      render();
       try {
         await defaultClient.verifyCode(email, code);
-        backdrop.remove();
+        busy = false;
         onSuccess?.();
+
+        let shouldOfferPasskey = false;
+        if (!isPasskeyPromptDismissed()) {
+          try {
+            const platformReady = await defaultClient.isPlatformPasskeyAvailable();
+            if (platformReady) {
+              const existingPasskeys = await defaultClient.listPasskeys();
+              shouldOfferPasskey = existingPasskeys.length === 0;
+            }
+          } catch {
+            shouldOfferPasskey = false;
+          }
+        }
+
+        if (shouldOfferPasskey) {
+          step = "passkey-offer";
+          devInboxNotice = null;
+          message = "";
+          error = "";
+          render();
+        } else {
+          backdrop.remove();
+        }
       } catch (err) {
+        busy = false;
+        error = (err as Error).message;
+        render();
+      }
+    });
+
+    backdrop.querySelector("[data-skip-passkey]")?.addEventListener("click", () => {
+      dismissPasskeyPrompt();
+      closeModal();
+    });
+
+    backdrop.querySelector("[data-save-passkey]")?.addEventListener("click", async () => {
+      error = "";
+      message = "";
+      busy = true;
+      passkeyAbort = new AbortController();
+      render();
+      try {
+        await defaultClient.registerPasskey(undefined, passkeyAbort.signal);
+        passkeyAbort = null;
+        busy = false;
+        message = "Passkey saved! Next time you can sign in with 1 tap.";
+        render();
+        setTimeout(() => backdrop.remove(), 1100);
+      } catch (err) {
+        passkeyAbort = null;
+        busy = false;
         error = (err as Error).message;
         render();
       }
     });
   };
 
+  render();
+  document.body.appendChild(backdrop);
+}
+
+function consumeJustSignedInCookie(): boolean {
+  if (typeof document === "undefined") return false;
+  if (!/(?:^|;\s*)cr_just_signed_in=1(?:;|$)/.test(document.cookie)) return false;
+  document.cookie = "cr_just_signed_in=; Max-Age=0; Path=/; SameSite=Lax";
+  return true;
+}
+
+export function openPasskeyPromptModal() {
+  injectGlobalStylesOnce();
+  if (document.getElementById("cr-login-modal")) return;
+  const backdrop = document.createElement("div");
+  backdrop.id = "cr-login-modal";
+  backdrop.className = "cr-modal-backdrop";
+  let busy = false;
+  let message = "";
+  let error = "";
+  let passkeyAbort: AbortController | null = null;
+
+  const closeModal = () => {
+    passkeyAbort?.abort();
+    backdrop.remove();
+  };
+  backdrop.addEventListener("click", (e) => {
+    if (e.target === backdrop) closeModal();
+  });
+
+  const render = () => {
+    backdrop.innerHTML = `
+      <div class="cr-modal">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+          <h3 style="margin:0;font-size:19px;">You're signed in!</h3>
+          <button type="button" data-close style="background:none;border:none;font-size:20px;cursor:pointer;color:#64748b;">&times;</button>
+        </div>
+        <p class="cr-muted" style="margin-top:0;line-height:1.55;">
+          Save a <strong>Passkey (Face ID / Touch ID)</strong> on this device for 1-tap sign-in next time — no email codes needed.
+        </p>
+        <div style="display:flex;gap:8px;margin-top:14px;">
+          <button type="button" class="cr-btn" data-save-passkey ${busy ? "disabled" : ""} style="flex:1;background:#0f172a;">
+            ${busy ? "Waiting for passkey..." : "Save Passkey"}
+          </button>
+          ${
+            busy
+              ? `<button type="button" class="cr-btn cr-btn-outline" data-passkey-cancel>Cancel</button>`
+              : `<button type="button" class="cr-btn cr-btn-outline" data-skip-passkey>Skip</button>`
+          }
+        </div>
+        ${message ? `<div class="cr-alert cr-alert-ok">${escapeHtml(message)}</div>` : ""}
+        ${error ? `<div class="cr-alert cr-alert-error">${escapeHtml(error)}</div>` : ""}
+      </div>
+    `;
+    backdrop.querySelector("[data-close]")?.addEventListener("click", closeModal);
+    backdrop.querySelector("[data-passkey-cancel]")?.addEventListener("click", () => {
+      passkeyAbort?.abort();
+    });
+    backdrop.querySelector("[data-skip-passkey]")?.addEventListener("click", () => {
+      dismissPasskeyPrompt();
+      closeModal();
+    });
+    backdrop.querySelector("[data-save-passkey]")?.addEventListener("click", async () => {
+      error = "";
+      message = "";
+      busy = true;
+      passkeyAbort = new AbortController();
+      render();
+      try {
+        await defaultClient.registerPasskey(undefined, passkeyAbort.signal);
+        passkeyAbort = null;
+        busy = false;
+        message = "Passkey saved! Next time you can sign in with 1 tap.";
+        render();
+        setTimeout(() => backdrop.remove(), 1100);
+      } catch (err) {
+        passkeyAbort = null;
+        busy = false;
+        error = (err as Error).message;
+        render();
+      }
+    });
+  };
   render();
   document.body.appendChild(backdrop);
 }
@@ -409,6 +620,18 @@ class CrAuthElement extends HTMLElement {
     }
 
     const u = auth.user;
+    if (consumeJustSignedInCookie() && !isPasskeyPromptDismissed()) {
+      void defaultClient
+        .isPlatformPasskeyAvailable()
+        .then(async (ok) => {
+          if (!ok) return;
+          const existing = await defaultClient.listPasskeys().catch(() => null);
+          if (existing && existing.length === 0) {
+            openPasskeyPromptModal();
+          }
+        })
+        .catch(() => undefined);
+    }
     const roleLinks: string[] = [];
     if (u.role === "coach" || u.role === "admin") {
       roleLinks.push(`<a href="/coach" class="cr-btn cr-btn-outline" style="padding:6px 10px;font-size:13px;">Coach Deck</a>`);
@@ -1748,12 +1971,13 @@ class CrDonateElement extends HTMLElement {
 class CrMembersOnlyElement extends HTMLElement {
   private unsub?: () => void;
   private protectedHtml: string | null = null;
+  private isUnlocked = false;
 
   connectedCallback() {
     injectGlobalStylesOnce();
     if (this.protectedHtml === null) {
       this.protectedHtml = this.innerHTML;
-      this.innerHTML = `<div class="cr-wrap cr-card cr-muted">Checking member access...</div>`;
+      this.innerHTML = skeletonCards(1);
     }
     this.unsub = defaultClient.onAuthChange(() => void this.render());
     void this.render();
@@ -1772,6 +1996,7 @@ class CrMembersOnlyElement extends HTMLElement {
 
     const auth = await defaultClient.getMe().catch(() => ({ authenticated: false, user: null }));
     if (!auth.authenticated || !auth.user) {
+      this.isUnlocked = false;
       this.innerHTML = `
         <div class="cr-wrap cr-card">
           <h3 style="margin-top:0;">${escapeHtml(heading)}</h3>
@@ -1784,6 +2009,7 @@ class CrMembersOnlyElement extends HTMLElement {
     }
 
     if (requireActive && auth.user.membershipStatus !== "active" && auth.user.role === "member") {
+      this.isUnlocked = false;
       this.innerHTML = `
         <div class="cr-wrap cr-card">
           <h3 style="margin-top:0;">Active Membership Required</h3>
@@ -1794,7 +2020,10 @@ class CrMembersOnlyElement extends HTMLElement {
       return;
     }
 
-    this.innerHTML = this.protectedHtml ?? "";
+    if (!this.isUnlocked) {
+      this.isUnlocked = true;
+      this.innerHTML = this.protectedHtml ?? "";
+    }
   }
 }
 

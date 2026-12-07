@@ -95,9 +95,13 @@ export function registerPasskeyRoutes(
     db: Database;
     config: AppConfig;
     createSessionForUser: CreateSessionFn;
+    buildAuthUserPayload?: (
+      db: Database,
+      user: typeof users.$inferSelect,
+    ) => Promise<Record<string, unknown>>;
   },
 ) {
-  const { db, config, createSessionForUser } = deps;
+  const { db, config, createSessionForUser, buildAuthUserPayload } = deps;
 
   // List registered passkeys for the signed-in member
   app.get("/api/v1/auth/passkeys", async (c) => {
@@ -412,15 +416,19 @@ export function registerPasskeyRoutes(
       expires: expiresAt,
     });
 
+    const authUser = buildAuthUserPayload
+      ? await buildAuthUserPayload(db, user)
+      : {
+          id: user.id,
+          email: user.email,
+          firstName: user.firstName,
+          lastName: user.lastName,
+          role: user.role,
+        };
+
     return c.json({
       ok: true,
-      user: {
-        id: user.id,
-        email: user.email,
-        firstName: user.firstName,
-        lastName: user.lastName,
-        role: user.role,
-      },
+      user: authUser,
       ...(bearerToken ? { bearerToken } : {}),
     });
   });

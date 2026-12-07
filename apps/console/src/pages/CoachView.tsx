@@ -37,6 +37,7 @@ export function CoachView() {
   const [guestEmail, setGuestEmail] = useState("");
   const [guestWaiver, setGuestWaiver] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [busyCheckins, setBusyCheckins] = useState<Record<string, boolean>>({});
 
   const loadEvents = async () => {
     setLoading(true);
@@ -149,6 +150,8 @@ export function CoachView() {
   }, [walkupOpen, walkupTab, searchQ]);
 
   const toggleCheckIn = async (item: RosterItem) => {
+    if (busyCheckins[item.registrationId]) return;
+    setBusyCheckins((prev) => ({ ...prev, [item.registrationId]: true }));
     try {
       await apiFetch(`/api/v1/events/${selectedEventId}/roster/${item.registrationId}/checkin`, {
         method: "PATCH",
@@ -157,6 +160,12 @@ export function CoachView() {
       await loadRoster(selectedEventId);
     } catch (err) {
       setError((err as Error).message);
+    } finally {
+      setBusyCheckins((prev) => {
+        const next = { ...prev };
+        delete next[item.registrationId];
+        return next;
+      });
     }
   };
 
@@ -380,10 +389,19 @@ export function CoachView() {
                 <button
                   type="button"
                   className={`btn ${item.checkedIn ? "btn-green" : "btn-outline"}`}
-                  style={{ minWidth: 112, padding: "11px 14px" }}
+                  style={{ minWidth: 124, padding: "11px 14px" }}
+                  disabled={Boolean(busyCheckins[item.registrationId])}
                   onClick={() => void toggleCheckIn(item)}
                 >
-                  {item.checkedIn ? "Checked In" : "Check In"}
+                  {busyCheckins[item.registrationId] ? (
+                    <>
+                      <span className="spinner" aria-hidden="true" /> Updating...
+                    </>
+                  ) : item.checkedIn ? (
+                    "Checked In"
+                  ) : (
+                    "Check In"
+                  )}
                 </button>
               )}
             </div>
@@ -455,7 +473,15 @@ export function CoachView() {
                         disabled={submitting}
                         onClick={() => void addExistingMember(m)}
                       >
-                        {enableCheckin ? "Add & Check In" : "Add to Roster"}
+                        {submitting ? (
+                          <>
+                            <span className="spinner" aria-hidden="true" /> Adding...
+                          </>
+                        ) : enableCheckin ? (
+                          "Add & Check In"
+                        ) : (
+                          "Add to Roster"
+                        )}
                       </button>
                     </div>
                   ))}
@@ -496,7 +522,15 @@ export function CoachView() {
                   Guest signed poolside waiver (optional)
                 </label>
                 <button type="submit" className="btn btn-lg" disabled={submitting}>
-                  {enableCheckin ? "Add Guest & Check In" : "Add Guest to Roster"}
+                  {submitting ? (
+                    <>
+                      <span className="spinner" aria-hidden="true" /> Adding...
+                    </>
+                  ) : enableCheckin ? (
+                    "Add Guest & Check In"
+                  ) : (
+                    "Add Guest to Roster"
+                  )}
                 </button>
               </form>
             )}

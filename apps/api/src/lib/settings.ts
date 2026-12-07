@@ -44,6 +44,7 @@ export const DEFAULT_CLUB_SETTINGS: ClubSettings = {
     publicShowAnnouncementBodies: false,
   },
   pageVisibilityRules: [],
+  monthlyEmailLimit: 3000,
 };
 
 const SETTINGS_KEY = "site";
@@ -139,6 +140,12 @@ function mergeSettings(raw: Partial<ClubSettings> | undefined): ClubSettings {
     pageVisibilityRules: Array.isArray(val.pageVisibilityRules)
       ? val.pageVisibilityRules
       : DEFAULT_CLUB_SETTINGS.pageVisibilityRules,
+    monthlyEmailLimit:
+      typeof val.monthlyEmailLimit === "number" &&
+      Number.isFinite(val.monthlyEmailLimit) &&
+      val.monthlyEmailLimit >= 100
+        ? Math.floor(val.monthlyEmailLimit)
+        : DEFAULT_CLUB_SETTINGS.monthlyEmailLimit,
   };
 }
 
@@ -154,6 +161,7 @@ export function toPublicClubSettings(
     slackWebhooks: _slackWebhooks,
     memberCommunityLinks,
     contactRecipients,
+    monthlyEmailLimit: _monthlyEmailLimit,
     ...rest
   } = settings;
 
