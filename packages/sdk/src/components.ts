@@ -692,6 +692,23 @@ function resolveCategoryColor(slug: string, customColor?: string | null): string
   return sanitizeHexColor(customColor) ?? DEFAULT_CATEGORY_COLORS[slug] ?? "#0284c7";
 }
 
+function hexToSoftBg(hex: string): string {
+  const clean = hex.replace(/^#/, "");
+  const full =
+    clean.length === 3
+      ? clean
+          .split("")
+          .map((ch) => ch + ch)
+          .join("")
+      : clean.slice(0, 6);
+  if (full.length !== 6) return "#f1f5f9";
+  const r = Number.parseInt(full.slice(0, 2), 16);
+  const g = Number.parseInt(full.slice(2, 4), 16);
+  const b = Number.parseInt(full.slice(4, 6), 16);
+  if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return "#f1f5f9";
+  return `rgba(${r},${g},${b},0.14)`;
+}
+
 const FALLBACK_CALENDAR_CATEGORIES: Array<{ slug: string; label: string; color: string }> = [
   { slug: "swim", label: "Swim", color: DEFAULT_CATEGORY_COLORS.swim },
   { slug: "bike", label: "Bike", color: DEFAULT_CATEGORY_COLORS.bike },
@@ -1119,6 +1136,12 @@ class CrCalendarElement extends HTMLElement {
     }
   }
 
+  private getCategoryBadgeStyle(slug: string): string {
+    const matched = this.availableCategories.find((c) => c.slug === slug);
+    const color = matched?.color ?? resolveCategoryColor(slug);
+    return `style="background:${hexToSoftBg(color)};color:${escapeHtml(color)};"`;
+  }
+
   private renderEventCard(ev: ClubEvent, user: ClubUser | null): string {
     const reg = ev.myRegistration;
 
@@ -1173,7 +1196,7 @@ class CrCalendarElement extends HTMLElement {
         <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
           <div>
             <div style="display:flex;gap:6px;align-items:center;margin-bottom:6px;flex-wrap:wrap;">
-              <span class="cr-badge ${categoryClass(ev.category)}">${escapeHtml(ev.category)}</span>
+              <span class="cr-badge ${categoryClass(ev.category)}" ${this.getCategoryBadgeStyle(ev.category)}>${escapeHtml(ev.category)}</span>
               <span class="cr-badge ${ev.priceCents > 0 ? "cr-badge-paid" : "cr-badge-active"}">${formatPrice(ev.priceCents)}</span>
             </div>
             <h3 style="margin:0;font-size:18px;">${escapeHtml(ev.title)}</h3>
@@ -1244,7 +1267,7 @@ class CrCalendarElement extends HTMLElement {
           const timeStr = ev.startsAt
             ? new Date(ev.startsAt).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
             : "";
-          return `<a href="#event-${ev.id}" class="cr-cal-pill ${categoryClass(ev.category)}" title="${escapeHtml(`${ev.title} (${timeStr})`)}">${check}${escapeHtml(ev.title)}</a>`;
+          return `<a href="#event-${ev.id}" class="cr-cal-pill ${categoryClass(ev.category)}" ${this.getCategoryBadgeStyle(ev.category)} title="${escapeHtml(`${ev.title} (${timeStr})`)}">${check}${escapeHtml(ev.title)}</a>`;
         })
         .join("");
 

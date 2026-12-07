@@ -7,8 +7,8 @@ export const DEFAULT_CLUB_SETTINGS: ClubSettings = {
   enableCoachCheckin: true,
   eventCategories: [
     { slug: "swim", label: "Swim", color: "#0284c7" },
-    { slug: "bike", label: "Bike", color: "#d97706" },
-    { slug: "run", label: "Run", color: "#059669" },
+    { slug: "bike", label: "Bike", color: "#15803d" },
+    { slug: "run", label: "Run", color: "#ea580c" },
     { slug: "clinic", label: "Clinic", color: "#7c3aed" },
     { slug: "social", label: "Social", color: "#db2777" },
     { slug: "race", label: "Race", color: "#dc2626" },
