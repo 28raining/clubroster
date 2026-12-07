@@ -25,8 +25,11 @@ export function buildOpenApiSpec(config: AppConfig) {
         get: { tags: ["system"], summary: "Get public club site settings (categories, waiver, custom fields, contact department labels, donations)" },
       },
       "/api/v1/admin/settings": {
-        get: { tags: ["admin"], summary: "Get full club site settings including contact recipient emails (admin only)" },
+        get: { tags: ["admin"], summary: "Get full club site settings including contact recipients and Slack webhooks (admin only)" },
         patch: { tags: ["admin"], summary: "Update club site settings (admin only)" },
+      },
+      "/api/v1/admin/slack/test": {
+        post: { tags: ["admin"], summary: "Send a test message to a configured Slack Incoming Webhook (admin only)" },
       },
       "/api/v1/auth/magic-link": {
         post: { tags: ["auth"], summary: "Request a passwordless magic link and 6-digit login code" },
@@ -111,6 +114,17 @@ export function buildOpenApiSpec(config: AppConfig) {
         patch: { tags: ["admin"], summary: "Update a club mailing list (admin)" },
         delete: { tags: ["admin"], summary: "Delete a club mailing list (admin)" },
       },
+      "/api/v1/roles": {
+        get: { tags: ["members"], summary: "List public club leadership / board roles and currently assigned member names" },
+      },
+      "/api/v1/admin/roles": {
+        get: { tags: ["admin"], summary: "List all club roles / board positions with assigned members (admin)" },
+        post: { tags: ["admin"], summary: "Create a custom club role / board position and optionally assign members (admin)" },
+      },
+      "/api/v1/admin/roles/{id}": {
+        patch: { tags: ["admin"], summary: "Update a club role or modify which members hold that position (admin)" },
+        delete: { tags: ["admin"], summary: "Delete a club role / board position (admin)" },
+      },
       "/api/v1/admin/audit-logs": {
         get: { tags: ["admin"], summary: "List recent audit log entries" },
       },
@@ -122,7 +136,14 @@ export function buildOpenApiSpec(config: AppConfig) {
         get: { tags: ["events"], summary: "Subscribeable iCalendar (.ics) feed" },
       },
       "/api/v1/events/{id}": {
+        patch: {
+          tags: ["events"],
+          summary: "Update session details or coach workout notes, with optional Slack posting (coach/admin)",
+        },
         delete: { tags: ["events"], summary: "Cancel a single event or entire future series (?scope=series) (admin)" },
+      },
+      "/api/v1/events/{id}/slack": {
+        post: { tags: ["events"], summary: "Post or re-post a session and its workout to configured Slack channel(s) (coach/admin)" },
       },
       "/api/v1/events/{id}/register": {
         post: { tags: ["events"], summary: "Register for a session (instant free or Stripe/mock checkout)" },

@@ -1,5 +1,11 @@
 import { useEffect, useState } from "react";
-import { apiFetch, type RosterItem, type SearchMember, type SessionEvent } from "../api";
+import {
+  apiFetch,
+  type PublicSlackTarget,
+  type RosterItem,
+  type SearchMember,
+  type SessionEvent,
+} from "../api";
 
 function formatMembershipBadge(status: string): string {
   if (status === "active") return "Active Member";
@@ -12,6 +18,11 @@ export function CoachView() {
   const [events, setEvents] = useState<SessionEvent[]>([]);
   const [selectedEventId, setSelectedEventId] = useState<string>("");
   const [roster, setRoster] = useState<RosterItem[]>([]);
+  const [slackTargets, setSlackTargets] = useState<PublicSlackTarget[]>([]);
+  const [workoutDraft, setWorkoutDraft] = useState("");
+  const [slackTargetId, setSlackTargetId] = useState("");
+  const [savingWorkout, setSavingWorkout] = useState(false);
+  const [workoutNotice, setWorkoutNotice] = useState("");
   const [enableCheckin, setEnableCheckin] = useState(true);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -54,11 +65,66 @@ export function CoachView() {
   const loadRoster = async (eventId: string) => {
     if (!eventId) return;
     try {
-      const data = await apiFetch<{ roster: RosterItem[] }>(`/api/v1/events/${eventId}/roster`);
+      const data = await apiFetch<{
+        event: { workoutNotes?: string; slackPostedAt?: string | null };
+        roster: RosterItem[];
+        slackTargets?: PublicSlackTarget[];
+      }>(`/api/v1/events/${eventId}/roster`);
       setRoster(data.roster);
+      setWorkoutDraft(data.event.workoutNotes ?? "");
+      setSlackTargets(data.slackTargets ?? []);
+      setWorkoutNotice("");
       setError("");
     } catch (err) {
       setError((err as Error).message);
+    }
+  };
+
+  const saveWorkout = async (postToSlack: boolean) => {
+    if (!selectedEventId) return;
+    setSavingWorkout(true);
+    setWorkoutNotice("");
+    setError("");
+    try {
+      const res = await apiFetch<{
+        ok: boolean;
+        event: SessionEvent;
+        slack?: { posted: boolean; channels: string[]; error?: string };
+      }>(`/api/v1/events/${selectedEventId}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          workoutNotes: workoutDraft,
+          ...(postToSlack ? { postToSlack: true } : {}),
+          ...(postToSlack && slackTargetId ? { slackTargetId } : {}),
+        }),
+      });
+      setEvents((prev) =>
+        prev.map((ev) =>
+          ev.id === selectedEventId
+            ? {
+                ...ev,
+                workoutNotes: res.event.workoutNotes ?? workoutDraft,
+                slackPostedAt: res.event.slackPostedAt ?? ev.slackPostedAt,
+              }
+            : ev,
+        ),
+      );
+      if (postToSlack) {
+        if (res.slack?.posted) {
+          setWorkoutNotice(
+            `Workout saved and posted to Slack (${res.slack.channels.join(", ")}).`,
+          );
+        } else {
+          setWorkoutNotice("Workout saved, but Slack delivery failed.");
+          setError(res.slack?.error ?? "Slack webhook delivery failed.");
+        }
+      } else {
+        setWorkoutNotice("Workout saved to session.");
+      }
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setSavingWorkout(false);
     }
   };
 
@@ -140,6 +206,13 @@ export function CoachView() {
 
   const selectedEvent = events.find((e) => e.id === selectedEventId);
   const checkedInCount = roster.filter((r) => r.checkedIn).length;
+  const matchedSlackLabels = selectedEvent
+    ? (() => {
+        const catMatches = slackTargets.filter((t) => t.categories.includes(selectedEvent.category));
+        if (catMatches.length > 0) return catMatches.map((t) => t.label);
+        return slackTargets.filter((t) => t.categories.length === 0).map((t) => t.label);
+      })()
+    : [];
 
   return (
     <div className="container" style={{ maxWidth: 720 }}>
@@ -194,6 +267,82 @@ export function CoachView() {
           </div>
         )}
       </div>
+
+      {selectedEvent && (
+        <div className="card" style={{ marginBottom: 16 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 8, flexWrap: "wrap" }}>
+            <label htmlFor="coach-workout-notes" style={{ fontWeight: 700, fontSize: 14 }}>
+              Session Workout
+            </label>
+            {selectedEvent.slackPostedAt && (
+              <span className="badge badge-green">
+                Posted to Slack {new Date(selectedEvent.slackPostedAt).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}
+              </span>
+            )}
+          </div>
+          <textarea
+            id="coach-workout-notes"
+            className="textarea"
+            rows={4}
+            placeholder="Add this week's workout (e.g., Warmup: 2mi easy + strides, Main Set: 6x800m @ 5K pace, Cooldown: 1mi easy)..."
+            value={workoutDraft}
+            onChange={(e) => setWorkoutDraft(e.target.value)}
+          />
+          {workoutNotice && (
+            <div className="alert-ok" style={{ marginTop: 10, marginBottom: 0 }}>
+              {workoutNotice}
+            </div>
+          )}
+          <div style={{ display: "flex", gap: 8, marginTop: 10, flexWrap: "wrap", alignItems: "center" }}>
+            <button
+              type="button"
+              className="btn btn-outline"
+              disabled={savingWorkout}
+              onClick={() => void saveWorkout(false)}
+            >
+              {savingWorkout ? "Saving..." : "Save Workout"}
+            </button>
+            {slackTargets.length > 0 ? (
+              <>
+                {slackTargets.length > 1 && (
+                  <select
+                    className="select"
+                    style={{ width: "auto", minWidth: 165 }}
+                    value={slackTargetId}
+                    onChange={(e) => setSlackTargetId(e.target.value)}
+                    aria-label="Slack channel"
+                  >
+                    <option value="">
+                      Auto ({matchedSlackLabels.length > 0 ? matchedSlackLabels.join(", ") : "no match"})
+                    </option>
+                    {slackTargets.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.label}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={savingWorkout || (!slackTargetId && matchedSlackLabels.length === 0)}
+                  onClick={() => void saveWorkout(true)}
+                >
+                  {savingWorkout
+                    ? "Posting..."
+                    : selectedEvent.slackPostedAt
+                      ? "Save & Re-post to Slack"
+                      : "Save & Post to Slack"}
+                </button>
+              </>
+            ) : (
+              <span className="muted" style={{ fontSize: 12 }}>
+                Connect a Slack webhook in <code>/admin &rarr; Site Settings</code> to post workouts to Slack.
+              </span>
+            )}
+          </div>
+        </div>
+      )}
 
       <div className="grid">
         {roster.length === 0 ? (

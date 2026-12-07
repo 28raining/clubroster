@@ -50,6 +50,27 @@ export const ContactRecipientSchema = z.object({
 });
 export type ContactRecipient = z.infer<typeof ContactRecipientSchema>;
 
+export const SlackWebhookTargetSchema = z.object({
+  id: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .regex(/^[a-z0-9_-]{1,40}$/),
+  label: z.string().trim().min(1).max(80),
+  webhookUrl: z
+    .string()
+    .trim()
+    .url()
+    .refine(
+      (u) =>
+        u.startsWith("https://hooks.slack.com/") ||
+        u.startsWith("https://hooks.slack-gov.com/"),
+      "Must be a valid Slack Incoming Webhook URL (https://hooks.slack.com/...)",
+    ),
+  categories: z.array(EventCategorySchema).max(20).default([]),
+});
+export type SlackWebhookTarget = z.infer<typeof SlackWebhookTargetSchema>;
+
 export const BillingIntervalSchema = z.enum(["year", "month", "one_time"]);
 export type BillingInterval = z.infer<typeof BillingIntervalSchema>;
 
@@ -82,6 +103,30 @@ export const CreateMailingListSchema = z.object({
 });
 
 export const UpdateMailingListSchema = CreateMailingListSchema.partial().omit({ slug: true });
+
+export const CreateClubRoleSchema = z.object({
+  title: z.string().trim().min(2).max(100),
+  slug: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .regex(/^[a-z0-9][a-z0-9_-]{0,47}$/, "Slug must be lowercase alphanumeric/hyphen/underscore")
+    .optional(),
+  description: z.string().max(500).default(""),
+  sortOrder: z.number().int().min(0).max(9999).default(0),
+  isPublic: z.boolean().default(true),
+  showInContact: z.boolean().default(true),
+  userIds: z.array(z.string().min(1)).max(50).optional(),
+});
+
+export const UpdateClubRoleSchema = z.object({
+  title: z.string().trim().min(2).max(100).optional(),
+  description: z.string().max(500).optional(),
+  sortOrder: z.number().int().min(0).max(9999).optional(),
+  isPublic: z.boolean().optional(),
+  showInContact: z.boolean().optional(),
+  userIds: z.array(z.string().min(1)).max(50).optional(),
+});
 
 export const MagicLinkRequestSchema = z.object({
   email: z.string().trim().toLowerCase().email(),
@@ -135,6 +180,7 @@ export const EventRecurrenceSchema = z.object({
 export const CreateEventSchema = z.object({
   title: z.string().trim().min(2).max(160),
   description: z.string().max(4000).default(""),
+  workoutNotes: z.string().max(8000).default(""),
   category: EventCategorySchema.default("swim"),
   location: z.string().trim().min(1).max(200),
   startsAt: z.string().datetime(),
@@ -144,6 +190,28 @@ export const CreateEventSchema = z.object({
   membershipRequired: z.boolean().default(true),
   coachId: z.string().uuid().nullable().optional(),
   recurrence: EventRecurrenceSchema.optional(),
+  postToSlack: z.boolean().optional(),
+  slackTargetId: z.string().trim().max(40).optional(),
+});
+
+export const UpdateEventSchema = z.object({
+  title: z.string().trim().min(2).max(160).optional(),
+  description: z.string().max(4000).optional(),
+  workoutNotes: z.string().max(8000).optional(),
+  category: EventCategorySchema.optional(),
+  location: z.string().trim().min(1).max(200).optional(),
+  startsAt: z.string().datetime().optional(),
+  endsAt: z.string().datetime().optional(),
+  capacity: z.number().int().min(1).max(2000).nullable().optional(),
+  priceCents: z.number().int().min(0).max(500000).optional(),
+  membershipRequired: z.boolean().optional(),
+  coachId: z.string().uuid().nullable().optional(),
+  postToSlack: z.boolean().optional(),
+  slackTargetId: z.string().trim().max(40).optional(),
+});
+
+export const PostEventToSlackSchema = z.object({
+  slackTargetId: z.string().trim().max(40).optional(),
 });
 
 export const CoachWalkupSchema = z
@@ -226,12 +294,14 @@ export const ClubSettingsSchema = z.object({
   waiverText: z.string().trim().min(1).max(10000),
   customProfileFields: z.array(CustomProfileFieldSchema).max(12),
   contactRecipients: z.array(ContactRecipientSchema).max(30),
+  slackWebhooks: z.array(SlackWebhookTargetSchema).max(20),
   donationsEnabled: z.boolean(),
   donationSuggestedAmountsCents: z.array(z.number().int().min(100).max(10000000)).min(1).max(8),
   donationNote: z.string().max(500),
 });
 export type ClubSettings = z.infer<typeof ClubSettingsSchema>;
 
-export interface PublicClubSettings extends Omit<ClubSettings, "contactRecipients"> {
+export interface PublicClubSettings
+  extends Omit<ClubSettings, "contactRecipients" | "slackWebhooks"> {
   contactRecipients: Array<{ id: string; label: string }>;
 }

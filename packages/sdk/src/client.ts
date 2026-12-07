@@ -25,6 +25,7 @@ export interface ClubEvent {
   id: string;
   title: string;
   description: string;
+  workoutNotes?: string | null;
   category: string;
   location: string | null;
   startsAt: string | null;
@@ -33,6 +34,7 @@ export interface ClubEvent {
   priceCents: number;
   membershipRequired: boolean;
   seriesId?: string | null;
+  slackPostedAt?: string | null;
   coachName: string | null;
   confirmedCount: number | null;
   waitlistedCount: number | null;
@@ -88,6 +90,17 @@ export interface PasskeyItem {
   backedUp: boolean;
   lastUsedAt: string | null;
   createdAt: string;
+}
+
+export interface ClubRoleItem {
+  id: string;
+  slug: string;
+  title: string;
+  description: string;
+  sortOrder: number;
+  isPublic: boolean;
+  showInContact: boolean;
+  members: Array<{ id: string; firstName: string; lastName: string }>;
 }
 
 export class ClubRosterClient {
@@ -337,6 +350,11 @@ export class ClubRosterClient {
       method: "PATCH",
       body: JSON.stringify({ subscribed }),
     });
+  }
+
+  async listClubRoles(): Promise<ClubRoleItem[]> {
+    const data = await this.request<{ roles: ClubRoleItem[] }>("/api/v1/roles");
+    return data.roles;
   }
 
   async sendContactMessage(payload: {

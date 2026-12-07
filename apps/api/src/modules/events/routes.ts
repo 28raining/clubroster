@@ -1,10 +1,21 @@
 import type { Hono } from "hono";
 import { and, asc, eq, gte, isNull, lte, ne, sql } from "drizzle-orm";
-import { CoachWalkupSchema, CreateEventSchema } from "@clubroster/shared";
+import {
+  CoachWalkupSchema,
+  CreateEventSchema,
+  PostEventToSlackSchema,
+  UpdateEventSchema,
+} from "@clubroster/shared";
 import type { Database } from "../../db/index.js";
 import type { AppConfig } from "../../config.js";
 import type { EmailSender } from "../../lib/email.js";
 import type { BillingProvider } from "../../lib/stripe.js";
+import {
+  buildEventSlackPayload,
+  listPublicSlackTargets,
+  resolveSlackTargetsForCategory,
+  type SlackSender,
+} from "../../lib/slack.js";
 import {
   eventRegistrations,
   events,
@@ -31,9 +42,94 @@ export function registerEventRoutes(
     config: AppConfig;
     emailSender: EmailSender;
     billing: BillingProvider;
+    slackSender: SlackSender;
   },
 ) {
-  const { db, config, emailSender, billing } = deps;
+  const { db, config, emailSender, billing, slackSender } = deps;
+
+  async function postEventToSlackChannels(params: {
+    ev: {
+      id: string;
+      title: string;
+      description: string;
+      workoutNotes: string;
+      category: string;
+      location: string;
+      startsAt: Date;
+      endsAt: Date;
+      coachId: string | null;
+    };
+    actor: { userId: string; firstName: string; lastName: string; viaApiKey?: boolean };
+    slackTargetId?: string;
+  }): Promise<{ posted: boolean; channels: string[]; error?: string }> {
+    const settings = await getClubSettings(db);
+    const targets = resolveSlackTargetsForCategory(
+      settings,
+      config,
+      params.ev.category,
+      params.slackTargetId,
+    );
+    if (targets.length === 0) {
+      return {
+        posted: false,
+        channels: [],
+        error: "No Slack webhook configured for this category. Add one in Admin → Site Settings.",
+      };
+    }
+
+    let coachName: string | null = null;
+    if (params.ev.coachId) {
+      const [coach] = await db
+        .select({ firstName: users.firstName, lastName: users.lastName })
+        .from(users)
+        .where(eq(users.id, params.ev.coachId))
+        .limit(1);
+      if (coach) coachName = `${coach.firstName} ${coach.lastName}`;
+    }
+
+    const payload = buildEventSlackPayload({
+      clubName: config.CLUB_NAME,
+      appUrl: config.APP_URL,
+      event: params.ev,
+      coachName,
+      postedByName: params.actor.viaApiKey
+        ? null
+        : `${params.actor.firstName} ${params.actor.lastName}`,
+    });
+
+    const postedChannels: string[] = [];
+    const errors: string[] = [];
+
+    for (const target of targets) {
+      const result = await slackSender.send(target.webhookUrl, payload);
+      if (result.ok) {
+        postedChannels.push(target.label);
+      } else {
+        errors.push(`${target.label}: ${result.error ?? "Delivery failed"}`);
+      }
+    }
+
+    if (postedChannels.length > 0) {
+      await db
+        .update(events)
+        .set({ slackPostedAt: new Date() })
+        .where(eq(events.id, params.ev.id));
+
+      await logAudit(db, {
+        actorUserId: params.actor.viaApiKey ? null : params.actor.userId,
+        action: "event.slack_posted",
+        targetType: "event",
+        targetId: params.ev.id,
+        metadata: { channels: postedChannels, title: params.ev.title },
+      });
+    }
+
+    return {
+      posted: postedChannels.length > 0,
+      channels: postedChannels,
+      ...(errors.length > 0 ? { error: errors.join("; ") } : {}),
+    };
+  }
 
   app.get("/api/v1/events", async (c) => {
     const actor = c.get("actor");
@@ -63,6 +159,7 @@ export function registerEventRoutes(
         id: events.id,
         title: events.title,
         description: events.description,
+        workoutNotes: events.workoutNotes,
         category: events.category,
         location: events.location,
         startsAt: events.startsAt,
@@ -72,6 +169,7 @@ export function registerEventRoutes(
         membershipRequired: events.membershipRequired,
         coachId: events.coachId,
         seriesId: events.seriesId,
+        slackPostedAt: events.slackPostedAt,
         coachFirstName: users.firstName,
         coachLastName: users.lastName,
       })
@@ -126,6 +224,7 @@ export function registerEventRoutes(
           id: ev.id,
           title: ev.title,
           description: ev.description,
+          workoutNotes: null,
           category: ev.category,
           location: null,
           startsAt: null,
@@ -134,6 +233,7 @@ export function registerEventRoutes(
           priceCents: ev.priceCents,
           membershipRequired: ev.membershipRequired,
           seriesId: ev.seriesId,
+          slackPostedAt: null,
           coachName: null,
           confirmedCount: null,
           waitlistedCount: null,
@@ -147,6 +247,7 @@ export function registerEventRoutes(
         id: ev.id,
         title: ev.title,
         description: ev.description,
+        workoutNotes: ev.workoutNotes,
         category: ev.category,
         location: ev.location,
         startsAt: ev.startsAt,
@@ -155,6 +256,7 @@ export function registerEventRoutes(
         priceCents: ev.priceCents,
         membershipRequired: ev.membershipRequired,
         seriesId: ev.seriesId,
+        slackPostedAt: ev.slackPostedAt,
         coachName: ev.coachFirstName ? `${ev.coachFirstName} ${ev.coachLastName}` : null,
         confirmedCount: counts.confirmed,
         waitlistedCount: counts.waitlisted,
@@ -185,6 +287,12 @@ export function registerEventRoutes(
     ];
 
     for (const ev of rows) {
+      const icsDescParts = [ev.description.trim()];
+      if (ev.workoutNotes.trim()) {
+        icsDescParts.push(`Workout:\n${ev.workoutNotes.trim()}`);
+      }
+      const icsDesc =
+        icsDescParts.filter(Boolean).join("\n\n") || `Register at ${config.APP_URL}/calendar.html`;
       lines.push(
         "BEGIN:VEVENT",
         `UID:${ev.id}@${config.CLUB_DOMAIN}`,
@@ -193,7 +301,7 @@ export function registerEventRoutes(
         `DTEND:${formatIcsDate(ev.endsAt)}`,
         `SUMMARY:${escapeIcsText(ev.title)}`,
         `LOCATION:${escapeIcsText(ev.location)}`,
-        `DESCRIPTION:${escapeIcsText(ev.description || `Register at ${config.APP_URL}/calendar.html`)}`,
+        `DESCRIPTION:${escapeIcsText(icsDesc)}`,
         "END:VEVENT",
       );
     }
@@ -243,6 +351,7 @@ export function registerEventRoutes(
       rowsToInsert.push({
         title: data.title,
         description: data.description,
+        workoutNotes: data.workoutNotes,
         category: data.category,
         location: data.location,
         startsAt: occStart,
@@ -256,7 +365,7 @@ export function registerEventRoutes(
     }
 
     const createdRows = await db.insert(events).values(rowsToInsert).returning();
-    const created = createdRows[0];
+    let created = createdRows[0];
 
     await logAudit(db, {
       actorUserId: actor.viaApiKey ? null : actor.userId,
@@ -271,13 +380,170 @@ export function registerEventRoutes(
       },
     });
 
+    let slackResult: { posted: boolean; channels: string[]; error?: string } | undefined;
+    if (data.postToSlack) {
+      slackResult = await postEventToSlackChannels({
+        ev: created,
+        actor,
+        slackTargetId: data.slackTargetId,
+      });
+      if (slackResult.posted) {
+        const [refreshed] = await db.select().from(events).where(eq(events.id, created.id)).limit(1);
+        if (refreshed) created = refreshed;
+      }
+    }
+
     return c.json(
       {
         event: created,
         ...(createdRows.length > 1 ? { events: createdRows, seriesId } : {}),
+        ...(slackResult ? { slack: slackResult } : {}),
       },
       201,
     );
+  });
+
+  // Update event details / coach workout notes (and optionally post to Slack)
+  app.patch("/api/v1/events/:id", async (c) => {
+    const auth = requireRole(c, ["coach", "admin"]);
+    if ("error" in auth) return auth.error;
+    const { actor } = auth;
+
+    const id = c.req.param("id");
+    const [existing] = await db
+      .select()
+      .from(events)
+      .where(and(eq(events.id, id), isNull(events.canceledAt)))
+      .limit(1);
+    if (!existing) return c.json({ error: "Event not found" }, 404);
+
+    const body = await readJsonBody(c);
+    const parsed = UpdateEventSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: "Invalid event update payload", details: parsed.error.flatten() }, 400);
+    }
+    const data = parsed.data;
+
+    // Coaches may update workoutNotes and description; other fields require admin role
+    const adminOnlyFields = [
+      "title",
+      "category",
+      "location",
+      "startsAt",
+      "endsAt",
+      "capacity",
+      "priceCents",
+      "membershipRequired",
+      "coachId",
+    ] as const;
+    if (actor.role !== "admin") {
+      const attemptedAdminField = adminOnlyFields.find((f) => data[f] !== undefined);
+      if (attemptedAdminField) {
+        return c.json(
+          { error: `Only admins can modify '${attemptedAdminField}'. Coaches can update workoutNotes and description.` },
+          403,
+        );
+      }
+    }
+
+    const nextStartsAt = data.startsAt ? new Date(data.startsAt) : existing.startsAt;
+    const nextEndsAt = data.endsAt ? new Date(data.endsAt) : existing.endsAt;
+    if (nextEndsAt <= nextStartsAt) {
+      return c.json({ error: "endsAt must be after startsAt" }, 400);
+    }
+
+    const patch: Partial<typeof events.$inferInsert> = {};
+    if (data.title !== undefined) patch.title = data.title;
+    if (data.description !== undefined) patch.description = data.description;
+    if (data.workoutNotes !== undefined) patch.workoutNotes = data.workoutNotes;
+    if (data.category !== undefined) patch.category = data.category;
+    if (data.location !== undefined) patch.location = data.location;
+    if (data.startsAt !== undefined) patch.startsAt = nextStartsAt;
+    if (data.endsAt !== undefined) patch.endsAt = nextEndsAt;
+    if (data.capacity !== undefined) patch.capacity = data.capacity;
+    if (data.priceCents !== undefined) patch.priceCents = data.priceCents;
+    if (data.membershipRequired !== undefined) patch.membershipRequired = data.membershipRequired;
+    if (data.coachId !== undefined) patch.coachId = data.coachId;
+
+    let updated = existing;
+    if (Object.keys(patch).length > 0) {
+      const [row] = await db
+        .update(events)
+        .set(patch)
+        .where(eq(events.id, id))
+        .returning();
+      updated = row;
+
+      await logAudit(db, {
+        actorUserId: actor.viaApiKey ? null : actor.userId,
+        action:
+          Object.keys(patch).every((k) => k === "workoutNotes" || k === "description")
+            ? "event.workout_updated"
+            : "event.updated",
+        targetType: "event",
+        targetId: id,
+        metadata: { fields: Object.keys(patch), title: updated.title },
+      });
+    }
+
+    let slackResult: { posted: boolean; channels: string[]; error?: string } | undefined;
+    if (data.postToSlack) {
+      slackResult = await postEventToSlackChannels({
+        ev: updated,
+        actor,
+        slackTargetId: data.slackTargetId,
+      });
+      if (slackResult.posted) {
+        const [refreshed] = await db.select().from(events).where(eq(events.id, id)).limit(1);
+        if (refreshed) updated = refreshed;
+      }
+    }
+
+    return c.json({
+      ok: true,
+      event: updated,
+      ...(slackResult ? { slack: slackResult } : {}),
+    });
+  });
+
+  // Post (or re-post) an event & workout to Slack
+  app.post("/api/v1/events/:id/slack", async (c) => {
+    const auth = requireRole(c, ["coach", "admin"]);
+    if ("error" in auth) return auth.error;
+    const { actor } = auth;
+
+    const id = c.req.param("id");
+    const [ev] = await db
+      .select()
+      .from(events)
+      .where(and(eq(events.id, id), isNull(events.canceledAt)))
+      .limit(1);
+    if (!ev) return c.json({ error: "Event not found" }, 404);
+
+    const body = await readJsonBody(c);
+    const parsed = PostEventToSlackSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: "Invalid Slack post payload", details: parsed.error.flatten() }, 400);
+    }
+
+    const slackResult = await postEventToSlackChannels({
+      ev,
+      actor,
+      slackTargetId: parsed.data.slackTargetId,
+    });
+    if (!slackResult.posted) {
+      return c.json(
+        { error: slackResult.error ?? "Failed to post to Slack", slack: slackResult },
+        slackResult.error?.includes("No Slack webhook") ? 400 : 502,
+      );
+    }
+
+    const [refreshed] = await db.select().from(events).where(eq(events.id, id)).limit(1);
+    return c.json({
+      ok: true,
+      event: refreshed ?? ev,
+      slack: slackResult,
+    });
   });
 
   app.delete("/api/v1/events/:id", async (c) => {
@@ -586,7 +852,10 @@ export function registerEventRoutes(
       };
     });
 
-    return c.json({ event: ev, roster });
+    const settings = await getClubSettings(db);
+    const slackTargets = listPublicSlackTargets(settings, config);
+
+    return c.json({ event: ev, roster, slackTargets });
   });
 
   // Poolside Check-In Toggle

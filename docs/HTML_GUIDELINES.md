@@ -45,6 +45,7 @@ Style all components to match your club's colors and typography using CSS custom
 | **Member Directory** | `<cr-directory></cr-directory>` | Searchable opt-in directory (active signed-in members only) | — |
 | **Club Donations** | `<cr-donate></cr-donate>` | Nonprofit/club donation widget with preset and custom amounts via Stripe or Mock Checkout (`POST /api/v1/billing/donate`) | `note="Optional custom donation note"` |
 | **Members-Only Gate** | `<cr-members-only>...</cr-members-only>` | Declarative wrapper that hides static HTML content (e.g., volunteer sign-ups, Slack links, sponsor discount codes) until a member signs in | `require-active="true"`, `heading="..."`, `message="..."` |
+| **Board & Leadership** | `<cr-board></cr-board>` | Public grid of custom club roles / board positions (e.g., President, Treasurer, Swim Director) and currently assigned member names managed in `/admin → Board & Roles` | `contact-url="/contact.html"` |
 
 ### Quick Copy-Paste Snippets
 

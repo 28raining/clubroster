@@ -51,6 +51,15 @@ const BASE_STYLES = `
     display: inline-block; font-style: italic; font-size: 13px;
     background: #f1f5f9; color: #64748b; padding: 1px 8px; border-radius: 6px;
   }
+  .cr-workout-box {
+    background: #f8fafc; border: 1px solid var(--cr-border, #e2e8f0);
+    border-left: 3px solid var(--cr-accent, #0284c7); border-radius: 8px;
+    padding: 10px 12px; font-size: 14px; line-height: 1.55; color: #1e293b;
+  }
+  .cr-workout-label {
+    font-size: 11px; font-weight: 700; text-transform: uppercase;
+    letter-spacing: 0.05em; color: #475569; margin-bottom: 4px;
+  }
   .cr-input {
     width: 100%; box-sizing: border-box; padding: 10px 12px; font-size: 14px;
     border: 1px solid var(--cr-border, #cbd5e1); border-radius: 8px; background: #fff;
@@ -121,6 +130,15 @@ function escapeHtml(str: string): string {
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
+}
+
+function renderSafeRichText(str: string): string {
+  const escaped = escapeHtml(str);
+  return escaped.replace(/https?:\/\/[^\s<>"']+/g, (match) => {
+    const clean = match.replace(/[.,;:!?)]+$/, "");
+    const trailing = match.slice(clean.length);
+    return `<a href="${clean}" target="_blank" rel="noopener noreferrer" style="color:var(--cr-accent,#0284c7);text-decoration:underline;word-break:break-word;">${clean}</a>${trailing}`;
+  });
 }
 
 function categoryClass(category: string): string {
@@ -711,7 +729,12 @@ class CrCalendarElement extends HTMLElement {
           <span><strong>Where:</strong> ${whereHtml}</span>
           <span><strong>Roster:</strong> ${rosterHtml}</span>
         </div>
-        ${ev.description ? `<p style="margin:0;font-size:14px;line-height:1.55;color:#334155;">${escapeHtml(ev.description)}</p>` : ""}
+        ${ev.description ? `<p style="margin:0;font-size:14px;line-height:1.55;color:#334155;white-space:pre-line;">${renderSafeRichText(ev.description)}</p>` : ""}
+        ${
+          !isHidden && ev.workoutNotes?.trim()
+            ? `<div class="cr-workout-box"><div class="cr-workout-label">Workout</div><div style="white-space:pre-line;">${renderSafeRichText(ev.workoutNotes.trim())}</div></div>`
+            : ""
+        }
       </div>
     `;
   }
@@ -1532,6 +1555,55 @@ class CrMembersOnlyElement extends HTMLElement {
   }
 }
 
+/** <cr-board contact-url="/contact.html"> — Public Board of Directors & Club Leadership directory */
+class CrBoardElement extends HTMLElement {
+  connectedCallback() {
+    injectGlobalStylesOnce();
+    void this.render();
+  }
+
+  async render() {
+    this.innerHTML = `<div class="cr-wrap cr-muted">Loading club leadership...</div>`;
+    try {
+      const roles = await defaultClient.listClubRoles();
+      const contactUrl = this.getAttribute("contact-url") || "/contact.html";
+      if (roles.length === 0) {
+        this.innerHTML = `<div class="cr-wrap cr-card cr-muted">Club leadership positions will appear here soon.</div>`;
+        return;
+      }
+
+      this.innerHTML = `
+        <div class="cr-wrap" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:16px;">
+          ${roles
+            .map((r) => {
+              const names =
+                r.members.length > 0
+                  ? r.members.map((m) => `${m.firstName} ${m.lastName}`).join(", ")
+                  : "Open Position";
+              return `
+              <div class="cr-card" style="display:flex;flex-direction:column;justify-content:space-between;gap:10px;">
+                <div>
+                  <div class="cr-badge" style="margin-bottom:8px;">${escapeHtml(r.title)}</div>
+                  <div style="font-size:17px;font-weight:700;">${escapeHtml(names)}</div>
+                  ${r.description ? `<p class="cr-muted" style="margin:6px 0 0;font-size:13px;line-height:1.5;">${escapeHtml(r.description)}</p>` : ""}
+                </div>
+                ${
+                  r.showInContact && r.members.length > 0
+                    ? `<div><a href="${escapeHtml(contactUrl)}" class="cr-btn cr-btn-outline" style="padding:5px 12px;font-size:12px;">Contact</a></div>`
+                    : ""
+                }
+              </div>
+            `;
+            })
+            .join("")}
+        </div>
+      `;
+    } catch (err) {
+      this.innerHTML = `<div class="cr-alert cr-alert-error">${escapeHtml((err as Error).message)}</div>`;
+    }
+  }
+}
+
 let loginTriggerBound = false;
 
 export function registerClubRosterComponents() {
@@ -1544,6 +1616,7 @@ export function registerClubRosterComponents() {
   if (!customElements.get("cr-directory")) customElements.define("cr-directory", CrDirectoryElement);
   if (!customElements.get("cr-donate")) customElements.define("cr-donate", CrDonateElement);
   if (!customElements.get("cr-members-only")) customElements.define("cr-members-only", CrMembersOnlyElement);
+  if (!customElements.get("cr-board")) customElements.define("cr-board", CrBoardElement);
 
   if (!loginTriggerBound && typeof document !== "undefined") {
     loginTriggerBound = true;

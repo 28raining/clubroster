@@ -1,8 +1,10 @@
+import { asc, eq } from "drizzle-orm";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { ClubSettingsSchema } from "@clubroster/shared";
 import type { AppConfig } from "./config.js";
 import type { Database } from "./db/index.js";
+import { clubRoleAssignments, clubRoles } from "./db/schema.js";
 import {
   readJsonBody,
   requireRole,
@@ -11,7 +13,7 @@ import {
 } from "./lib/auth-context.js";
 import { getClubSettings, toPublicClubSettings, updateClubSettings } from "./lib/settings.js";
 
-export const CLUBROSTER_VERSION = "0.3.0";
+export const CLUBROSTER_VERSION = "0.3.1";
 import { logAudit } from "./lib/audit.js";
 import {
   createEmailSender,
@@ -20,6 +22,12 @@ import {
   type SmtpSendFn,
 } from "./lib/email.js";
 import { createBillingProvider, type BillingProvider } from "./lib/stripe.js";
+import {
+  buildTestSlackPayload,
+  createSlackSender,
+  resolveSlackTargetsForCategory,
+  type SlackSender,
+} from "./lib/slack.js";
 import { createQueueRuntime, type QueueRuntime } from "./lib/queue.js";
 import { buildOpenApiSpec, OPENAPI_DOCS_HTML } from "./lib/openapi.js";
 import { registerAuthRoutes } from "./modules/auth/routes.js";
@@ -41,6 +49,7 @@ export function createClubRosterApp(deps: {
   config: AppConfig;
   emailSender?: EmailSender;
   billing?: BillingProvider;
+  slackSender?: SlackSender;
   cfEmailBinding?: CloudflareSendEmailBinding;
   smtpSend?: SmtpSendFn;
   onClose?: () => Promise<void> | void;
@@ -54,6 +63,7 @@ export function createClubRosterApp(deps: {
       smtpSend: deps.smtpSend,
     });
   const billing = deps.billing ?? createBillingProvider(config);
+  const slackSender = deps.slackSender ?? createSlackSender();
   const queue = createQueueRuntime({ db, config, emailSender });
 
   const app = new Hono<AppEnv>();
@@ -87,7 +97,29 @@ export function createClubRosterApp(deps: {
 
   app.get("/api/v1/settings", async (c) => {
     const settings = await getClubSettings(db);
-    return c.json({ settings: toPublicClubSettings(settings) });
+    const publicSettings = toPublicClubSettings(settings);
+
+    // Automatically include assigned Club Roles marked showInContact=true in <cr-contact> dropdown
+    const contactRoles = await db
+      .select({
+        slug: clubRoles.slug,
+        title: clubRoles.title,
+      })
+      .from(clubRoles)
+      .innerJoin(clubRoleAssignments, eq(clubRoleAssignments.roleId, clubRoles.id))
+      .where(eq(clubRoles.showInContact, true))
+      .orderBy(asc(clubRoles.sortOrder), asc(clubRoles.title));
+
+    const seen = new Set(publicSettings.contactRecipients.map((r) => r.id));
+    for (const cr of contactRoles) {
+      const id = `role:${cr.slug}`;
+      if (!seen.has(id)) {
+        seen.add(id);
+        publicSettings.contactRecipients.push({ id, label: cr.title });
+      }
+    }
+
+    return c.json({ settings: publicSettings });
   });
 
   app.get("/api/v1/admin/settings", async (c) => {
@@ -114,10 +146,49 @@ export function createClubRosterApp(deps: {
       action: "settings.updated",
       targetType: "settings",
       targetId: "site",
-      metadata: settings as unknown as Record<string, unknown>,
+      metadata: {
+        ...settings,
+        slackWebhooks: settings.slackWebhooks.map(({ id, label, categories }) => ({
+          id,
+          label,
+          categories,
+        })),
+      },
     });
 
     return c.json({ ok: true, settings });
+  });
+
+  app.post("/api/v1/admin/slack/test", async (c) => {
+    const auth = requireRole(c, ["admin"]);
+    if ("error" in auth) return auth.error;
+
+    const body = await readJsonBody<{ slackTargetId?: string }>(c);
+    const settings = await getClubSettings(db);
+    const targets = resolveSlackTargetsForCategory(
+      settings,
+      config,
+      "",
+      body.slackTargetId?.trim() || undefined,
+    );
+
+    if (targets.length === 0) {
+      return c.json(
+        { error: "No Slack webhook configured. Add one in Site Settings first." },
+        400,
+      );
+    }
+
+    const target = targets[0];
+    const result = await slackSender.send(
+      target.webhookUrl,
+      buildTestSlackPayload(config.CLUB_NAME, config.APP_URL, target.label),
+    );
+    if (!result.ok) {
+      return c.json({ error: result.error ?? "Failed to post test message to Slack" }, 502);
+    }
+
+    return c.json({ ok: true, channelLabel: target.label });
   });
 
   app.get("/api/openapi.json", (c) => c.json(buildOpenApiSpec(config)));
@@ -125,7 +196,7 @@ export function createClubRosterApp(deps: {
 
   registerAuthRoutes(app, { db, config, emailSender });
   registerMemberRoutes(app, { db });
-  registerEventRoutes(app, { db, config, emailSender, billing });
+  registerEventRoutes(app, { db, config, emailSender, billing, slackSender });
   registerBillingRoutes(app, { db, config, billing, emailSender });
   registerCommsRoutes(app, { db, config, emailSender, queue });
   registerDevInboxRoutes(app, { db, config, emailSender });

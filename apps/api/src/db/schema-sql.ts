@@ -87,6 +87,7 @@ export const SCHEMA_STATEMENTS: string[] = [
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '',
+    workout_notes TEXT NOT NULL DEFAULT '',
     category TEXT NOT NULL DEFAULT 'swim',
     location TEXT NOT NULL,
     starts_at INTEGER NOT NULL,
@@ -96,6 +97,7 @@ export const SCHEMA_STATEMENTS: string[] = [
     membership_required INTEGER NOT NULL DEFAULT 1,
     coach_id TEXT REFERENCES users(id) ON DELETE SET NULL,
     series_id TEXT,
+    slack_posted_at INTEGER,
     canceled_at INTEGER,
     created_at INTEGER NOT NULL
   )`,
@@ -235,10 +237,33 @@ export const SCHEMA_STATEMENTS: string[] = [
     created_at INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS webauthn_challenges_exp_idx ON webauthn_challenges(expires_at)`,
+
+  `CREATE TABLE IF NOT EXISTS club_roles (
+    id TEXT PRIMARY KEY,
+    slug TEXT NOT NULL UNIQUE,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    is_public INTEGER NOT NULL DEFAULT 1,
+    show_in_contact INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS club_roles_sort_idx ON club_roles(sort_order)`,
+
+  `CREATE TABLE IF NOT EXISTS club_role_assignments (
+    id TEXT PRIMARY KEY,
+    role_id TEXT NOT NULL REFERENCES club_roles(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS club_role_assign_uidx ON club_role_assignments(role_id, user_id)`,
+  `CREATE INDEX IF NOT EXISTS club_role_assign_user_idx ON club_role_assignments(user_id)`,
 ];
 
 export const IDEMPOTENT_ALTER_STATEMENTS: string[] = [
   `ALTER TABLE member_types ADD COLUMN fixed_expires_at INTEGER`,
   `ALTER TABLE events ADD COLUMN series_id TEXT`,
   `CREATE INDEX IF NOT EXISTS events_series_idx ON events(series_id)`,
+  `ALTER TABLE events ADD COLUMN workout_notes TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE events ADD COLUMN slack_posted_at INTEGER`,
 ];

@@ -38,6 +38,7 @@ const EnvSchema = z.object({
   EMAIL_WEBHOOK_SECRET: z.string().optional(),
   STRIPE_SECRET_KEY: z.string().optional(),
   STRIPE_WEBHOOK_SECRET: z.string().optional(),
+  SLACK_WEBHOOK_URL: z.string().optional(),
   SERVE_DEMO_SITE: boolFlag(true),
   DEMO_MODE: boolFlag(false),
   ENABLE_DEV_INBOX: boolFlag(false),

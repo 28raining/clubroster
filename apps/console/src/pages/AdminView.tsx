@@ -6,10 +6,29 @@ interface AdminMember {
   email: string;
   firstName: string;
   lastName: string;
-  role: string;
+  role: "member" | "coach" | "admin";
   membershipStatus: string | null;
   expiresAt: string | null;
   emailBounced: boolean;
+  clubRoles?: Array<{ id: string; slug: string; title: string }>;
+}
+
+interface ClubRoleRecord {
+  id: string;
+  slug: string;
+  title: string;
+  description: string;
+  sortOrder: number;
+  isPublic: boolean;
+  showInContact: boolean;
+  members: Array<{
+    id: string;
+    firstName: string;
+    lastName: string;
+    email?: string;
+    role?: string;
+    membershipStatus?: string | null;
+  }>;
 }
 
 interface MemberTypeRecord {
@@ -59,6 +78,13 @@ interface ApiKeyRecord {
   createdAt: string;
 }
 
+interface SlackWebhookSetting {
+  id: string;
+  label: string;
+  webhookUrl: string;
+  categories: string[];
+}
+
 interface FullClubSettings {
   enableCoachCheckin: boolean;
   eventCategories: Array<{ slug: string; label: string; color?: string }>;
@@ -66,6 +92,7 @@ interface FullClubSettings {
   waiverText: string;
   customProfileFields: Array<{ key: string; label: string; placeholder?: string; required?: boolean }>;
   contactRecipients: Array<{ id: string; label: string; email: string }>;
+  slackWebhooks: SlackWebhookSetting[];
   donationsEnabled: boolean;
   donationSuggestedAmountsCents: number[];
   donationNote: string;
@@ -89,6 +116,7 @@ const DEFAULT_ADMIN_SETTINGS: FullClubSettings = {
     "I accept the club liability waiver and release of claims for all club-organized training sessions, group workouts, and events.",
   customProfileFields: [],
   contactRecipients: [],
+  slackWebhooks: [],
   donationsEnabled: true,
   donationSuggestedAmountsCents: [2500, 5000, 10000, 25000],
   donationNote: "Thank you for supporting our community club.",
@@ -96,11 +124,12 @@ const DEFAULT_ADMIN_SETTINGS: FullClubSettings = {
 
 export function AdminView() {
   const [tab, setTab] = useState<
-    "members" | "events" | "comms" | "tiers" | "money" | "apikeys" | "settings"
+    "members" | "roles" | "events" | "comms" | "tiers" | "money" | "apikeys" | "settings"
   >("members");
   const [initialLoading, setInitialLoading] = useState(true);
   const [counts, setCounts] = useState<Record<string, number>>({ active: 0, pending: 0, expired: 0 });
   const [members, setMembers] = useState<AdminMember[]>([]);
+  const [clubRoles, setClubRoles] = useState<ClubRoleRecord[]>([]);
   const [memberTypes, setMemberTypes] = useState<MemberTypeRecord[]>([]);
   const [events, setEvents] = useState<SessionEvent[]>([]);
   const [announcements, setAnnouncements] = useState<AnnouncementRecord[]>([]);
@@ -110,6 +139,14 @@ export function AdminView() {
   const [settings, setSettings] = useState<FullClubSettings>(DEFAULT_ADMIN_SETTINGS);
   const [statusMsg, setStatusMsg] = useState("");
   const [error, setError] = useState("");
+
+  // Club Role / Board Position creation state
+  const [roleTitle, setRoleTitle] = useState("");
+  const [roleDesc, setRoleDesc] = useState("");
+  const [roleOrder, setRoleOrder] = useState("10");
+  const [rolePublic, setRolePublic] = useState(true);
+  const [roleContact, setRoleContact] = useState(true);
+  const [assignPickByRole, setAssignPickByRole] = useState<Record<string, string>>({});
 
   // Quick Add Member state
   const [mEmail, setMEmail] = useState("");
@@ -127,8 +164,17 @@ export function AdminView() {
   const [evCap, setEvCap] = useState("24");
   const [evPrice, setEvPrice] = useState("0");
   const [evDesc, setEvDesc] = useState("");
+  const [evWorkout, setEvWorkout] = useState("");
+  const [evPostToSlack, setEvPostToSlack] = useState(false);
   const [evRepeat, setEvRepeat] = useState<"none" | "weekly" | "biweekly" | "monthly">("none");
   const [evRepeatCount, setEvRepeatCount] = useState("4");
+
+  // Edit Workout modal state
+  const [editingEvent, setEditingEvent] = useState<SessionEvent | null>(null);
+  const [editWorkoutNotes, setEditWorkoutNotes] = useState("");
+  const [editDescription, setEditDescription] = useState("");
+  const [editSlackTargetId, setEditSlackTargetId] = useState("");
+  const [savingEventEdit, setSavingEventEdit] = useState(false);
 
   // Membership Tier form state
   const [mtSlug, setMtSlug] = useState("");
@@ -162,12 +208,16 @@ export function AdminView() {
   const [newFieldPlaceholder, setNewFieldPlaceholder] = useState("");
   const [newRecipLabel, setNewRecipLabel] = useState("");
   const [newRecipEmail, setNewRecipEmail] = useState("");
+  const [newSlackLabel, setNewSlackLabel] = useState("");
+  const [newSlackUrl, setNewSlackUrl] = useState("");
+  const [newSlackCats, setNewSlackCats] = useState<string[]>([]);
   const [donationAmountsText, setDonationAmountsText] = useState("25, 50, 100, 250");
 
   const loadAll = async () => {
     try {
-      const [mData, mtData, eData, aData, tData, kData, lData, sData] = await Promise.all([
+      const [mData, rData, mtData, eData, aData, tData, kData, lData, sData] = await Promise.all([
         apiFetch<{ counts: Record<string, number>; members: AdminMember[] }>("/api/v1/admin/members"),
+        apiFetch<{ roles: ClubRoleRecord[] }>("/api/v1/admin/roles"),
         apiFetch<{ memberTypes: MemberTypeRecord[] }>("/api/v1/admin/member-types"),
         apiFetch<{ events: SessionEvent[] }>("/api/v1/events"),
         apiFetch<{ announcements: AnnouncementRecord[] }>("/api/v1/comms/announcements"),
@@ -178,6 +228,7 @@ export function AdminView() {
       ]);
       setCounts(mData.counts);
       setMembers(mData.members);
+      setClubRoles(rData.roles);
       setMemberTypes(mtData.memberTypes);
       setEvents(eData.events);
       setAnnouncements(aData.announcements);
@@ -235,6 +286,78 @@ export function AdminView() {
     await loadAll();
   };
 
+  const changeMemberAccessRole = async (m: AdminMember, nextRole: "member" | "coach" | "admin") => {
+    try {
+      await apiFetch(`/api/v1/admin/members/${m.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ role: nextRole }),
+      });
+      setStatusMsg(`Updated ${m.firstName} ${m.lastName} to ${nextRole}.`);
+      setError("");
+      await loadAll();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  const handleCreateClubRole = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await apiFetch("/api/v1/admin/roles", {
+        method: "POST",
+        body: JSON.stringify({
+          title: roleTitle.trim(),
+          description: roleDesc.trim(),
+          sortOrder: Number(roleOrder || 0),
+          isPublic: rolePublic,
+          showInContact: roleContact,
+        }),
+      });
+      setRoleTitle("");
+      setRoleDesc("");
+      setStatusMsg("Club role created.");
+      await loadAll();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  const updateRoleMembers = async (role: ClubRoleRecord, nextUserIds: string[], msg: string) => {
+    try {
+      await apiFetch(`/api/v1/admin/roles/${role.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ userIds: nextUserIds }),
+      });
+      setStatusMsg(msg);
+      await loadAll();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  const patchClubRole = async (role: ClubRoleRecord, patch: Record<string, unknown>, msg: string) => {
+    try {
+      await apiFetch(`/api/v1/admin/roles/${role.id}`, {
+        method: "PATCH",
+        body: JSON.stringify(patch),
+      });
+      setStatusMsg(msg);
+      await loadAll();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  const handleDeleteClubRole = async (role: ClubRoleRecord) => {
+    try {
+      await apiFetch(`/api/v1/admin/roles/${role.id}`, { method: "DELETE" });
+      setStatusMsg(`Removed role "${role.title}".`);
+      await loadAll();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
   const handleCreateEvent = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
@@ -254,11 +377,15 @@ export function AdminView() {
           priceCents: Math.round(Number(evPrice || 0) * 100),
           membershipRequired: true,
           description: evDesc,
+          workoutNotes: evWorkout,
+          ...(evPostToSlack ? { postToSlack: true } : {}),
           ...(recurrence ? { recurrence } : {}),
         }),
       });
       setEvTitle("");
       setEvDesc("");
+      setEvWorkout("");
+      setEvPostToSlack(false);
       setEvRepeat("none");
       setStatusMsg(
         res.events && res.events.length > 1
@@ -266,6 +393,60 @@ export function AdminView() {
           : "Session created.",
       );
       await loadAll();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  const openEditWorkout = (ev: SessionEvent) => {
+    setEditingEvent(ev);
+    setEditDescription(ev.description ?? "");
+    setEditWorkoutNotes(ev.workoutNotes ?? "");
+    setEditSlackTargetId("");
+  };
+
+  const handleSaveWorkoutEdit = async (postToSlack: boolean) => {
+    if (!editingEvent) return;
+    setSavingEventEdit(true);
+    try {
+      const res = await apiFetch<{
+        ok: boolean;
+        slack?: { posted: boolean; channels: string[]; error?: string };
+      }>(`/api/v1/events/${editingEvent.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          description: editDescription,
+          workoutNotes: editWorkoutNotes,
+          ...(postToSlack ? { postToSlack: true } : {}),
+          ...(postToSlack && editSlackTargetId ? { slackTargetId: editSlackTargetId } : {}),
+        }),
+      });
+      if (postToSlack) {
+        if (res.slack?.posted) {
+          setStatusMsg(`Workout saved and posted to Slack (${res.slack.channels.join(", ")}).`);
+        } else {
+          setError(res.slack?.error ?? "Saved workout, but Slack delivery failed.");
+        }
+      } else {
+        setStatusMsg(`Updated "${editingEvent.title}".`);
+      }
+      setEditingEvent(null);
+      await loadAll();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setSavingEventEdit(false);
+    }
+  };
+
+  const handleTestSlack = async (targetId: string) => {
+    try {
+      const res = await apiFetch<{ ok: boolean; channelLabel: string }>("/api/v1/admin/slack/test", {
+        method: "POST",
+        body: JSON.stringify({ slackTargetId: targetId }),
+      });
+      setStatusMsg(`Sent test Slack message to ${res.channelLabel}!`);
+      setError("");
     } catch (err) {
       setError((err as Error).message);
     }
@@ -449,6 +630,7 @@ export function AdminView() {
         {(
           [
             ["members", "People"],
+            ["roles", "Board & Roles"],
             ["events", "Sessions & Calendar"],
             ["comms", "Full-Body Announcements"],
             ["tiers", "Tiers & Lists"],
@@ -497,9 +679,9 @@ export function AdminView() {
             <table>
               <thead>
                 <tr>
-                  <th>Name</th>
+                  <th>Name &amp; Positions</th>
                   <th>Email</th>
-                  <th>Role</th>
+                  <th>Access Level</th>
                   <th>Status</th>
                   <th>Action</th>
                 </tr>
@@ -507,12 +689,35 @@ export function AdminView() {
               <tbody>
                 {members.map((m) => (
                   <tr key={m.id}>
-                    <td><strong>{m.firstName} {m.lastName}</strong></td>
+                    <td>
+                      <strong>{m.firstName} {m.lastName}</strong>
+                      {m.clubRoles && m.clubRoles.length > 0 && (
+                        <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 4 }}>
+                          {m.clubRoles.map((cr) => (
+                            <span key={cr.id} className="badge badge-blue">{cr.title}</span>
+                          ))}
+                        </div>
+                      )}
+                    </td>
                     <td>
                       {m.email}
                       {m.emailBounced && <span className="badge badge-red" style={{ marginLeft: 6 }}>Bounced</span>}
                     </td>
-                    <td><span className="badge badge-blue">{m.role}</span></td>
+                    <td>
+                      <select
+                        className="select"
+                        style={{ padding: "4px 8px", fontSize: 12, width: "auto" }}
+                        value={m.role}
+                        aria-label={`Access level for ${m.firstName} ${m.lastName}`}
+                        onChange={(e) =>
+                          void changeMemberAccessRole(m, e.target.value as "member" | "coach" | "admin")
+                        }
+                      >
+                        <option value="member">Member</option>
+                        <option value="coach">Coach</option>
+                        <option value="admin">Admin</option>
+                      </select>
+                    </td>
                     <td>
                       <span className={`badge ${m.membershipStatus === "active" ? "badge-green" : "badge-slate"}`}>
                         {m.membershipStatus ?? "pending"}
@@ -527,6 +732,241 @@ export function AdminView() {
                 ))}
               </tbody>
             </table>
+          </div>
+
+          {editingEvent && (
+            <div className="modal-bg" onClick={(e) => e.target === e.currentTarget && setEditingEvent(null)}>
+              <div className="modal-panel">
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+                  <h3 style={{ margin: 0 }}>Edit Workout: {editingEvent.title}</h3>
+                  <button type="button" className="btn btn-outline" onClick={() => setEditingEvent(null)}>Close</button>
+                </div>
+                <div className="grid">
+                  <div>
+                    <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Description</label>
+                    <textarea
+                      className="textarea"
+                      rows={2}
+                      value={editDescription}
+                      onChange={(e) => setEditDescription(e.target.value)}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Workout Notes</label>
+                    <textarea
+                      className="textarea"
+                      rows={5}
+                      placeholder="Warmup, Main Set, Cooldown..."
+                      value={editWorkoutNotes}
+                      onChange={(e) => setEditWorkoutNotes(e.target.value)}
+                    />
+                  </div>
+                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                    <button
+                      type="button"
+                      className="btn btn-outline"
+                      disabled={savingEventEdit}
+                      onClick={() => void handleSaveWorkoutEdit(false)}
+                    >
+                      Save
+                    </button>
+                    {settings.slackWebhooks.length > 0 && (
+                      <>
+                        {settings.slackWebhooks.length > 1 && (
+                          <select
+                            className="select"
+                            style={{ width: "auto" }}
+                            value={editSlackTargetId}
+                            onChange={(e) => setEditSlackTargetId(e.target.value)}
+                          >
+                            <option value="">Auto channel (by category)</option>
+                            {settings.slackWebhooks.map((w) => (
+                              <option key={w.id} value={w.id}>{w.label}</option>
+                            ))}
+                          </select>
+                        )}
+                        <button
+                          type="button"
+                          className="btn"
+                          disabled={savingEventEdit}
+                          onClick={() => void handleSaveWorkoutEdit(true)}
+                        >
+                          {editingEvent.slackPostedAt ? "Save & Re-post to Slack" : "Save & Post to Slack"}
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {tab === "roles" && (
+        <div className="grid">
+          <form className="card grid" onSubmit={(e) => void handleCreateClubRole(e)}>
+            <div>
+              <h3 style={{ margin: 0 }}>Create Club Role / Board Position</h3>
+              <p className="muted" style={{ margin: "4px 0 0", fontSize: 13 }}>
+                Define leadership or volunteer roles (e.g., President, Treasurer, Swim Director, Race Coordinator) and assign club members to them. Roles enabled for Contact Form automatically route messages to whoever currently holds that position.
+              </p>
+            </div>
+            <div style={{ display: "grid", gap: 10, gridTemplateColumns: "repeat(auto-fit,minmax(190px,1fr))" }}>
+              <input className="input" placeholder="Position Title (e.g. Swim Director)" value={roleTitle} onChange={(e) => setRoleTitle(e.target.value)} required />
+              <input className="input" placeholder="Short description (optional)" value={roleDesc} onChange={(e) => setRoleDesc(e.target.value)} />
+              <input className="input" type="number" min={0} placeholder="Sort order" value={roleOrder} onChange={(e) => setRoleOrder(e.target.value)} />
+            </div>
+            <div style={{ display: "flex", gap: 20, flexWrap: "wrap", fontSize: 14 }}>
+              <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <input type="checkbox" checked={rolePublic} onChange={(e) => setRolePublic(e.target.checked)} />
+                Show on public Board / Leadership widget (<code>&lt;cr-board&gt;</code>)
+              </label>
+              <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <input type="checkbox" checked={roleContact} onChange={(e) => setRoleContact(e.target.checked)} />
+                Include in Contact Us dropdown (<code>&lt;cr-contact&gt;</code>)
+              </label>
+            </div>
+            <div><button type="submit" className="btn">Create Role</button></div>
+          </form>
+
+          <div className="grid">
+            {clubRoles.map((role) => {
+              const assignedIds = new Set(role.members.map((m) => m.id));
+              const unassignedMembers = members.filter((m) => !assignedIds.has(m.id));
+              const pickedId = assignPickByRole[role.id] ?? "";
+              return (
+                <div key={role.id} className="card grid" style={{ gap: 12 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, flexWrap: "wrap" }}>
+                    <div>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                        <h3 style={{ margin: 0 }}>{role.title}</h3>
+                        <code className="muted" style={{ fontSize: 12 }}>{role.slug}</code>
+                        {role.isPublic && <span className="badge badge-green">Public</span>}
+                        {role.showInContact && <span className="badge badge-blue">Contactable</span>}
+                      </div>
+                      {role.description && <div className="muted" style={{ fontSize: 13, marginTop: 4 }}>{role.description}</div>}
+                    </div>
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                      <button
+                        type="button"
+                        className="btn btn-outline"
+                        style={{ padding: "5px 10px", fontSize: 12 }}
+                        onClick={() =>
+                          void patchClubRole(
+                            role,
+                            { isPublic: !role.isPublic },
+                            `${role.title} ${role.isPublic ? "hidden from" : "shown on"} public board list.`,
+                          )
+                        }
+                      >
+                        {role.isPublic ? "Hide Public" : "Show Public"}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-outline"
+                        style={{ padding: "5px 10px", fontSize: 12 }}
+                        onClick={() =>
+                          void patchClubRole(
+                            role,
+                            { showInContact: !role.showInContact },
+                            `${role.title} ${role.showInContact ? "removed from" : "added to"} Contact Form.`,
+                          )
+                        }
+                      >
+                        {role.showInContact ? "Disable Contact" : "Enable Contact"}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-outline"
+                        style={{ padding: "5px 10px", fontSize: 12, color: "#b91c1c" }}
+                        onClick={() => void handleDeleteClubRole(role)}
+                      >
+                        Delete Role
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="muted" style={{ fontSize: 12, fontWeight: 700, textTransform: "uppercase", marginBottom: 6 }}>
+                      Assigned Members ({role.members.length})
+                    </div>
+                    <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                      {role.members.length === 0 && <span className="muted" style={{ fontSize: 13 }}>Vacant — assign a member below.</span>}
+                      {role.members.map((holder) => (
+                        <span
+                          key={holder.id}
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: 6,
+                            padding: "5px 10px",
+                            background: "#f1f5f9",
+                            borderRadius: 999,
+                            fontSize: 13,
+                            fontWeight: 600,
+                          }}
+                        >
+                          {holder.firstName} {holder.lastName}
+                          <button
+                            type="button"
+                            aria-label={`Remove ${holder.firstName} ${holder.lastName} from ${role.title}`}
+                            style={{ border: "none", background: "none", cursor: "pointer", padding: 0, fontWeight: 700, color: "#64748b" }}
+                            onClick={() =>
+                              void updateRoleMembers(
+                                role,
+                                role.members.filter((m) => m.id !== holder.id).map((m) => m.id),
+                                `Removed ${holder.firstName} ${holder.lastName} from ${role.title}.`,
+                              )
+                            }
+                          >
+                            &times;
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                    <select
+                      className="select"
+                      style={{ maxWidth: 320 }}
+                      value={pickedId}
+                      onChange={(e) =>
+                        setAssignPickByRole((prev) => ({ ...prev, [role.id]: e.target.value }))
+                      }
+                    >
+                      <option value="">Select a member to assign...</option>
+                      {unassignedMembers.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.firstName} {m.lastName} ({m.email})
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      className="btn btn-outline"
+                      disabled={!pickedId}
+                      onClick={() => {
+                        if (!pickedId) return;
+                        const picked = unassignedMembers.find((m) => m.id === pickedId);
+                        setAssignPickByRole((prev) => ({ ...prev, [role.id]: "" }));
+                        void updateRoleMembers(
+                          role,
+                          [...role.members.map((m) => m.id), pickedId],
+                          `Assigned ${picked ? `${picked.firstName} ${picked.lastName}` : "member"} to ${role.title}.`,
+                        );
+                      }}
+                    >
+                      Assign Member
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+            {clubRoles.length === 0 && (
+              <div className="card muted">No board or club leadership roles created yet.</div>
+            )}
           </div>
         </div>
       )}
@@ -569,8 +1009,21 @@ export function AdminView() {
                 />
               )}
             </div>
-            <textarea className="textarea" rows={2} placeholder="Session details / workout notes..." value={evDesc} onChange={(e) => setEvDesc(e.target.value)} />
-            <div><button type="submit" className="btn">{evRepeat === "none" ? "Create Session" : `Create ${evRepeatCount} Recurring Sessions`}</button></div>
+            <textarea className="textarea" rows={2} placeholder="Session description (meeting spot, pace groups, Zwift event link...)" value={evDesc} onChange={(e) => setEvDesc(e.target.value)} />
+            <textarea className="textarea" rows={3} placeholder="Workout notes (optional — coaches can also add or update this weekly from /coach)" value={evWorkout} onChange={(e) => setEvWorkout(e.target.value)} />
+            <div style={{ display: "flex", gap: 14, alignItems: "center", flexWrap: "wrap" }}>
+              <button type="submit" className="btn">{evRepeat === "none" ? "Create Session" : `Create ${evRepeatCount} Recurring Sessions`}</button>
+              {settings.slackWebhooks.length > 0 && (
+                <label style={{ display: "inline-flex", gap: 6, alignItems: "center", fontSize: 14, cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={evPostToSlack}
+                    onChange={(e) => setEvPostToSlack(e.target.checked)}
+                  />
+                  Post to Slack after creating
+                </label>
+              )}
+            </div>
           </form>
 
           <div className="card table-wrap">
@@ -591,6 +1044,8 @@ export function AdminView() {
                     <td>
                       <strong>{ev.title}</strong>
                       {ev.seriesId && <span className="badge badge-blue" style={{ marginLeft: 6 }}>Series</span>}
+                      {ev.workoutNotes?.trim() && <span className="badge badge-green" style={{ marginLeft: 6 }}>Workout</span>}
+                      {ev.slackPostedAt && <span className="badge badge-slate" style={{ marginLeft: 6 }}>Slack</span>}
                       <div className="muted" style={{ fontSize: 12 }}>{ev.location}</div>
                     </td>
                     <td><span className="badge badge-slate">{ev.category}</span></td>
@@ -602,6 +1057,14 @@ export function AdminView() {
                         <a href={`/coach?eventId=${ev.id}`} className="btn btn-outline" style={{ padding: "5px 10px", fontSize: 12 }}>
                           Roster
                         </a>
+                        <button
+                          type="button"
+                          className="btn btn-outline"
+                          style={{ padding: "5px 10px", fontSize: 12 }}
+                          onClick={() => openEditWorkout(ev)}
+                        >
+                          Workout
+                        </button>
                         <button
                           type="button"
                           className="btn btn-outline"
@@ -627,6 +1090,73 @@ export function AdminView() {
               </tbody>
             </table>
           </div>
+
+          {editingEvent && (
+            <div className="modal-bg" onClick={(e) => e.target === e.currentTarget && setEditingEvent(null)}>
+              <div className="modal-panel">
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+                  <h3 style={{ margin: 0 }}>Edit Workout: {editingEvent.title}</h3>
+                  <button type="button" className="btn btn-outline" onClick={() => setEditingEvent(null)}>Close</button>
+                </div>
+                <div className="grid">
+                  <div>
+                    <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Description</label>
+                    <textarea
+                      className="textarea"
+                      rows={2}
+                      value={editDescription}
+                      onChange={(e) => setEditDescription(e.target.value)}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Workout Notes</label>
+                    <textarea
+                      className="textarea"
+                      rows={5}
+                      placeholder="Warmup, Main Set, Cooldown..."
+                      value={editWorkoutNotes}
+                      onChange={(e) => setEditWorkoutNotes(e.target.value)}
+                    />
+                  </div>
+                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                    <button
+                      type="button"
+                      className="btn btn-outline"
+                      disabled={savingEventEdit}
+                      onClick={() => void handleSaveWorkoutEdit(false)}
+                    >
+                      Save
+                    </button>
+                    {settings.slackWebhooks.length > 0 && (
+                      <>
+                        {settings.slackWebhooks.length > 1 && (
+                          <select
+                            className="select"
+                            style={{ width: "auto" }}
+                            value={editSlackTargetId}
+                            onChange={(e) => setEditSlackTargetId(e.target.value)}
+                          >
+                            <option value="">Auto channel (by category)</option>
+                            {settings.slackWebhooks.map((w) => (
+                              <option key={w.id} value={w.id}>{w.label}</option>
+                            ))}
+                          </select>
+                        )}
+                        <button
+                          type="button"
+                          className="btn"
+                          disabled={savingEventEdit}
+                          onClick={() => void handleSaveWorkoutEdit(true)}
+                        >
+                          {editingEvent.slackPostedAt ? "Save & Re-post to Slack" : "Save & Post to Slack"}
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -772,6 +1302,73 @@ export function AdminView() {
               </tbody>
             </table>
           </div>
+
+          {editingEvent && (
+            <div className="modal-bg" onClick={(e) => e.target === e.currentTarget && setEditingEvent(null)}>
+              <div className="modal-panel">
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+                  <h3 style={{ margin: 0 }}>Edit Workout: {editingEvent.title}</h3>
+                  <button type="button" className="btn btn-outline" onClick={() => setEditingEvent(null)}>Close</button>
+                </div>
+                <div className="grid">
+                  <div>
+                    <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Description</label>
+                    <textarea
+                      className="textarea"
+                      rows={2}
+                      value={editDescription}
+                      onChange={(e) => setEditDescription(e.target.value)}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Workout Notes</label>
+                    <textarea
+                      className="textarea"
+                      rows={5}
+                      placeholder="Warmup, Main Set, Cooldown..."
+                      value={editWorkoutNotes}
+                      onChange={(e) => setEditWorkoutNotes(e.target.value)}
+                    />
+                  </div>
+                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                    <button
+                      type="button"
+                      className="btn btn-outline"
+                      disabled={savingEventEdit}
+                      onClick={() => void handleSaveWorkoutEdit(false)}
+                    >
+                      Save
+                    </button>
+                    {settings.slackWebhooks.length > 0 && (
+                      <>
+                        {settings.slackWebhooks.length > 1 && (
+                          <select
+                            className="select"
+                            style={{ width: "auto" }}
+                            value={editSlackTargetId}
+                            onChange={(e) => setEditSlackTargetId(e.target.value)}
+                          >
+                            <option value="">Auto channel (by category)</option>
+                            {settings.slackWebhooks.map((w) => (
+                              <option key={w.id} value={w.id}>{w.label}</option>
+                            ))}
+                          </select>
+                        )}
+                        <button
+                          type="button"
+                          className="btn"
+                          disabled={savingEventEdit}
+                          onClick={() => void handleSaveWorkoutEdit(true)}
+                        >
+                          {editingEvent.slackPostedAt ? "Save & Re-post to Slack" : "Save & Post to Slack"}
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -860,6 +1457,73 @@ export function AdminView() {
               </tbody>
             </table>
           </div>
+
+          {editingEvent && (
+            <div className="modal-bg" onClick={(e) => e.target === e.currentTarget && setEditingEvent(null)}>
+              <div className="modal-panel">
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+                  <h3 style={{ margin: 0 }}>Edit Workout: {editingEvent.title}</h3>
+                  <button type="button" className="btn btn-outline" onClick={() => setEditingEvent(null)}>Close</button>
+                </div>
+                <div className="grid">
+                  <div>
+                    <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Description</label>
+                    <textarea
+                      className="textarea"
+                      rows={2}
+                      value={editDescription}
+                      onChange={(e) => setEditDescription(e.target.value)}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Workout Notes</label>
+                    <textarea
+                      className="textarea"
+                      rows={5}
+                      placeholder="Warmup, Main Set, Cooldown..."
+                      value={editWorkoutNotes}
+                      onChange={(e) => setEditWorkoutNotes(e.target.value)}
+                    />
+                  </div>
+                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                    <button
+                      type="button"
+                      className="btn btn-outline"
+                      disabled={savingEventEdit}
+                      onClick={() => void handleSaveWorkoutEdit(false)}
+                    >
+                      Save
+                    </button>
+                    {settings.slackWebhooks.length > 0 && (
+                      <>
+                        {settings.slackWebhooks.length > 1 && (
+                          <select
+                            className="select"
+                            style={{ width: "auto" }}
+                            value={editSlackTargetId}
+                            onChange={(e) => setEditSlackTargetId(e.target.value)}
+                          >
+                            <option value="">Auto channel (by category)</option>
+                            {settings.slackWebhooks.map((w) => (
+                              <option key={w.id} value={w.id}>{w.label}</option>
+                            ))}
+                          </select>
+                        )}
+                        <button
+                          type="button"
+                          className="btn"
+                          disabled={savingEventEdit}
+                          onClick={() => void handleSaveWorkoutEdit(true)}
+                        >
+                          {editingEvent.slackPostedAt ? "Save & Re-post to Slack" : "Save & Post to Slack"}
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -1098,6 +1762,128 @@ export function AdminView() {
               >
                 Add Recipient
               </button>
+            </div>
+          </div>
+
+          <div className="card grid">
+            <h3 style={{ margin: 0 }}>Slack Integration (Free Plan Compatible)</h3>
+            <div className="muted" style={{ fontSize: 13 }}>
+              Add Slack Incoming Webhooks so coaches can post session workouts directly to Slack from <code>/coach</code>. Leave categories unchecked to use a webhook as the default fallback channel, or pick specific categories (e.g., <code>run</code> &rarr; <code>#track</code>). Webhook URLs are stored server-side and never exposed publicly.
+            </div>
+            {settings.slackWebhooks.map((w) => (
+              <div key={w.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, padding: "10px 0", borderBottom: "1px solid #f1f5f9", flexWrap: "wrap" }}>
+                <div>
+                  <strong>{w.label}</strong>{" "}
+                  <span className="muted" style={{ fontSize: 12 }}>
+                    ({w.categories.length > 0 ? w.categories.join(", ") : "Default — all categories"})
+                  </span>
+                  <div className="muted" style={{ fontSize: 12 }}>
+                    <code>{w.webhookUrl.slice(0, 38)}…</code>
+                  </div>
+                </div>
+                <div style={{ display: "flex", gap: 6 }}>
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    style={{ padding: "4px 10px", fontSize: 12 }}
+                    onClick={() => void handleTestSlack(w.id)}
+                  >
+                    Send Test
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    style={{ padding: "4px 10px", fontSize: 12 }}
+                    onClick={() =>
+                      void saveSettingsPatch(
+                        { slackWebhooks: settings.slackWebhooks.filter((x) => x.id !== w.id) },
+                        "Slack webhook removed.",
+                      )
+                    }
+                  >
+                    Remove
+                  </button>
+                </div>
+              </div>
+            ))}
+            <div className="grid" style={{ gap: 8 }}>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <input
+                  className="input"
+                  style={{ maxWidth: 210 }}
+                  placeholder="Channel label (e.g. #track)"
+                  value={newSlackLabel}
+                  onChange={(e) => setNewSlackLabel(e.target.value)}
+                />
+                <input
+                  className="input"
+                  style={{ flex: 1, minWidth: 240 }}
+                  type="url"
+                  placeholder="https://hooks.slack.com/services/T.../B.../..."
+                  value={newSlackUrl}
+                  onChange={(e) => setNewSlackUrl(e.target.value)}
+                />
+              </div>
+              <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center", fontSize: 13 }}>
+                <span className="muted">Route categories (optional):</span>
+                {settings.eventCategories.map((c) => (
+                  <label key={c.slug} style={{ display: "inline-flex", gap: 4, alignItems: "center", cursor: "pointer" }}>
+                    <input
+                      type="checkbox"
+                      checked={newSlackCats.includes(c.slug)}
+                      onChange={(e) => {
+                        if (e.target.checked) {
+                          setNewSlackCats([...newSlackCats, c.slug]);
+                        } else {
+                          setNewSlackCats(newSlackCats.filter((x) => x !== c.slug));
+                        }
+                      }}
+                    />
+                    {c.label}
+                  </label>
+                ))}
+              </div>
+              <div>
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  onClick={() => {
+                    const label = newSlackLabel.trim();
+                    const webhookUrl = newSlackUrl.trim();
+                    if (!label || !webhookUrl) return;
+                    if (
+                      !webhookUrl.startsWith("https://hooks.slack.com/") &&
+                      !webhookUrl.startsWith("https://hooks.slack-gov.com/")
+                    ) {
+                      setError("Webhook URL must start with https://hooks.slack.com/");
+                      return;
+                    }
+                    const id =
+                      label
+                        .toLowerCase()
+                        .replace(/[^a-z0-9]+/g, "-")
+                        .replace(/^-|-$/g, "")
+                        .slice(0, 32) || `slack-${Date.now()}`;
+                    const uniqueId = settings.slackWebhooks.some((x) => x.id === id)
+                      ? `${id.slice(0, 26)}-${Date.now().toString(36).slice(-4)}`
+                      : id;
+                    void saveSettingsPatch(
+                      {
+                        slackWebhooks: [
+                          ...settings.slackWebhooks,
+                          { id: uniqueId, label, webhookUrl, categories: newSlackCats },
+                        ],
+                      },
+                      `Slack webhook "${label}" added.`,
+                    );
+                    setNewSlackLabel("");
+                    setNewSlackUrl("");
+                    setNewSlackCats([]);
+                  }}
+                >
+                  Add Slack Webhook
+                </button>
+              </div>
             </div>
           </div>
         </div>

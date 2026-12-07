@@ -127,6 +127,7 @@ export const events = sqliteTable(
     id: uuidPk(),
     title: text("title").notNull(),
     description: text("description").notNull().default(""),
+    workoutNotes: text("workout_notes").notNull().default(""),
     category: text("category").notNull().default("swim"),
     location: text("location").notNull(),
     startsAt: integer("starts_at", { mode: "timestamp_ms" }).notNull(),
@@ -136,6 +137,7 @@ export const events = sqliteTable(
     membershipRequired: integer("membership_required", { mode: "boolean" }).notNull().default(true),
     coachId: text("coach_id").references(() => users.id, { onDelete: "set null" }),
     seriesId: text("series_id"),
+    slackPostedAt: integer("slack_posted_at", { mode: "timestamp_ms" }),
     canceledAt: integer("canceled_at", { mode: "timestamp_ms" }),
     createdAt: nowMs("created_at"),
   },
@@ -327,4 +329,37 @@ export const webauthnChallenges = sqliteTable(
     createdAt: nowMs("created_at"),
   },
   (t) => [index("webauthn_challenges_exp_idx").on(t.expiresAt)],
+);
+
+export const clubRoles = sqliteTable(
+  "club_roles",
+  {
+    id: uuidPk(),
+    slug: text("slug").notNull().unique(),
+    title: text("title").notNull(),
+    description: text("description").notNull().default(""),
+    sortOrder: integer("sort_order").notNull().default(0),
+    isPublic: integer("is_public", { mode: "boolean" }).notNull().default(true),
+    showInContact: integer("show_in_contact", { mode: "boolean" }).notNull().default(true),
+    createdAt: nowMs("created_at"),
+  },
+  (t) => [index("club_roles_sort_idx").on(t.sortOrder)],
+);
+
+export const clubRoleAssignments = sqliteTable(
+  "club_role_assignments",
+  {
+    id: uuidPk(),
+    roleId: text("role_id")
+      .notNull()
+      .references(() => clubRoles.id, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    createdAt: nowMs("created_at"),
+  },
+  (t) => [
+    uniqueIndex("club_role_assign_uidx").on(t.roleId, t.userId),
+    index("club_role_assign_user_idx").on(t.userId),
+  ],
 );

@@ -23,3 +23,10 @@ Each athlete card shows:
 Running a workout and someone shows up who didn't register online? Tap **Add Walk-Up**:
 - **Existing Club Member:** Type a few letters of their name, tap their match, and add them in two taps (works for both active and expired members, with an optional coach note).
 - **New Walk-Up Guest:** Enter their **First Name** and **Last Name** — email and the guest waiver checkbox are both **optional** so you're never slowed down on deck.
+
+## 5. Posting Session Workouts & Sharing to Slack
+1. Select an upcoming session (for example, this week's Tuesday Track Night) at the top of `/coach`.
+2. Enter the workout in the **Session Workout** box (line breaks and `https://` links are preserved on the club calendar for signed-in members).
+3. Tap **Save Workout** to publish it to the club calendar, or tap **Save & Post to Slack** to save it *and* post a formatted workout card directly into your club's Slack channel.
+   - If your board has configured multiple Slack channels (such as `#track` for Run sessions and `#zwift` for Bike sessions), ClubRoster automatically picks the matching channel — or you can override it with the channel dropdown before posting.
+   - Once posted, a **Posted to Slack** badge shows when it was last shared, and you can tap **Save & Re-post to Slack** if the workout changes.

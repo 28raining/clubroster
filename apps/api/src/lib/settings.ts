@@ -24,6 +24,7 @@ export const DEFAULT_CLUB_SETTINGS: ClubSettings = {
     { key: "emergencyContact", label: "Emergency Contact", placeholder: "Name & phone number" },
   ],
   contactRecipients: [],
+  slackWebhooks: [],
   donationsEnabled: true,
   donationSuggestedAmountsCents: [2500, 5000, 10000, 25000],
   donationNote: "Thank you for supporting our community club and local athlete programs.",
@@ -56,6 +57,9 @@ function mergeSettings(raw: Partial<ClubSettings> | undefined): ClubSettings {
     contactRecipients: Array.isArray(val.contactRecipients)
       ? val.contactRecipients
       : DEFAULT_CLUB_SETTINGS.contactRecipients,
+    slackWebhooks: Array.isArray(val.slackWebhooks)
+      ? val.slackWebhooks
+      : DEFAULT_CLUB_SETTINGS.slackWebhooks,
     donationsEnabled:
       typeof val.donationsEnabled === "boolean"
         ? val.donationsEnabled
@@ -72,13 +76,14 @@ function mergeSettings(raw: Partial<ClubSettings> | undefined): ClubSettings {
 }
 
 /**
- * Strips raw board/coach recipient email addresses from public settings
- * so `<cr-contact>` can display a department dropdown without exposing emails to scrapers.
+ * Strips raw board/coach recipient email addresses and Slack webhook URLs from public settings
+ * so `<cr-contact>` works without exposing emails or secret webhook URLs publicly.
  */
 export function toPublicClubSettings(settings: ClubSettings): PublicClubSettings {
+  const { slackWebhooks: _slackWebhooks, contactRecipients, ...rest } = settings;
   return {
-    ...settings,
-    contactRecipients: settings.contactRecipients.map(({ id, label }) => ({ id, label })),
+    ...rest,
+    contactRecipients: contactRecipients.map(({ id, label }) => ({ id, label })),
   };
 }
 

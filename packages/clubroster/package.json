@@ -1,6 +1,6 @@
 {
   "name": "clubroster",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Free, open-source club management platform for Cloudflare Workers + D1 and decoupled static HTML sites.",
   "license": "MIT",
   "type": "module",

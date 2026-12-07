@@ -8,16 +8,20 @@ This guide is for club presidents, treasurers, membership directors, and board v
 3. You stay signed in for **90 days** on that device (no password to remember).
 4. **Optional one-tap sign-in:** Once signed in, click **Add Passkey** in the top bar (or in the Members Area) to save Face ID, Touch ID, or Windows Hello for instant sign-in next time.
 
-## 2. Managing Members
-In the **Members** tab, you can:
+## 2. Managing Members, Multiple Admins & Board Positions
+In the **People** tab, you can:
 - See live counts of **Active**, **Pending**, **Expired**, and **Canceled** members.
-- Search by name or email, filter by membership status, and inspect custom profile fields (such as emergency contact or federation/USAT number).
-- Manually add or update a member, change a member's role (**Member**, **Coach**, or **Admin**), or adjust expiration dates.
-- Click **Export CSV** (or JSON) anytime to download a complete backup spreadsheet of your club roster.
+- Change any member's access level right from the table (**Member**, **Coach**, or **Admin**) — clubs can have as many **Admins** and **Coaches** as needed (ClubRoster prevents accidentally removing the last remaining admin).
+- See each member's assigned board/leadership roles and click **Export CSV** anytime to download a complete backup spreadsheet of your roster.
+
+In the **Board & Roles** tab, you can:
+- Create custom club roles and board positions (such as **President**, **Treasurer**, **Swim Director**, **Bike Coordinator**, or **Volunteer Lead**) and assign one or more members to each role.
+- When board positions rotate each year, simply swap the assigned member — your public website's leadership directory updates automatically, and any role marked for the **Contact Form** automatically routes inquiries to whoever currently holds that position without exposing personal emails online.
 
 ## 3. Scheduling Workouts, Recurring Series & Paid Clinics
 In the **Sessions & Calendar** tab:
 - Create one-off events or **recurring weekly, biweekly, or monthly series** (up to 52 sessions at once) for regular swims, track nights, group rides, socials, races, or board meetings.
+- Click **Workout** on any session to add or update that week's workout notes and optionally post it straight to Slack (coaches can also do this from `/coach`).
 - Cancel a single session or cancel all future sessions in a series in one click.
 - Set optional capacity limits — free sessions automatically open a waitlist when full and promote the next waitlisted athlete if someone unregisters.
 - All sessions are **membership-gated** by default so only active members can register, and session times, locations, and rosters stay hidden from visitors who aren't signed in.
@@ -40,6 +44,7 @@ In **Site Settings**, your board can customize:
 - **Calendar Categories:** Add or remove event categories (such as Social, Race, Volunteer, Board, or Training Programs).
 - **Custom Member Profile Fields:** Choose which extra fields to collect during sign-up and in the Members Area (e.g., Emergency Contact, Federation #, Jersey Size).
 - **Contact Form Recipients:** Route Contact Us messages to different board officers or coaches via a department dropdown without exposing their email addresses publicly.
+- **Slack Integration (Free Plan Compatible):** Add one or more Slack Incoming Webhooks (either a single default channel or per-category routing like `run` → `#track`) and test them with one click so coaches can share workouts straight to Slack from `/coach`.
 - **Club Donations:** Turn nonprofit donations on or off, set suggested amounts, and customize your tax-deductible note.
 
 ## 7. Payments & Backups

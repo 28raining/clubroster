@@ -27,6 +27,7 @@ export interface SessionEvent {
   id: string;
   title: string;
   description: string;
+  workoutNotes?: string;
   category: string;
   location: string;
   startsAt: string;
@@ -35,8 +36,15 @@ export interface SessionEvent {
   priceCents: number;
   membershipRequired: boolean;
   seriesId?: string | null;
+  slackPostedAt?: string | null;
   confirmedCount: number;
   checkedInCount: number;
+}
+
+export interface PublicSlackTarget {
+  id: string;
+  label: string;
+  categories: string[];
 }
 
 export interface RosterItem {

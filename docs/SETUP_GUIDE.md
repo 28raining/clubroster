@@ -191,6 +191,18 @@ ClubRoster never stores credit card numbers. Stripe handles subscriptions, promo
 
 ---
 
+## Slack Integration (Free Plan Compatible)
+
+ClubRoster can post session workouts straight into your club's Slack channels using Slack **Incoming Webhooks** — no paid Slack plan required (a single custom Slack App uses just 1 of the Free plan's 10 app slots and can host webhooks for multiple channels).
+
+1. Visit [api.slack.com/apps](https://api.slack.com/apps) → **Create New App** → **From scratch**, name it (e.g. `ClubRoster`), and pick your club's Slack workspace.
+2. In the left sidebar, open **Incoming Webhooks** and toggle **Activate Incoming Webhooks** to **On**.
+3. Click **Add New Webhook to Workspace**, pick a channel (e.g. `#track-workouts`), and copy the `https://hooks.slack.com/services/...` URL. *(Repeat to add webhooks for additional channels under the same app.)*
+4. In ClubRoster `/admin → Site Settings → Slack Integration`, paste the channel label and webhook URL, optionally select which event categories route to that channel (leave unchecked for a default fallback channel), and click **Send Test** to verify.
+5. *(Optional)* You can also set a default fallback webhook via the `SLACK_WEBHOOK_URL` environment variable or Cloudflare secret (`npx wrangler secret put SLACK_WEBHOOK_URL`).
+
+---
+
 ## Migrating Existing Members (Using an LLM + Admin API)
 
 ClubRoster intentionally omits a brittle CSV importer UI. Instead:

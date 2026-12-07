@@ -1,15 +1,19 @@
 import type { Hono } from "hono";
-import { and, asc, desc, eq, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, or, sql } from "drizzle-orm";
 import {
   AcceptWaiverSchema,
   AdminUpsertMemberSchema,
+  CreateClubRoleSchema,
   CreateMemberTypeSchema,
+  UpdateClubRoleSchema,
   UpdateMemberTypeSchema,
   UpdateProfileSchema,
 } from "@clubroster/shared";
 import type { Database } from "../../db/index.js";
 import {
   auditLogs,
+  clubRoleAssignments,
+  clubRoles,
   mailingLists,
   mailingListSubscriptions,
   memberships,
@@ -261,12 +265,33 @@ export function registerMemberRoutes(app: Hono<AppEnv>, deps: { db: Database }) 
       .from(memberships)
       .groupBy(memberships.status);
 
+    const roleRows = await db
+      .select({
+        userId: clubRoleAssignments.userId,
+        roleId: clubRoles.id,
+        slug: clubRoles.slug,
+        title: clubRoles.title,
+      })
+      .from(clubRoleAssignments)
+      .innerJoin(clubRoles, eq(clubRoles.id, clubRoleAssignments.roleId))
+      .orderBy(asc(clubRoles.sortOrder), asc(clubRoles.title));
+
+    const rolesByUser = new Map<string, Array<{ id: string; slug: string; title: string }>>();
+    for (const rr of roleRows) {
+      const list = rolesByUser.get(rr.userId) ?? [];
+      list.push({ id: rr.roleId, slug: rr.slug, title: rr.title });
+      rolesByUser.set(rr.userId, list);
+    }
+
     const counts: Record<string, number> = { active: 0, pending: 0, expired: 0, canceled: 0 };
     for (const row of countsRows) {
       counts[row.status] = Number(row.count);
     }
 
-    return c.json({ counts, members: rows });
+    return c.json({
+      counts,
+      members: rows.map((r) => ({ ...r, clubRoles: rolesByUser.get(r.id) ?? [] })),
+    });
   });
 
   app.post("/api/v1/admin/members", async (c) => {
@@ -411,6 +436,19 @@ export function registerMemberRoutes(app: Hono<AppEnv>, deps: { db: Database }) 
 
     const [existing] = await db.select().from(users).where(eq(users.id, id)).limit(1);
     if (!existing) return c.json({ error: "Member not found" }, 404);
+
+    if (body.role && existing.role === "admin" && body.role !== "admin") {
+      const [{ count: adminCount }] = await db
+        .select({ count: sql<number>`cast(count(*) as integer)` })
+        .from(users)
+        .where(eq(users.role, "admin"));
+      if (adminCount <= 1) {
+        return c.json(
+          { error: "Cannot remove the last remaining admin. Promote another member to admin first." },
+          400,
+        );
+      }
+    }
 
     if (body.role || body.emailBounced !== undefined) {
       await db
@@ -639,6 +677,235 @@ export function registerMemberRoutes(app: Hono<AppEnv>, deps: { db: Database }) 
       targetType: "member_type",
       targetId: id,
       metadata: { slug: deleted.slug },
+    });
+
+    return c.json({ ok: true });
+  });
+
+  // ---- Custom Club Roles / Board Positions ----
+
+  const slugifyRole = (title: string) =>
+    title
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "")
+      .slice(0, 48) || `role-${Date.now()}`;
+
+  const loadRolesWithMembers = async (publicOnly: boolean) => {
+    const rolesList = await db
+      .select()
+      .from(clubRoles)
+      .where(publicOnly ? eq(clubRoles.isPublic, true) : undefined)
+      .orderBy(asc(clubRoles.sortOrder), asc(clubRoles.title));
+
+    if (rolesList.length === 0) return [];
+
+    const assignments = await db
+      .select({
+        roleId: clubRoleAssignments.roleId,
+        userId: users.id,
+        firstName: users.firstName,
+        lastName: users.lastName,
+        email: users.email,
+        systemRole: users.role,
+        membershipStatus: memberships.status,
+      })
+      .from(clubRoleAssignments)
+      .innerJoin(users, eq(users.id, clubRoleAssignments.userId))
+      .leftJoin(memberships, eq(memberships.userId, users.id))
+      .orderBy(asc(users.lastName), asc(users.firstName));
+
+    const membersByRole = new Map<
+      string,
+      Array<{
+        id: string;
+        firstName: string;
+        lastName: string;
+        email?: string;
+        role?: string;
+        membershipStatus?: string | null;
+      }>
+    >();
+
+    for (const a of assignments) {
+      const list = membersByRole.get(a.roleId) ?? [];
+      list.push(
+        publicOnly
+          ? { id: a.userId, firstName: a.firstName, lastName: a.lastName }
+          : {
+              id: a.userId,
+              firstName: a.firstName,
+              lastName: a.lastName,
+              email: a.email,
+              role: a.systemRole,
+              membershipStatus: a.membershipStatus ?? "pending",
+            },
+      );
+      membersByRole.set(a.roleId, list);
+    }
+
+    return rolesList.map((r) => ({
+      ...r,
+      members: membersByRole.get(r.id) ?? [],
+    }));
+  };
+
+  app.get("/api/v1/roles", async (c) => {
+    const roles = await loadRolesWithMembers(true);
+    return c.json({ roles });
+  });
+
+  app.get("/api/v1/admin/roles", async (c) => {
+    const auth = requireRole(c, ["admin"]);
+    if ("error" in auth) return auth.error;
+    const roles = await loadRolesWithMembers(false);
+    return c.json({ roles });
+  });
+
+  app.post("/api/v1/admin/roles", async (c) => {
+    const auth = requireRole(c, ["admin"]);
+    if ("error" in auth) return auth.error;
+    const { actor } = auth;
+
+    const body = await readJsonBody(c);
+    const parsed = CreateClubRoleSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: "Invalid club role", details: parsed.error.flatten() }, 400);
+    }
+    const data = parsed.data;
+    const slug = data.slug ?? slugifyRole(data.title);
+
+    const [existing] = await db
+      .select({ id: clubRoles.id })
+      .from(clubRoles)
+      .where(eq(clubRoles.slug, slug))
+      .limit(1);
+    if (existing) {
+      return c.json({ error: `A club role with slug "${slug}" already exists.` }, 409);
+    }
+
+    const uniqueUserIds = Array.from(new Set(data.userIds ?? []));
+    if (uniqueUserIds.length > 0) {
+      const validUsers = await db
+        .select({ id: users.id })
+        .from(users)
+        .where(inArray(users.id, uniqueUserIds));
+      if (validUsers.length !== uniqueUserIds.length) {
+        return c.json({ error: "One or more assigned members were not found." }, 400);
+      }
+    }
+
+    const [created] = await db
+      .insert(clubRoles)
+      .values({
+        slug,
+        title: data.title,
+        description: data.description,
+        sortOrder: data.sortOrder,
+        isPublic: data.isPublic,
+        showInContact: data.showInContact,
+      })
+      .returning();
+
+    if (uniqueUserIds.length > 0) {
+      await db.insert(clubRoleAssignments).values(
+        uniqueUserIds.map((userId) => ({
+          roleId: created.id,
+          userId,
+        })),
+      );
+    }
+
+    await logAudit(db, {
+      actorUserId: actor.viaApiKey ? null : actor.userId,
+      action: "club_role.created",
+      targetType: "club_role",
+      targetId: created.id,
+      metadata: { slug, title: created.title, assignedCount: uniqueUserIds.length },
+    });
+
+    const all = await loadRolesWithMembers(false);
+    const roleWithMembers = all.find((r) => r.id === created.id) ?? { ...created, members: [] };
+    return c.json({ role: roleWithMembers }, 201);
+  });
+
+  app.patch("/api/v1/admin/roles/:id", async (c) => {
+    const auth = requireRole(c, ["admin"]);
+    if ("error" in auth) return auth.error;
+    const { actor } = auth;
+    const id = c.req.param("id");
+
+    const body = await readJsonBody(c);
+    const parsed = UpdateClubRoleSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: "Invalid club role update", details: parsed.error.flatten() }, 400);
+    }
+    const data = parsed.data;
+
+    const [existing] = await db.select().from(clubRoles).where(eq(clubRoles.id, id)).limit(1);
+    if (!existing) return c.json({ error: "Club role not found" }, 404);
+
+    if (data.userIds !== undefined) {
+      const uniqueUserIds = Array.from(new Set(data.userIds));
+      if (uniqueUserIds.length > 0) {
+        const validUsers = await db
+          .select({ id: users.id })
+          .from(users)
+          .where(inArray(users.id, uniqueUserIds));
+        if (validUsers.length !== uniqueUserIds.length) {
+          return c.json({ error: "One or more assigned members were not found." }, 400);
+        }
+      }
+      await db.delete(clubRoleAssignments).where(eq(clubRoleAssignments.roleId, id));
+      if (uniqueUserIds.length > 0) {
+        await db.insert(clubRoleAssignments).values(
+          uniqueUserIds.map((userId) => ({
+            roleId: id,
+            userId,
+          })),
+        );
+      }
+    }
+
+    const patch: Record<string, unknown> = {};
+    if (data.title !== undefined) patch.title = data.title;
+    if (data.description !== undefined) patch.description = data.description;
+    if (data.sortOrder !== undefined) patch.sortOrder = data.sortOrder;
+    if (data.isPublic !== undefined) patch.isPublic = data.isPublic;
+    if (data.showInContact !== undefined) patch.showInContact = data.showInContact;
+
+    if (Object.keys(patch).length > 0) {
+      await db.update(clubRoles).set(patch).where(eq(clubRoles.id, id));
+    }
+
+    await logAudit(db, {
+      actorUserId: actor.viaApiKey ? null : actor.userId,
+      action: "club_role.updated",
+      targetType: "club_role",
+      targetId: id,
+      metadata: { ...patch, ...(data.userIds !== undefined ? { userIds: data.userIds } : {}) },
+    });
+
+    const all = await loadRolesWithMembers(false);
+    const updated = all.find((r) => r.id === id);
+    return c.json({ role: updated });
+  });
+
+  app.delete("/api/v1/admin/roles/:id", async (c) => {
+    const auth = requireRole(c, ["admin"]);
+    if ("error" in auth) return auth.error;
+    const { actor } = auth;
+    const id = c.req.param("id");
+
+    const [deleted] = await db.delete(clubRoles).where(eq(clubRoles.id, id)).returning();
+    if (!deleted) return c.json({ error: "Club role not found" }, 404);
+
+    await logAudit(db, {
+      actorUserId: actor.viaApiKey ? null : actor.userId,
+      action: "club_role.deleted",
+      targetType: "club_role",
+      targetId: id,
+      metadata: { slug: deleted.slug, title: deleted.title },
     });
 
     return c.json({ ok: true });

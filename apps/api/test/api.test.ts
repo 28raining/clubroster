@@ -4,6 +4,7 @@ import { createNodeDb } from "../src/db/node.js";
 import { runMigrationsOnDb } from "../src/db/migrate.js";
 import { seedDemoClubOnDb } from "../src/seed.js";
 import { createClubRosterApp, type BuiltApp } from "../src/app.js";
+import type { SlackSender, SlackWebhookPayload } from "../src/lib/slack.js";
 import { bytesToBase64Url } from "../src/lib/crypto.js";
 import { createEmailSender, parseEmailAddress } from "../src/lib/email.js";
 import { computeMembershipExpiry } from "../src/modules/billing/routes.js";
@@ -63,6 +64,13 @@ function extractCookieHeader(res: Response): string {
 
 describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
   let built: BuiltApp;
+  const sentSlackMessages: Array<{ webhookUrl: string; payload: SlackWebhookPayload }> = [];
+  const mockSlackSender: SlackSender = {
+    async send(webhookUrl, payload) {
+      sentSlackMessages.push({ webhookUrl, payload });
+      return { ok: true };
+    },
+  };
 
   async function inject(opts: {
     method: string;
@@ -111,6 +119,7 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
     built = createClubRosterApp({
       db,
       config,
+      slackSender: mockSlackSender,
       onClose: () => client.close(),
     });
   });
@@ -1029,9 +1038,13 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
     expect(patchSettings.statusCode).toBe(200);
 
     const pubSettings = await inject({ method: "GET", url: "/api/v1/settings" });
-    expect(pubSettings.json().settings.contactRecipients).toEqual([
-      { id: "swim-director", label: "Swim Director" },
-    ]);
+    expect(pubSettings.json().settings.contactRecipients).toContainEqual({
+      id: "swim-director",
+      label: "Swim Director",
+    });
+    expect(
+      pubSettings.json().settings.contactRecipients.every((r: Record<string, unknown>) => r.email === undefined),
+    ).toBe(true);
 
     built.emailSender.clearMemory();
     const routedContact = await inject({
@@ -1077,5 +1090,285 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
       .getSentMemory()
       .find((m) => m.to === "maya.chen@example.com" && m.subject.includes("Thank you"));
     expect(thankYouMail).toBeTruthy();
+  });
+
+  it("supports coach workout editing, category-routed Slack webhooks, and redaction when signed out", async () => {
+    const admin = await signInAs("admin@thedemoclub.org");
+    const coach = await signInAs("coach@thedemoclub.org");
+    const trackWebhook = "https://hooks.slack.com/services/T00000000/B00000001/TRACKSECRET";
+    const generalWebhook = "https://hooks.slack.com/services/T00000000/B00000002/GENERALSECRET";
+
+    // 1. Admin configures category-routed + default Slack webhooks
+    const saveSlack = await inject({
+      method: "PATCH",
+      url: "/api/v1/admin/settings",
+      headers: { cookie: admin.cookie },
+      payload: {
+        slackWebhooks: [
+          { id: "track", label: "#track-workouts", webhookUrl: trackWebhook, categories: ["run"] },
+          { id: "general", label: "#general", webhookUrl: generalWebhook, categories: [] },
+        ],
+      },
+    });
+    expect(saveSlack.statusCode).toBe(200);
+    expect(saveSlack.json().settings.slackWebhooks).toHaveLength(2);
+
+    // Public settings must NEVER expose Slack webhook URLs or channel list
+    const publicSettings = await inject({ method: "GET", url: "/api/v1/settings" });
+    expect(publicSettings.statusCode).toBe(200);
+    expect(publicSettings.json().settings.slackWebhooks).toBeUndefined();
+    expect(publicSettings.body).not.toContain("TRACKSECRET");
+
+    // 2. Admin can send a test Slack message
+    sentSlackMessages.length = 0;
+    const testSlack = await inject({
+      method: "POST",
+      url: "/api/v1/admin/slack/test",
+      headers: { cookie: admin.cookie },
+      payload: { slackTargetId: "track" },
+    });
+    expect(testSlack.statusCode).toBe(200);
+    expect(testSlack.json().channelLabel).toBe("#track-workouts");
+    expect(sentSlackMessages).toHaveLength(1);
+    expect(sentSlackMessages[0].webhookUrl).toBe(trackWebhook);
+
+    // 3. Create a track (run) event and a swim event
+    const startsAt = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString();
+    const endsAt = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000 + 3600_000).toISOString();
+    const trackEvRes = await inject({
+      method: "POST",
+      url: "/api/v1/events",
+      headers: { cookie: admin.cookie },
+      payload: {
+        title: "Tuesday Track Night",
+        category: "run",
+        location: "Stanford Track",
+        startsAt,
+        endsAt,
+        description: "Meet at lane 1. All paces welcome!",
+      },
+    });
+    expect(trackEvRes.statusCode).toBe(201);
+    const trackEventId = trackEvRes.json().event.id as string;
+
+    // 4. Roster endpoint returns slackTargets without webhook URLs
+    const rosterRes = await inject({
+      method: "GET",
+      url: `/api/v1/events/${trackEventId}/roster`,
+      headers: { cookie: coach.cookie },
+    });
+    expect(rosterRes.statusCode).toBe(200);
+    expect(rosterRes.json().slackTargets).toHaveLength(2);
+    expect(rosterRes.body).not.toContain("TRACKSECRET");
+
+    // 5. Coach cannot change admin-only event fields like priceCents
+    const forbiddenCoachEdit = await inject({
+      method: "PATCH",
+      url: `/api/v1/events/${trackEventId}`,
+      headers: { cookie: coach.cookie },
+      payload: { priceCents: 2500 },
+    });
+    expect(forbiddenCoachEdit.statusCode).toBe(403);
+
+    // 6. Coach adds workout notes and posts to Slack -> routes specifically to #track-workouts
+    sentSlackMessages.length = 0;
+    const workoutText = "Warmup: 2mi easy\nMain Set: 6x800m @ 5K pace, 400m jog\nCooldown: 1mi easy";
+    const coachWorkoutRes = await inject({
+      method: "PATCH",
+      url: `/api/v1/events/${trackEventId}`,
+      headers: { cookie: coach.cookie },
+      payload: {
+        workoutNotes: workoutText,
+        postToSlack: true,
+      },
+    });
+    expect(coachWorkoutRes.statusCode).toBe(200);
+    expect(coachWorkoutRes.json().event.workoutNotes).toBe(workoutText);
+    expect(coachWorkoutRes.json().event.slackPostedAt).toBeTruthy();
+    expect(coachWorkoutRes.json().slack).toEqual({
+      posted: true,
+      channels: ["#track-workouts"],
+    });
+    expect(sentSlackMessages).toHaveLength(1);
+    expect(sentSlackMessages[0].webhookUrl).toBe(trackWebhook);
+    expect(JSON.stringify(sentSlackMessages[0].payload)).toContain("6x800m @ 5K pace");
+    expect(JSON.stringify(sentSlackMessages[0].payload)).toContain("<!date^");
+
+    // 7. Signed-out visitors cannot see workoutNotes; signed-in members can
+    const anonEvents = await inject({ method: "GET", url: "/api/v1/events" });
+    const anonTrack = anonEvents.json().events.find((e: { id: string }) => e.id === trackEventId);
+    expect(anonTrack.workoutNotes).toBeNull();
+
+    const authEvents = await inject({
+      method: "GET",
+      url: "/api/v1/events",
+      headers: { cookie: coach.cookie },
+    });
+    const authTrack = authEvents.json().events.find((e: { id: string }) => e.id === trackEventId);
+    expect(authTrack.workoutNotes).toBe(workoutText);
+
+    // 8. Swim event falls back to default (#general) webhook via POST /api/v1/events/:id/slack
+    const swimEvRes = await inject({
+      method: "POST",
+      url: "/api/v1/events",
+      headers: { cookie: admin.cookie },
+      payload: {
+        title: "Masters Swim",
+        category: "swim",
+        location: "Civic Pool",
+        startsAt,
+        endsAt,
+        workoutNotes: "Main: 10x100 on 1:35",
+      },
+    });
+    const swimEventId = swimEvRes.json().event.id as string;
+    sentSlackMessages.length = 0;
+    const postSwimSlack = await inject({
+      method: "POST",
+      url: `/api/v1/events/${swimEventId}/slack`,
+      headers: { cookie: coach.cookie },
+      payload: {},
+    });
+    expect(postSwimSlack.statusCode).toBe(200);
+    expect(postSwimSlack.json().slack.channels).toEqual(["#general"]);
+    expect(sentSlackMessages).toHaveLength(1);
+    expect(sentSlackMessages[0].webhookUrl).toBe(generalWebhook);
+  });
+
+  it("supports multiple admins (with last-admin safeguard) and custom club roles / board positions with dynamic contact routing", async () => {
+    const admin = await signInAs("admin@thedemoclub.org");
+
+    // 1. Fetch members so we have IDs for admin, maya, and carlos
+    const membersRes = await inject({
+      method: "GET",
+      url: "/api/v1/admin/members",
+      headers: { cookie: admin.cookie },
+    });
+    expect(membersRes.statusCode).toBe(200);
+    const membersList = membersRes.json().members as Array<{ id: string; email: string; role: string }>;
+    const adminUser = membersList.find((m) => m.email === "admin@thedemoclub.org")!;
+    const mayaUser = membersList.find((m) => m.email === "maya.chen@example.com")!;
+    const carlosUser = membersList.find((m) => m.email === "carlos.mendez@example.com")!;
+
+    // 2. Last-admin safeguard prevents accidentally removing the only admin
+    const selfDemote = await inject({
+      method: "PATCH",
+      url: `/api/v1/admin/members/${adminUser.id}`,
+      headers: { cookie: admin.cookie },
+      payload: { role: "member" },
+    });
+    expect(selfDemote.statusCode).toBe(400);
+    expect(selfDemote.json().error).toMatch(/last remaining admin/i);
+
+    // 3. Promote a second member to admin -> both admins can access /api/v1/admin/*
+    const promoteRes = await inject({
+      method: "PATCH",
+      url: `/api/v1/admin/members/${mayaUser.id}`,
+      headers: { cookie: admin.cookie },
+      payload: { role: "admin" },
+    });
+    expect(promoteRes.statusCode).toBe(200);
+
+    const secondAdmin = await signInAs("maya.chen@example.com");
+    const secondAdminCheck = await inject({
+      method: "GET",
+      url: "/api/v1/admin/roles",
+      headers: { cookie: secondAdmin.cookie },
+    });
+    expect(secondAdminCheck.statusCode).toBe(200);
+
+    // 4. Create a custom Board Position ("Bike Director") assigned to Maya
+    const createRoleRes = await inject({
+      method: "POST",
+      url: "/api/v1/admin/roles",
+      headers: { cookie: secondAdmin.cookie },
+      payload: {
+        title: "Bike Director",
+        description: "Coordinates weekend group rides and bike safety.",
+        sortOrder: 5,
+        isPublic: true,
+        showInContact: true,
+        userIds: [mayaUser.id],
+      },
+    });
+    expect(createRoleRes.statusCode).toBe(201);
+    const bikeRole = createRoleRes.json().role;
+    expect(bikeRole.slug).toBe("bike-director");
+    expect(bikeRole.members).toHaveLength(1);
+    expect(bikeRole.members[0].id).toBe(mayaUser.id);
+
+    // 5. Public GET /api/v1/roles returns names without leaking emails
+    const publicRolesRes = await inject({ method: "GET", url: "/api/v1/roles" });
+    expect(publicRolesRes.statusCode).toBe(200);
+    const pubBike = publicRolesRes.json().roles.find((r: { slug: string }) => r.slug === "bike-director");
+    expect(pubBike).toBeTruthy();
+    expect(pubBike.members[0].firstName).toBe("Maya");
+    expect(pubBike.members[0].email).toBeUndefined();
+
+    // 6. Public settings automatically surface contactable role, and contact form routes to Maya
+    const settingsRes = await inject({ method: "GET", url: "/api/v1/settings" });
+    expect(
+      settingsRes.json().settings.contactRecipients.some(
+        (r: { id: string; label: string }) => r.id === "role:bike-director" && r.label === "Bike Director",
+      ),
+    ).toBe(true);
+
+    built.emailSender.clearMemory();
+    const contactMaya = await inject({
+      method: "POST",
+      url: "/api/v1/comms/contact",
+      payload: {
+        name: "Rider",
+        email: "rider@example.com",
+        subject: "Saturday route?",
+        message: "Is the A group doing the coastal loop?",
+        recipientId: "role:bike-director",
+      },
+    });
+    expect(contactMaya.statusCode).toBe(201);
+    expect(built.emailSender.getSentMemory().some((m) => m.to === "maya.chen@example.com")).toBe(true);
+
+    // 7. Reassign Bike Director to Carlos (board rotation!) -> contact routing immediately follows Carlos
+    const reassignRes = await inject({
+      method: "PATCH",
+      url: `/api/v1/admin/roles/${bikeRole.id}`,
+      headers: { cookie: admin.cookie },
+      payload: { userIds: [carlosUser.id] },
+    });
+    expect(reassignRes.statusCode).toBe(200);
+    expect(reassignRes.json().role.members).toHaveLength(1);
+    expect(reassignRes.json().role.members[0].id).toBe(carlosUser.id);
+
+    built.emailSender.clearMemory();
+    const contactCarlos = await inject({
+      method: "POST",
+      url: "/api/v1/comms/contact",
+      payload: {
+        name: "Rider 2",
+        email: "rider2@example.com",
+        subject: "Bike clinic?",
+        message: "When is the next flat-tire clinic?",
+        recipientId: "role:bike-director",
+      },
+    });
+    expect(contactCarlos.statusCode).toBe(201);
+    expect(built.emailSender.getSentMemory().some((m) => m.to === "carlos.mendez@example.com")).toBe(true);
+    expect(built.emailSender.getSentMemory().some((m) => m.to === "maya.chen@example.com")).toBe(false);
+
+    // 8. Delete the role cleanly and restore Maya's role
+    const delRole = await inject({
+      method: "DELETE",
+      url: `/api/v1/admin/roles/${bikeRole.id}`,
+      headers: { cookie: admin.cookie },
+    });
+    expect(delRole.statusCode).toBe(200);
+
+    const demoteMaya = await inject({
+      method: "PATCH",
+      url: `/api/v1/admin/members/${mayaUser.id}`,
+      headers: { cookie: admin.cookie },
+      payload: { role: "member" },
+    });
+    expect(demoteMaya.statusCode).toBe(200);
   });
 });

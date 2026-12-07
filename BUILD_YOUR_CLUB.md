@@ -78,6 +78,7 @@ Use `examples/demo-club/` as a complete working template. Drop these tags direct
 | **Member Directory** | `<cr-directory></cr-directory>` | Members Area page | — |
 | **Nonprofit Donations** | `<cr-donate></cr-donate>` | Donate / Support page | `note="Custom tax-deductible note"` |
 | **Members-Only Gate** | `<cr-members-only>...</cr-members-only>` | Wrap any static HTML (Slack links, sponsor codes, volunteer signups) | `require-active="true"`, `heading="..."`, `message="..."` |
+| **Board & Leadership** | `<cr-board></cr-board>` | About / Board of Directors page (live list of custom roles & assigned members) | `contact-url="/contact.html"` |
 
 ### Theme Customization (`styles.css`)
 

@@ -14,6 +14,8 @@ import type { EmailSender } from "../../lib/email.js";
 import { renderAnnouncementEmail, renderMarkdownToHtml } from "../../lib/email.js";
 import {
   announcements,
+  clubRoleAssignments,
+  clubRoles,
   emailDeliveries,
   eventRegistrations,
   mailingLists,
@@ -299,24 +301,43 @@ export function registerCommsRoutes(
       );
     }
     const { name, email, subject, message, recipientId } = parsed.data;
-    let recipient = config.EMAIL_REPLY_TO ?? config.EMAIL_FROM;
+    const recipients: string[] = [];
     let recipientLabel: string | null = null;
-    if (recipientId) {
+    if (recipientId?.startsWith("role:")) {
+      const roleSlug = recipientId.slice("role:".length);
+      const roleHolders = await db
+        .select({
+          title: clubRoles.title,
+          email: users.email,
+        })
+        .from(clubRoles)
+        .innerJoin(clubRoleAssignments, eq(clubRoleAssignments.roleId, clubRoles.id))
+        .innerJoin(users, eq(users.id, clubRoleAssignments.userId))
+        .where(and(eq(clubRoles.slug, roleSlug), eq(clubRoles.showInContact, true)));
+      for (const h of roleHolders) {
+        recipientLabel = h.title;
+        if (!recipients.includes(h.email)) recipients.push(h.email);
+      }
+    } else if (recipientId) {
       const settings = await getClubSettings(db);
       const matched = settings.contactRecipients.find((r) => r.id === recipientId);
       if (matched) {
-        recipient = matched.email;
+        recipients.push(matched.email);
         recipientLabel = matched.label;
       }
+    }
+    if (recipients.length === 0) {
+      recipients.push(config.EMAIL_REPLY_TO ?? config.EMAIL_FROM);
     }
     const escape = (s: string) =>
       s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
-    await deps.emailSender.send({
-      to: recipient,
-      replyTo: email,
-      subject: recipientLabel ? `[Contact Us — ${recipientLabel}] ${subject}` : `[Contact Us] ${subject}`,
-      html: `
+    for (const toAddress of recipients) {
+      await deps.emailSender.send({
+        to: toAddress,
+        replyTo: email,
+        subject: recipientLabel ? `[Contact Us — ${recipientLabel}] ${subject}` : `[Contact Us] ${subject}`,
+        html: `
         <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;max-width:600px;margin:0 auto;padding:20px;">
           <h2 style="margin:0 0 12px;color:#0f172a;">New Contact Us Message — ${escape(config.CLUB_NAME)}</h2>
           ${recipientLabel ? `<p style="margin:0 0 6px;color:#475569;"><strong>Department:</strong> ${escape(recipientLabel)}</p>` : ""}
@@ -325,8 +346,9 @@ export function registerCommsRoutes(
           <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:16px;white-space:pre-wrap;line-height:1.6;color:#1e293b;">${escape(message)}</div>
         </div>
       `,
-      text: `Contact Us message for ${config.CLUB_NAME}${recipientLabel ? ` (${recipientLabel})` : ""}\nFrom: ${name} <${email}>\nSubject: ${subject}\n\n${message}`,
-    });
+        text: `Contact Us message for ${config.CLUB_NAME}${recipientLabel ? ` (${recipientLabel})` : ""}\nFrom: ${name} <${email}>\nSubject: ${subject}\n\n${message}`,
+      });
+    }
 
     return c.json(
       {

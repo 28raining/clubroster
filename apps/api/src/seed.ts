@@ -3,6 +3,8 @@ import type { Database } from "./db/index.js";
 import { runMigrationsOnDb } from "./db/migrate.js";
 import {
   announcements,
+  clubRoleAssignments,
+  clubRoles,
   eventRegistrations,
   events,
   mailingLists,
@@ -429,6 +431,58 @@ Bring two bottles, a spare tube, and front/rear lights.`;
       },
     ]);
   }
+
+  // 6. Sample Board & Leadership Roles (idempotent)
+  const existingRoles = await db.select().from(clubRoles).limit(1);
+  if (existingRoles.length === 0) {
+    const seededRoles = await db
+      .insert(clubRoles)
+      .values([
+        {
+          slug: "president",
+          title: "President",
+          description: "Leads the club board, partnerships, and annual planning.",
+          sortOrder: 1,
+          isPublic: true,
+          showInContact: true,
+        },
+        {
+          slug: "head-coach",
+          title: "Head Coach",
+          description: "Directs Masters Swim, track workouts, and open-water safety.",
+          sortOrder: 2,
+          isPublic: true,
+          showInContact: true,
+        },
+        {
+          slug: "membership-director",
+          title: "Membership Director",
+          description: "Welcomes new athletes and manages club memberships & waivers.",
+          sortOrder: 3,
+          isPublic: true,
+          showInContact: true,
+        },
+      ])
+      .returning();
+
+    const assignments: Array<{ roleId: string; userId: string }> = [];
+    const roleMap = new Map(seededRoles.map((r) => [r.slug, r.id]));
+    const presidentUid = userByEmail.get("admin@thedemoclub.org");
+    const coachUid = userByEmail.get("coach@thedemoclub.org");
+    const membershipUid = userByEmail.get("maya.chen@example.com");
+    if (presidentUid && roleMap.has("president")) {
+      assignments.push({ roleId: roleMap.get("president")!, userId: presidentUid });
+    }
+    if (coachUid && roleMap.has("head-coach")) {
+      assignments.push({ roleId: roleMap.get("head-coach")!, userId: coachUid });
+    }
+    if (membershipUid && roleMap.has("membership-director")) {
+      assignments.push({ roleId: roleMap.get("membership-director")!, userId: membershipUid });
+    }
+    if (assignments.length > 0) {
+      await db.insert(clubRoleAssignments).values(assignments).onConflictDoNothing();
+    }
+  }
 }
 
 export async function ensureDemoSeeded(db: Database): Promise<void> {
@@ -442,6 +496,8 @@ export async function ensureDemoSeeded(db: Database): Promise<void> {
 export async function resetDemoClubOnDb(db: Database): Promise<void> {
   await runMigrationsOnDb(db);
   const tablesToClear = [
+    "club_role_assignments",
+    "club_roles",
     "webauthn_challenges",
     "passkey_credentials",
     "dev_emails",
