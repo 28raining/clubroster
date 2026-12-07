@@ -137,24 +137,36 @@ export async function resolveAuthActor(
     return null;
   }
 
-  // 3. Long-lived sliding HTTP-only session cookie
+  // 3. Long-lived sliding HTTP-only session cookie (single JOIN query to minimize D1 round-trips)
   const cookieToken = getCookie(c, SESSION_COOKIE_NAME);
   if (cookieToken) {
     const tokenHash = await sha256(cookieToken);
     const now = new Date();
-    const [session] = await db
-      .select()
+    const [row] = await db
+      .select({
+        sessionId: sessions.id,
+        lastSeenAt: sessions.lastSeenAt,
+        userId: users.id,
+        email: users.email,
+        firstName: users.firstName,
+        lastName: users.lastName,
+        role: users.role,
+        membershipStatus: memberships.status,
+        expiresAt: memberships.expiresAt,
+      })
       .from(sessions)
+      .innerJoin(users, eq(users.id, sessions.userId))
+      .leftJoin(memberships, eq(memberships.userId, users.id))
       .where(and(eq(sessions.tokenHash, tokenHash), gt(sessions.expiresAt, now)))
       .limit(1);
 
-    if (session) {
-      if (now.getTime() - session.lastSeenAt.getTime() > 1000 * 60 * 60 * 24) {
+    if (row) {
+      if (now.getTime() - row.lastSeenAt.getTime() > 1000 * 60 * 60 * 24) {
         const nextExpiry = new Date(now.getTime() + SESSION_TTL_MS);
         await db
           .update(sessions)
           .set({ lastSeenAt: now, expiresAt: nextExpiry })
-          .where(eq(sessions.id, session.id));
+          .where(eq(sessions.id, row.sessionId));
         setCookie(c, SESSION_COOKIE_NAME, cookieToken, {
           httpOnly: true,
           sameSite: "Lax",
@@ -163,7 +175,18 @@ export async function resolveAuthActor(
           expires: nextExpiry,
         });
       }
-      return loadActorByUserId(db, session.userId);
+      let status = (row.membershipStatus ?? "pending") as AuthActor["membershipStatus"];
+      if (status === "active" && row.expiresAt && row.expiresAt.getTime() < Date.now()) {
+        status = "expired";
+      }
+      return {
+        userId: row.userId,
+        email: row.email,
+        firstName: row.firstName,
+        lastName: row.lastName,
+        role: row.role as AuthActor["role"],
+        membershipStatus: status,
+      };
     }
   }
 

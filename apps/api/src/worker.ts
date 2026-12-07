@@ -20,16 +20,43 @@ export interface WorkerEnv {
 
 let bootPromise: Promise<void> | null = null;
 
+/**
+ * Fast 1-round-trip D1 schema/seed probe so cold Worker isolates skip the
+ * 40-statement DDL migration loop whenever D1 is already migrated (and seeded in demo mode).
+ */
+async function probeSchemaReady(d1: D1Database, requireSeededUser: boolean): Promise<boolean> {
+  try {
+    const [uRes] = await d1.batch([
+      d1.prepare("SELECT calendar_token FROM users LIMIT 1"),
+      d1.prepare("SELECT available_from FROM member_types LIMIT 1"),
+      d1.prepare("SELECT id FROM club_roles LIMIT 1"),
+    ]);
+    if (requireSeededUser) {
+      return Array.isArray(uRes?.results) && uRes.results.length > 0;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function ensureBootstrapped(env: WorkerEnv, isDemo: boolean): Promise<void> {
   if (!bootPromise) {
-    const db = createD1Db(env.DB);
-    bootPromise = (isDemo ? ensureDemoSeeded(db) : runMigrationsOnDb(db)).catch((err) => {
+    bootPromise = (async () => {
+      const ready = await probeSchemaReady(env.DB, isDemo);
+      if (ready) return;
+      const db = createD1Db(env.DB);
+      await (isDemo ? ensureDemoSeeded(db) : runMigrationsOnDb(db));
+    })().catch((err) => {
       bootPromise = null;
       throw err;
     });
   }
   await bootPromise;
 }
+
+const STATIC_ASSET_EXT_RE =
+  /\.(css|js|mjs|map|png|jpe?g|webp|gif|svg|ico|woff2?|ttf|otf|json|xml|txt|pdf)$/i;
 
 async function serveConsoleAsset(
   assets: AssetsBinding,
@@ -51,24 +78,10 @@ async function serveConsoleAsset(
 
 export default {
   async fetch(request: Request, env: WorkerEnv, _ctx: ExecutionContext): Promise<Response> {
-    const reqOrigin = new URL(request.url).origin;
-    const config = loadConfig({
-      NODE_ENV: "production",
-      APP_URL: reqOrigin,
-      ...env,
-    });
+    const url = new URL(request.url);
+    const pathname = url.pathname;
 
-    await ensureBootstrapped(env, config.DEMO_MODE || config.AUTO_SEED);
-
-    const db = createD1Db(env.DB);
-    const { app } = createClubRosterApp({
-      db,
-      config,
-      cfEmailBinding: env.SEND_EMAIL,
-    });
-
-    const pathname = new URL(request.url).pathname;
-
+    // 1. Serve Console shells & non-HTML static assets immediately with ZERO D1 calls
     if (env.ASSETS) {
       if (pathname === "/admin" || pathname.startsWith("/admin/")) {
         return serveConsoleAsset(env.ASSETS, request.url, "admin");
@@ -76,27 +89,64 @@ export default {
       if (pathname === "/coach" || pathname.startsWith("/coach/")) {
         return serveConsoleAsset(env.ASSETS, request.url, "coach");
       }
+      if (
+        !pathname.startsWith("/api/") &&
+        pathname !== "/dev-inbox" &&
+        (pathname.startsWith("/sdk/") ||
+          pathname.startsWith("/console/") ||
+          STATIC_ASSET_EXT_RE.test(pathname))
+      ) {
+        return env.ASSETS.fetch(request);
+      }
     }
 
-    // Handle API routes, OpenAPI docs, and /dev-inbox via Hono
-    if (
-      pathname.startsWith("/api/") ||
-      pathname === "/dev-inbox"
-    ) {
+    const reqOrigin = url.origin;
+    const config = loadConfig({
+      NODE_ENV: "production",
+      APP_URL: reqOrigin,
+      ...env,
+    });
+
+    // 2. Signed-out GET /api/v1/auth/me needs ZERO D1 queries — skip bootstrap completely
+    const isUnauthMeCheck =
+      request.method === "GET" &&
+      pathname === "/api/v1/auth/me" &&
+      !request.headers.get("cookie")?.includes("cr_session=") &&
+      !request.headers.get("authorization") &&
+      !request.headers.get("x-api-key");
+
+    if (!isUnauthMeCheck) {
+      await ensureBootstrapped(env, config.DEMO_MODE || config.AUTO_SEED);
+    }
+
+    const db = createD1Db(env.DB);
+
+    // 3. Handle API routes, OpenAPI docs, and /dev-inbox via Hono
+    if (pathname.startsWith("/api/") || pathname === "/dev-inbox") {
+      const { app } = createClubRosterApp({
+        db,
+        config,
+        cfEmailBinding: env.SEND_EMAIL,
+      });
       return app.fetch(request);
     }
 
-    // Enforce board-configured page-level visibility rules before serving static HTML pages
+    // 4. Enforce board-configured page-level visibility rules (30s isolate RAM cached)
     const gateResponse = await checkPageVisibility(request, db, config);
     if (gateResponse) {
       return gateResponse;
     }
 
-    // Serve static club site, /sdk/clubroster.js, and /console/* directly from Workers Static Assets
+    // 5. Serve static club HTML directly from Workers Static Assets
     if (env.ASSETS) {
       return env.ASSETS.fetch(request);
     }
 
+    const { app } = createClubRosterApp({
+      db,
+      config,
+      cfEmailBinding: env.SEND_EMAIL,
+    });
     return app.fetch(request);
   },
 

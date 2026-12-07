@@ -613,13 +613,19 @@ export function openPasskeyPromptModal() {
 /** <cr-auth> — Navbar authentication widget */
 class CrAuthElement extends HTMLElement {
   private unsub?: () => void;
+  private lastRenderKey = "";
 
   connectedCallback() {
     injectGlobalStylesOnce();
-    showSkeletonIfEmpty(
-      this,
-      `<span class="cr-skel" style="width:124px;height:36px;border-radius:8px;" aria-busy="true"></span>`,
-    );
+    const snapshot = defaultClient.getCachedMeSnapshot();
+    if (snapshot) {
+      this.paintAuth(snapshot, false);
+    } else {
+      showSkeletonIfEmpty(
+        this,
+        `<span class="cr-skel" style="width:124px;height:36px;border-radius:8px;" aria-busy="true"></span>`,
+      );
+    }
     this.unsub = defaultClient.onAuthChange(() => void this.render());
     void this.render();
   }
@@ -628,16 +634,12 @@ class CrAuthElement extends HTMLElement {
     this.unsub?.();
   }
 
-  async render() {
-    const auth = await defaultClient.getMe().catch(() => ({ authenticated: false, user: null }));
-    if (!auth.authenticated || !auth.user) {
-      this.innerHTML = `<button type="button" class="cr-btn" data-signin>Member Sign In</button>`;
-      this.querySelector("[data-signin]")?.addEventListener("click", () => openLoginModal());
-      return;
-    }
+  private paintAuth(auth: { authenticated: boolean; user: ClubUser | null }, checkJustSignedIn: boolean) {
+    const key = auth.authenticated && auth.user
+      ? `in:${auth.user.id}:${auth.user.firstName}:${auth.user.role}:${auth.user.membershipStatus}`
+      : "out";
 
-    const u = auth.user;
-    if (consumeJustSignedInCookie() && !isPasskeyPromptDismissed()) {
+    if (auth.authenticated && auth.user && checkJustSignedIn && consumeJustSignedInCookie() && !isPasskeyPromptDismissed()) {
       void defaultClient
         .isPlatformPasskeyAvailable()
         .then(async (ok) => {
@@ -649,6 +651,17 @@ class CrAuthElement extends HTMLElement {
         })
         .catch(() => undefined);
     }
+
+    if (key === this.lastRenderKey) return;
+    this.lastRenderKey = key;
+
+    if (!auth.authenticated || !auth.user) {
+      this.innerHTML = `<button type="button" class="cr-btn" data-signin>Member Sign In</button>`;
+      this.querySelector("[data-signin]")?.addEventListener("click", () => openLoginModal());
+      return;
+    }
+
+    const u = auth.user;
     const roleLinks: string[] = [];
     if (u.role === "coach" || u.role === "admin") {
       roleLinks.push(`<a href="/coach" class="cr-btn cr-btn-outline" style="padding:6px 10px;font-size:13px;">Coach Deck</a>`);
@@ -666,6 +679,11 @@ class CrAuthElement extends HTMLElement {
       </div>
     `;
     this.querySelector("[data-logout]")?.addEventListener("click", () => void defaultClient.logout());
+  }
+
+  async render() {
+    const auth = await defaultClient.getMe().catch(() => ({ authenticated: false, user: null }));
+    this.paintAuth(auth, true);
   }
 }
 

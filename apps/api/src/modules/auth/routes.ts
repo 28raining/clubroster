@@ -59,18 +59,15 @@ export async function buildAuthUserPayload(
   roleOverride?: string,
   membershipStatusOverride?: string,
 ) {
-  const [membership] = await db
-    .select()
-    .from(memberships)
-    .where(eq(memberships.userId, user.id))
-    .limit(1);
-
-  const [latestWaiver] = await db
-    .select()
-    .from(waiverAcceptances)
-    .where(eq(waiverAcceptances.userId, user.id))
-    .orderBy(desc(waiverAcceptances.acceptedAt))
-    .limit(1);
+  const [[membership], [latestWaiver]] = await Promise.all([
+    db.select().from(memberships).where(eq(memberships.userId, user.id)).limit(1),
+    db
+      .select()
+      .from(waiverAcceptances)
+      .where(eq(waiverAcceptances.userId, user.id))
+      .orderBy(desc(waiverAcceptances.acceptedAt))
+      .limit(1),
+  ]);
 
   let effectiveStatus = membershipStatusOverride ?? membership?.status ?? "pending";
   if (

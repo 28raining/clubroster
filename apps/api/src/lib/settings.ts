@@ -184,15 +184,32 @@ export function toPublicClubSettings(
   return base;
 }
 
-export async function getClubSettings(db: Database): Promise<ClubSettings> {
+const SETTINGS_CACHE = new Map<string, { settings: ClubSettings; expiresAt: number }>();
+
+export async function getClubSettings(
+  db: Database,
+  opts?: { cacheKey?: string; ttlMs?: number },
+): Promise<ClubSettings> {
+  const cacheKey = opts?.cacheKey;
+  const ttlMs = opts?.ttlMs ?? 0;
+  if (cacheKey && ttlMs > 0) {
+    const cached = SETTINGS_CACHE.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.settings;
+    }
+  }
+
   const [row] = await db
     .select()
     .from(clubSettings)
     .where(eq(clubSettings.key, SETTINGS_KEY))
     .limit(1);
 
-  if (!row) return mergeSettings(undefined);
-  return mergeSettings(row.value as Partial<ClubSettings>);
+  const merged = row ? mergeSettings(row.value as Partial<ClubSettings>) : mergeSettings(undefined);
+  if (cacheKey && ttlMs > 0) {
+    SETTINGS_CACHE.set(cacheKey, { settings: merged, expiresAt: Date.now() + ttlMs });
+  }
+  return merged;
 }
 
 export async function updateClubSettings(
@@ -217,5 +234,6 @@ export async function updateClubSettings(
       },
     });
 
+  SETTINGS_CACHE.clear();
   return next;
 }

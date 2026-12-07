@@ -104,7 +104,10 @@ export function createClubRosterApp(deps: {
           actor.role === "coach" ||
           actor.membershipStatus === "active"),
     );
-    const settings = await getClubSettings(db);
+    const settings = await getClubSettings(db, {
+      cacheKey: config.NODE_ENV === "production" ? config.CLUB_DOMAIN : undefined,
+      ttlMs: config.NODE_ENV === "production" ? 30_000 : 0,
+    });
     const publicSettings = toPublicClubSettings(settings, { includeMemberCommunityLinks });
 
     // Automatically include assigned Club Roles marked showInContact=true in <cr-contact> dropdown

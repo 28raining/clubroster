@@ -142,7 +142,10 @@ export async function checkPageVisibility(
     return null;
   }
 
-  const settings = await getClubSettings(db);
+  const settings = await getClubSettings(db, {
+    cacheKey: config.NODE_ENV === "production" ? config.CLUB_DOMAIN : undefined,
+    ttlMs: config.NODE_ENV === "production" ? 30_000 : 0,
+  });
   if (!settings.pageVisibilityRules || settings.pageVisibilityRules.length === 0) {
     return null;
   }

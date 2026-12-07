@@ -115,16 +115,63 @@ export interface ClubRoleItem {
   members: Array<{ id: string; firstName: string; lastName: string }>;
 }
 
+const AUTH_SNAPSHOT_KEY = "cr_auth_snapshot_v1";
+const SETTINGS_SNAPSHOT_KEY = "cr_settings_snapshot_v1";
+const AUTH_SNAPSHOT_TTL_MS = 1000 * 60 * 5; // 5 minutes
+const SETTINGS_SNAPSHOT_TTL_MS = 1000 * 60 * 2; // 2 minutes
+
+function readSessionJson<T>(key: string, ttlMs: number): T | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.sessionStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { savedAt?: number; value?: T };
+    if (!parsed || typeof parsed.savedAt !== "number" || Date.now() - parsed.savedAt > ttlMs) {
+      return null;
+    }
+    return parsed.value ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function writeSessionJson<T>(key: string, value: T | null): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (value === null) {
+      window.sessionStorage.removeItem(key);
+    } else {
+      window.sessionStorage.setItem(key, JSON.stringify({ savedAt: Date.now(), value }));
+    }
+  } catch {
+    // Ignore storage restrictions (e.g. private browsing / quota)
+  }
+}
+
 export class ClubRosterClient {
   private baseUrl: string;
   private cachedAuth: { authenticated: boolean; user: ClubUser | null } | null = null;
   private inFlightAuth: Promise<{ authenticated: boolean; user: ClubUser | null }> | null = null;
   private authEpoch = 0;
   private cachedSettings: ClubPublicSettings | null = null;
+  private inFlightSettings: Promise<ClubPublicSettings> | null = null;
   private listeners = new Set<() => void>();
 
   constructor(baseUrl = "") {
     this.baseUrl = baseUrl.replace(/\/$/, "");
+  }
+
+  /**
+   * Synchronously returns the last known auth state (in-memory or sessionStorage snapshot)
+   * so navbar widgets can render immediately on MPA page transitions with zero skeleton flash,
+   * while getMe() silently revalidates with the server in the background.
+   */
+  getCachedMeSnapshot(): { authenticated: boolean; user: ClubUser | null } | null {
+    if (this.cachedAuth) return this.cachedAuth;
+    return readSessionJson<{ authenticated: boolean; user: ClubUser | null }>(
+      AUTH_SNAPSHOT_KEY,
+      AUTH_SNAPSHOT_TTL_MS,
+    );
   }
 
   onAuthChange(cb: () => void): () => void {
@@ -137,6 +184,9 @@ export class ClubRosterClient {
     this.inFlightAuth = null;
     this.cachedAuth = nextAuth ?? null;
     this.cachedSettings = null;
+    this.inFlightSettings = null;
+    writeSessionJson(AUTH_SNAPSHOT_KEY, nextAuth ?? null);
+    writeSessionJson(SETTINGS_SNAPSHOT_KEY, null);
     for (const cb of Array.from(this.listeners)) cb();
     if (typeof window !== "undefined") {
       try {
@@ -172,27 +222,58 @@ export class ClubRosterClient {
     const epoch = this.authEpoch;
     const promise = this.request<{ authenticated: boolean; user: ClubUser | null }>(
       "/api/v1/auth/me",
-    ).then((data) => {
-      if (epoch === this.authEpoch) {
-        this.cachedAuth = data;
-        this.inFlightAuth = null;
-      }
-      return data;
-    }).catch((err) => {
-      if (epoch === this.authEpoch) {
-        this.inFlightAuth = null;
-      }
-      throw err;
-    });
+    )
+      .then((data) => {
+        if (epoch === this.authEpoch) {
+          this.cachedAuth = data;
+          this.inFlightAuth = null;
+          writeSessionJson(AUTH_SNAPSHOT_KEY, data);
+        }
+        return data;
+      })
+      .catch((err) => {
+        if (epoch === this.authEpoch) {
+          this.inFlightAuth = null;
+        }
+        throw err;
+      });
     this.inFlightAuth = promise;
     return promise;
   }
 
   async getSettings(force = false): Promise<ClubPublicSettings> {
     if (!force && this.cachedSettings) return this.cachedSettings;
-    const data = await this.request<{ settings: ClubPublicSettings }>("/api/v1/settings");
-    this.cachedSettings = data.settings;
-    return this.cachedSettings;
+    if (!force) {
+      const snap = readSessionJson<ClubPublicSettings>(
+        SETTINGS_SNAPSHOT_KEY,
+        SETTINGS_SNAPSHOT_TTL_MS,
+      );
+      if (snap) {
+        this.cachedSettings = snap;
+        // Silently refresh in background without blocking the initial paint
+        void this.request<{ settings: ClubPublicSettings }>("/api/v1/settings")
+          .then((d) => {
+            this.cachedSettings = d.settings;
+            writeSessionJson(SETTINGS_SNAPSHOT_KEY, d.settings);
+          })
+          .catch(() => undefined);
+        return snap;
+      }
+    }
+    if (!force && this.inFlightSettings) return this.inFlightSettings;
+    const promise = this.request<{ settings: ClubPublicSettings }>("/api/v1/settings")
+      .then((data) => {
+        this.cachedSettings = data.settings;
+        this.inFlightSettings = null;
+        writeSessionJson(SETTINGS_SNAPSHOT_KEY, data.settings);
+        return data.settings;
+      })
+      .catch((err) => {
+        this.inFlightSettings = null;
+        throw err;
+      });
+    this.inFlightSettings = promise;
+    return promise;
   }
 
   async requestMagicLink(email: string, redirectTo = window.location.pathname) {
