@@ -242,7 +242,10 @@ export function CoachView() {
           Active Session
         </label>
         {loading ? (
-          <div className="muted">Loading sessions...</div>
+          <div className="grid" style={{ gap: 10 }}>
+            <span className="skel" style={{ width: "100%", height: 40 }} />
+            <span className="skel" style={{ width: "60%", height: 18 }} />
+          </div>
         ) : (
           <select
             className="select"

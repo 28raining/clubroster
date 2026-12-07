@@ -188,6 +188,14 @@ export function registerBillingRoutes(
       return c.json({ error: "Membership type not found" }, 404);
     }
 
+    const nowCheck = Date.now();
+    if (memberType.availableFrom && memberType.availableFrom.getTime() > nowCheck) {
+      return c.json({ error: "This membership tier is not yet open for registration." }, 400);
+    }
+    if (memberType.availableUntil && memberType.availableUntil.getTime() < nowCheck) {
+      return c.json({ error: "This promotional membership tier has ended." }, 400);
+    }
+
     const [existingUser] = await db.select().from(users).where(eq(users.email, data.email)).limit(1);
     let userId: string;
     const stripeCustomerId: string | null = existingUser?.stripeCustomerId ?? null;

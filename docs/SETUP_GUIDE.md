@@ -47,12 +47,12 @@ npx wrangler whoami
 # 2. Create your club's D1 database (copy the returned database_id into wrangler.jsonc)
 npx wrangler d1 create myclub-db --update-config=false
 
-# 3. Store production secrets
-npx wrangler secret put SESSION_SECRET
-npx wrangler secret put JWT_SECRET
-# Add Stripe keys when ready (start with Test Mode sk_test_... / whsec_...):
-npx wrangler secret put STRIPE_SECRET_KEY
-npx wrangler secret put STRIPE_WEBHOOK_SECRET
+# 3. Store production secrets (recommended: keep them in GitHub Actions Secrets!)
+# Add CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, SESSION_SECRET, JWT_SECRET,
+# STRIPE_SECRET_KEY, and STRIPE_WEBHOOK_SECRET in your club repo's
+# Settings → Secrets and variables → Actions — the scaffolded deploy.yml syncs them
+# automatically via `wrangler secret bulk` on every deploy.
+# (Or push them manually from your laptop with `npx wrangler secret put <NAME>`.)
 
 # 4. Safely bundle site/ + SDK + Console, apply D1 migrations, and deploy!
 npx clubroster deploy
@@ -179,15 +179,30 @@ docker compose -f deploy/docker-compose.yml exec backup /usr/local/bin/backup.sh
 
 ClubRoster never stores credit card numbers. Stripe handles subscriptions, promo codes, paid clinics, donations, receipts, and self-serve card updates.
 
-1. Create a Stripe account for your club (request **nonprofit rates** if 501(c)(3)/501(c)(7)).
-2. Start with **Test Mode** keys (`sk_test_...`) while testing, then switch to Live Mode (`sk_live_...`) at launch.
-3. Enable the **Customer Portal** in **Settings → Billing → Customer portal** so members can update cards and view receipts from `/members.html`.
-4. Add a **Webhook Endpoint** at `https://yourclub.org/api/v1/billing/webhook` listening for:
-   - `checkout.session.completed`
-   - `customer.subscription.updated`
-   - `customer.subscription.deleted`
-   - `invoice.payment_failed`
-   Copy the **Signing secret** (`whsec_...`) into `STRIPE_WEBHOOK_SECRET`.
+### Automated Setup with Stripe CLI (Recommended)
+Avoid clicking through the Stripe Dashboard by using the official Stripe CLI installer:
+
+```bash
+# 1. Install Stripe CLI (official installer — works on macOS & Linux without Homebrew)
+curl -fsSL https://cli.stripe.com/install.sh | sh
+stripe login
+
+# 2. Configure the Stripe Customer Portal automatically
+stripe billing_portal configurations create \
+  --business-profile.headline "Manage your club membership" \
+  --features.payment_method_update.enabled=true \
+  --features.invoice_history.enabled=true
+
+# 3. Create the Webhook Endpoint and capture its `secret` (whsec_...)
+stripe webhook_endpoints create \
+  --url "https://yourclub.org/api/v1/billing/webhook" \
+  -d "enabled_events[]=checkout.session.completed" \
+  -d "enabled_events[]=customer.subscription.updated" \
+  -d "enabled_events[]=customer.subscription.deleted" \
+  -d "enabled_events[]=invoice.payment_failed"
+```
+
+Then copy your Test/Live Secret Key (`sk_test_...` / `sk_live_...`) once from https://dashboard.stripe.com/test/apikeys (request **nonprofit rates** if 501(c)(3)/501(c)(7)) and save both `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET` in your club repo's **GitHub Actions Secrets** (or run `npx wrangler secret put`).
 
 ---
 

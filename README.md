@@ -24,8 +24,8 @@ ClubRoster gives sports, triathlon, running, swimming, and cycling clubs everyth
 
 ### For Your Board
 - **Board Admin Panel:** Manage active and expired members, grant admin or coach access to multiple board members, create custom board positions (like President, Treasurer, or Swim Director) and assign members to them, configure membership tiers and mailing lists, schedule one-off or recurring workouts, collect optional nonprofit donations, send announcements to the entire club or specific groups, review payment history, and export your full member list to a spreadsheet anytime.
-- **Member Privacy Controls:** Give your board control over what stays members-only versus public — such as hiding session times, locations, rosters, full announcement messages, and members-only pages (like sponsor codes or volunteer links) until a member signs in.
-- **Full-Body Club Emails & Contact Form:** Announcements arrive in full right inside members' email inboxes (no frustrating "click here to read on the website" links), and a built-in Contact Us form routes inquiries directly to the right board officer or coach without exposing their email addresses online.
+- **Member Privacy Controls:** Give your board granular control over what stays members-only versus public — independently toggling session lists, times, locations, descriptions, rosters, club announcements, and individual static pages (like kit orders, sponsor codes, or volunteer links).
+- **Club Emails & Contact Form:** Send formatted club emails and announcements straight to members' inboxes (with desktop/mobile preview and test sends), and route Contact Us inquiries directly to the right board officer or coach without exposing their email addresses online.
 - **Automatic Backups & Full Data Ownership:** Your club owns its member database outright — never held hostage by a vendor. Includes automatic backups (30-day point-in-time recovery on Cloudflare, or automated nightly encrypted backups when self-hosted) plus one-click spreadsheet exports.
 
 ---
@@ -50,7 +50,7 @@ For the **simplest, lowest-maintenance setup**, you only need **two accounts** �
 | :--- | :--- | :--- | :--- |
 | **Website & App Hosting** | **Cloudflare** *(included in $5/mo plan)* | Any cloud server (Google Cloud, Hetzner, DigitalOcean) | Runs your club's website, calendar, Coach Deck, and Admin Panel with automatic HTTPS security |
 | **Member Database** | **Cloudflare** *(included in $5/mo plan)* | Built-in local database on your own server | Stores your member roster, waivers, workouts, registrations, and announcements |
-| **Club Emails** | **Cloudflare** *(included: 3,000 emails/mo, $0.35 per 1,000 after)* | **Resend**, **Postmark**, or **Amazon SES / SMTP** | Sends sign-in codes, workout confirmations, and full-body club announcements |
+| **Club Emails** | **Cloudflare** *(included: 3,000 emails/mo, $0.35 per 1,000 after)* | **Resend**, **Postmark**, or **Amazon SES / SMTP** | Sends sign-in codes, workout confirmations, and club announcements |
 | **Backups** | **Cloudflare** *(30-day recovery + free 10 GB backup storage)* | **Backblaze B2** or **AWS S3** (nightly encrypted backups) | Protects your club's records against accidental deletion or server loss |
 | **Club Web Address (Domain)** | **Cloudflare** *(~$10/year for `yourclub.org`)* | Keep your current registrar (GoDaddy, Namecheap, Porkbun, etc.) | Gives your club its own web address and branded email sender |
 | **Credit Card Payments** | **Stripe** *(~2.9% + 30¢ per charge; nonprofit discounts available)* | — *(built natively for Stripe)* | Collects membership dues, paid clinics, promo codes, receipts, and card updates |

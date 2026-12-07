@@ -14,10 +14,23 @@ Before writing code or deploying, check and guide the organizer through connecti
 1. **Cloudflare Account (required for Workers + D1 hosting — recommended):**
    - Check `npx wrangler whoami`. If not signed in, guide the organizer to create a free Cloudflare account at https://dash.cloudflare.com and run `npx wrangler login`.
    - When ready to send real emails from their club's domain, check `npx wrangler email sending list` and onboard the domain with `npx wrangler email sending enable <domain>` (Workers Free supports sending to verified destination addresses once a domain is onboarded; Workers Paid $5/month unlocks arbitrary recipients with 3,000 emails/month included).
-2. **Stripe Account (optional to start):**
+2. **Stripe Account (optional to start — automate with Stripe CLI!):**
    - Ask whether the club already has a Stripe account.
-   - If **yes**, grab **Test Mode** keys first (`sk_test_...` and webhook signing secret `whsec_...`) so payments can be verified safely before switching to live keys.
-   - If **no**, offer a quick 3-step guide to create a free Stripe account (noting **501(c)(3) / 501(c)(7) nonprofit fee discounts** when going live) — OR let them skip Stripe for now and launch immediately with ClubRoster's built-in **Mock Checkout** until ready to collect real dues/clinics.
+   - If **yes** (or after they create a free Stripe account, noting **501(c)(3) / 501(c)(7) nonprofit fee discounts** when going live), automate setup via the official Stripe CLI installer (do **not** assume Homebrew):
+     ```bash
+     curl -fsSL https://cli.stripe.com/install.sh | sh
+     stripe login
+     # Automate Customer Portal + Webhook creation (captures whsec_... directly):
+     stripe billing_portal configurations create --business-profile.headline "Manage your club membership" --features.payment_method_update.enabled=true --features.invoice_history.enabled=true
+     stripe webhook_endpoints create --url "https://<worker-url>/api/v1/billing/webhook" \
+       -d "enabled_events[]=checkout.session.completed" \
+       -d "enabled_events[]=customer.subscription.updated" \
+       -d "enabled_events[]=customer.subscription.deleted" \
+       -d "enabled_events[]=invoice.payment_failed"
+     ```
+   - **Only 1 manual copy-paste:** Because Stripe CLI stores its session in the OS Keychain and does not print `sk_test_...`, ask the organizer to copy their Test/Sandbox Secret Key once from https://dashboard.stripe.com/test/apikeys.
+   - **Recommended secret storage:** Keep `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `SESSION_SECRET`, and `JWT_SECRET` in **GitHub Actions Secrets** (`Settings → Secrets and variables → Actions`) in the club's repo — the scaffolded `.github/workflows/deploy.yml` syncs them straight to Cloudflare Workers via `wrangler secret bulk` on every deploy (easy to maintain and rotate in one place!).
+   - If they prefer to skip Stripe for now, ClubRoster automatically runs its built-in **Mock Checkout** until `STRIPE_SECRET_KEY` is added.
 
 ### Opinionated Defaults (Do NOT Overwhelm the Organizer!)
 - **Default to Cloudflare Email Sending + Stripe Test Mode** on Cloudflare Workers + D1 — do **not** ask the organizer to choose between mock checkout, dev-inbox, Resend, Postmark, or Cloudflare Email. (Keep `ENABLE_DEV_INBOX: "true"` during initial beta testing so `/dev-inbox` captures sign-in codes safely even before their sending domain is onboarded; switch `ENABLE_DEV_INBOX: "false"` before public launch.)

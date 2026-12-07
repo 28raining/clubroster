@@ -1,5 +1,51 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { apiFetch, type SessionEvent } from "../api";
+
+function renderSimpleEmailPreviewHtml(md: string): string {
+  const esc = (s: string) =>
+    s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  const lines = md.split("\n");
+  const out: string[] = [];
+  let inList = false;
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) {
+      if (inList) {
+        out.push("</ul>");
+        inList = false;
+      }
+      continue;
+    }
+    const formatInline = (txt: string) =>
+      esc(txt)
+        .replace(
+          /!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)/g,
+          '<img src="$2" alt="$1" style="max-width:100%;border-radius:8px;margin:8px 0;display:block;" />',
+        )
+        .replace(
+          /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
+          '<a href="$2" style="color:#0284c7;">$1</a>',
+        )
+        .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+        .replace(/\*([^*]+)\*/g, "<em>$1</em>");
+
+    if (line.startsWith("### ")) {
+      if (inList) { out.push("</ul>"); inList = false; }
+      out.push(`<h3 style="margin:12px 0 6px;">${formatInline(line.slice(4))}</h3>`);
+    } else if (line.startsWith("## ")) {
+      if (inList) { out.push("</ul>"); inList = false; }
+      out.push(`<h2 style="margin:14px 0 6px;">${formatInline(line.slice(3))}</h2>`);
+    } else if (line.startsWith("- ") || line.startsWith("* ")) {
+      if (!inList) { out.push("<ul style='margin:8px 0;padding-left:20px;'>"); inList = true; }
+      out.push(`<li>${formatInline(line.slice(2))}</li>`);
+    } else {
+      if (inList) { out.push("</ul>"); inList = false; }
+      out.push(`<p style="margin:0 0 10px;line-height:1.6;">${formatInline(line)}</p>`);
+    }
+  }
+  if (inList) out.push("</ul>");
+  return out.join("");
+}
 
 interface AdminMember {
   id: string;
@@ -39,6 +85,9 @@ interface MemberTypeRecord {
   priceCents: number;
   billingInterval: "year" | "month" | "one_time";
   fixedExpiresAt: string | null;
+  availableFrom: string | null;
+  availableUntil: string | null;
+  stripePriceId: string | null;
   active: boolean;
 }
 
@@ -85,6 +134,28 @@ interface SlackWebhookSetting {
   categories: string[];
 }
 
+interface MemberCommunityLinksSetting {
+  slackEnabled: boolean;
+  slackInviteUrl: string;
+  stravaEnabled: boolean;
+  stravaClubUrl: string;
+}
+
+interface PrivacySettings {
+  publicShowEventsList: boolean;
+  publicShowEventTime: boolean;
+  publicShowEventLocation: boolean;
+  publicShowEventDescription: boolean;
+  publicShowEventRoster: boolean;
+  publicShowAnnouncementTitles: boolean;
+  publicShowAnnouncementBodies: boolean;
+}
+
+interface PageVisibilityRule {
+  path: string;
+  access: "public" | "signed_in" | "active_member";
+}
+
 interface FullClubSettings {
   enableCoachCheckin: boolean;
   eventCategories: Array<{ slug: string; label: string; color?: string }>;
@@ -93,9 +164,12 @@ interface FullClubSettings {
   customProfileFields: Array<{ key: string; label: string; placeholder?: string; required?: boolean }>;
   contactRecipients: Array<{ id: string; label: string; email: string }>;
   slackWebhooks: SlackWebhookSetting[];
+  memberCommunityLinks: MemberCommunityLinksSetting;
   donationsEnabled: boolean;
   donationSuggestedAmountsCents: number[];
   donationNote: string;
+  privacy: PrivacySettings;
+  pageVisibilityRules: PageVisibilityRule[];
 }
 
 const DEFAULT_ADMIN_SETTINGS: FullClubSettings = {
@@ -117,9 +191,25 @@ const DEFAULT_ADMIN_SETTINGS: FullClubSettings = {
   customProfileFields: [],
   contactRecipients: [],
   slackWebhooks: [],
+  memberCommunityLinks: {
+    slackEnabled: false,
+    slackInviteUrl: "",
+    stravaEnabled: false,
+    stravaClubUrl: "",
+  },
   donationsEnabled: true,
   donationSuggestedAmountsCents: [2500, 5000, 10000, 25000],
   donationNote: "Thank you for supporting our community club.",
+  privacy: {
+    publicShowEventsList: true,
+    publicShowEventTime: false,
+    publicShowEventLocation: false,
+    publicShowEventDescription: true,
+    publicShowEventRoster: false,
+    publicShowAnnouncementTitles: true,
+    publicShowAnnouncementBodies: false,
+  },
+  pageVisibilityRules: [],
 };
 
 export function AdminView() {
@@ -182,6 +272,9 @@ export function AdminView() {
   const [mtPrice, setMtPrice] = useState("95");
   const [mtInterval, setMtInterval] = useState<"year" | "month" | "one_time">("year");
   const [mtFixedExp, setMtFixedExp] = useState("");
+  const [mtAvailFrom, setMtAvailFrom] = useState("");
+  const [mtAvailUntil, setMtAvailUntil] = useState("");
+  const [mtStripePriceId, setMtStripePriceId] = useState("");
   const [mtDesc, setMtDesc] = useState("");
 
   // Mailing List form state
@@ -190,11 +283,18 @@ export function AdminView() {
   const [mlDesc, setMlDesc] = useState("");
   const [mlDefaultSub, setMlDefaultSub] = useState(true);
 
-  // Announcement composer state
+  // Email composer state
   const [annSubject, setAnnSubject] = useState("");
   const [annBody, setAnnBody] = useState("");
   const [annAudience, setAnnAudience] = useState("all_active");
   const [annListSlug, setAnnListSlug] = useState("general");
+  const [emailPreviewMode, setEmailPreviewMode] = useState<"edit" | "desktop" | "mobile">("edit");
+  const [sendingTestEmail, setSendingTestEmail] = useState(false);
+  const annTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  // Page visibility rule state
+  const [newRulePath, setNewRulePath] = useState("");
+  const [newRuleAccess, setNewRuleAccess] = useState<"public" | "signed_in" | "active_member">("active_member");
 
   // API key creation state
   const [newKeyName, setNewKeyName] = useState("");
@@ -481,6 +581,9 @@ export function AdminView() {
           priceCents: Math.round(Number(mtPrice || 0) * 100),
           billingInterval: mtInterval,
           fixedExpiresAt: mtFixedExp ? new Date(`${mtFixedExp}T23:59:59Z`).toISOString() : null,
+          availableFrom: mtAvailFrom ? new Date(`${mtAvailFrom}T00:00:00Z`).toISOString() : null,
+          availableUntil: mtAvailUntil ? new Date(`${mtAvailUntil}T23:59:59Z`).toISOString() : null,
+          stripePriceId: mtStripePriceId.trim() || null,
           active: true,
         }),
       });
@@ -488,6 +591,9 @@ export function AdminView() {
       setMtName("");
       setMtDesc("");
       setMtFixedExp("");
+      setMtAvailFrom("");
+      setMtAvailUntil("");
+      setMtStripePriceId("");
       setStatusMsg("Membership tier created.");
       await loadAll();
     } catch (err) {
@@ -531,6 +637,46 @@ export function AdminView() {
     await loadAll();
   };
 
+  const insertEmailSnippet = (before: string, after = "", placeholder = "") => {
+    const el = annTextareaRef.current;
+    if (!el) {
+      setAnnBody((prev) => `${prev}${before}${placeholder}${after}`);
+      return;
+    }
+    const start = el.selectionStart ?? annBody.length;
+    const end = el.selectionEnd ?? annBody.length;
+    const selected = annBody.slice(start, end) || placeholder;
+    const next = `${annBody.slice(0, start)}${before}${selected}${after}${annBody.slice(end)}`;
+    setAnnBody(next);
+    setTimeout(() => {
+      el.focus();
+      el.setSelectionRange(start + before.length, start + before.length + selected.length);
+    }, 0);
+  };
+
+  const handleSendTestEmail = async () => {
+    if (!annSubject.trim() || !annBody.trim()) {
+      setError("Enter a subject and message before sending a test email.");
+      return;
+    }
+    setSendingTestEmail(true);
+    setError("");
+    try {
+      const res = await apiFetch<{ sentTo: string }>("/api/v1/comms/announcements/test", {
+        method: "POST",
+        body: JSON.stringify({
+          subject: annSubject,
+          bodyMarkdown: annBody,
+        }),
+      });
+      setStatusMsg(`Test email sent to ${res.sentTo}.`);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setSendingTestEmail(false);
+    }
+  };
+
   const handleSendAnnouncement = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
@@ -547,7 +693,8 @@ export function AdminView() {
       });
       setAnnSubject("");
       setAnnBody("");
-      setStatusMsg("Full-body announcement queued for delivery!");
+      setEmailPreviewMode("edit");
+      setStatusMsg("Club email queued for delivery!");
       await loadAll();
     } catch (err) {
       setError((err as Error).message);
@@ -585,10 +732,27 @@ export function AdminView() {
 
   if (initialLoading) {
     return (
-      <div className="container">
-        <div className="card" style={{ padding: 28, textAlign: "center" }}>
-          <div style={{ fontWeight: 700, fontSize: 16, marginBottom: 6 }}>Loading Club Admin Panel...</div>
-          <div className="muted">Fetching live member counts, upcoming sessions, and club settings.</div>
+      <div className="container grid" style={{ gap: 18 }} aria-busy="true">
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <span className="skel" style={{ width: 260, height: 30 }} />
+          <div style={{ display: "flex", gap: 8 }}>
+            <span className="skel" style={{ width: 100, height: 34 }} />
+            <span className="skel" style={{ width: 110, height: 34 }} />
+          </div>
+        </div>
+        <div className="stats-grid">
+          {[0, 1, 2, 3].map((idx) => (
+            <div key={idx} className="stat-card" style={{ display: "grid", gap: 8 }}>
+              <span className="skel" style={{ width: 52, height: 30 }} />
+              <span className="skel" style={{ width: 110, height: 14 }} />
+            </div>
+          ))}
+        </div>
+        <div className="card grid" style={{ gap: 12 }}>
+          <span className="skel" style={{ width: 200, height: 22 }} />
+          {[0, 1, 2, 3].map((row) => (
+            <span key={row} className="skel" style={{ width: "100%", height: 38 }} />
+          ))}
         </div>
       </div>
     );
@@ -632,7 +796,7 @@ export function AdminView() {
             ["members", "People"],
             ["roles", "Board & Roles"],
             ["events", "Sessions & Calendar"],
-            ["comms", "Full-Body Announcements"],
+            ["comms", "Club Emails"],
             ["tiers", "Tiers & Lists"],
             ["money", "Money"],
             ["apikeys", "API Keys"],
@@ -733,73 +897,6 @@ export function AdminView() {
               </tbody>
             </table>
           </div>
-
-          {editingEvent && (
-            <div className="modal-bg" onClick={(e) => e.target === e.currentTarget && setEditingEvent(null)}>
-              <div className="modal-panel">
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
-                  <h3 style={{ margin: 0 }}>Edit Workout: {editingEvent.title}</h3>
-                  <button type="button" className="btn btn-outline" onClick={() => setEditingEvent(null)}>Close</button>
-                </div>
-                <div className="grid">
-                  <div>
-                    <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Description</label>
-                    <textarea
-                      className="textarea"
-                      rows={2}
-                      value={editDescription}
-                      onChange={(e) => setEditDescription(e.target.value)}
-                    />
-                  </div>
-                  <div>
-                    <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Workout Notes</label>
-                    <textarea
-                      className="textarea"
-                      rows={5}
-                      placeholder="Warmup, Main Set, Cooldown..."
-                      value={editWorkoutNotes}
-                      onChange={(e) => setEditWorkoutNotes(e.target.value)}
-                    />
-                  </div>
-                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-                    <button
-                      type="button"
-                      className="btn btn-outline"
-                      disabled={savingEventEdit}
-                      onClick={() => void handleSaveWorkoutEdit(false)}
-                    >
-                      Save
-                    </button>
-                    {settings.slackWebhooks.length > 0 && (
-                      <>
-                        {settings.slackWebhooks.length > 1 && (
-                          <select
-                            className="select"
-                            style={{ width: "auto" }}
-                            value={editSlackTargetId}
-                            onChange={(e) => setEditSlackTargetId(e.target.value)}
-                          >
-                            <option value="">Auto channel (by category)</option>
-                            {settings.slackWebhooks.map((w) => (
-                              <option key={w.id} value={w.id}>{w.label}</option>
-                            ))}
-                          </select>
-                        )}
-                        <button
-                          type="button"
-                          className="btn"
-                          disabled={savingEventEdit}
-                          onClick={() => void handleSaveWorkoutEdit(true)}
-                        >
-                          {editingEvent.slackPostedAt ? "Save & Re-post to Slack" : "Save & Post to Slack"}
-                        </button>
-                      </>
-                    )}
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
         </div>
       )}
 
@@ -1090,82 +1187,27 @@ export function AdminView() {
               </tbody>
             </table>
           </div>
-
-          {editingEvent && (
-            <div className="modal-bg" onClick={(e) => e.target === e.currentTarget && setEditingEvent(null)}>
-              <div className="modal-panel">
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
-                  <h3 style={{ margin: 0 }}>Edit Workout: {editingEvent.title}</h3>
-                  <button type="button" className="btn btn-outline" onClick={() => setEditingEvent(null)}>Close</button>
-                </div>
-                <div className="grid">
-                  <div>
-                    <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Description</label>
-                    <textarea
-                      className="textarea"
-                      rows={2}
-                      value={editDescription}
-                      onChange={(e) => setEditDescription(e.target.value)}
-                    />
-                  </div>
-                  <div>
-                    <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Workout Notes</label>
-                    <textarea
-                      className="textarea"
-                      rows={5}
-                      placeholder="Warmup, Main Set, Cooldown..."
-                      value={editWorkoutNotes}
-                      onChange={(e) => setEditWorkoutNotes(e.target.value)}
-                    />
-                  </div>
-                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-                    <button
-                      type="button"
-                      className="btn btn-outline"
-                      disabled={savingEventEdit}
-                      onClick={() => void handleSaveWorkoutEdit(false)}
-                    >
-                      Save
-                    </button>
-                    {settings.slackWebhooks.length > 0 && (
-                      <>
-                        {settings.slackWebhooks.length > 1 && (
-                          <select
-                            className="select"
-                            style={{ width: "auto" }}
-                            value={editSlackTargetId}
-                            onChange={(e) => setEditSlackTargetId(e.target.value)}
-                          >
-                            <option value="">Auto channel (by category)</option>
-                            {settings.slackWebhooks.map((w) => (
-                              <option key={w.id} value={w.id}>{w.label}</option>
-                            ))}
-                          </select>
-                        )}
-                        <button
-                          type="button"
-                          className="btn"
-                          disabled={savingEventEdit}
-                          onClick={() => void handleSaveWorkoutEdit(true)}
-                        >
-                          {editingEvent.slackPostedAt ? "Save & Re-post to Slack" : "Save & Post to Slack"}
-                        </button>
-                      </>
-                    )}
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
         </div>
       )}
 
       {tab === "comms" && (
         <div className="grid">
           <form className="card grid" onSubmit={(e) => void handleSendAnnouncement(e)}>
-            <h3 style={{ margin: 0 }}>Send Full-Body Announcement Email</h3>
-            <div className="muted">
-              Members receive the <strong>entire message body</strong> directly inside their email — no link-out required.
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+              <h3 style={{ margin: 0 }}>Send Club Email &amp; Announcement</h3>
+              <div style={{ display: "flex", gap: 6 }}>
+                {(["edit", "desktop", "mobile"] as const).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    className={`toolbar-btn`}
+                    style={emailPreviewMode === m ? { background: "#e0f2fe", color: "#0369a1", borderColor: "#7dd3fc" } : undefined}
+                    onClick={() => setEmailPreviewMode(m)}
+                  >
+                    {m === "edit" ? "Write" : m === "desktop" ? "Desktop Preview" : "Mobile Preview"}
+                  </button>
+                ))}
+              </div>
             </div>
             <div style={{ display: "grid", gap: 10, gridTemplateColumns: "repeat(auto-fit,minmax(200px,1fr))" }}>
               <input className="input" placeholder="Email subject line" value={annSubject} onChange={(e) => setAnnSubject(e.target.value)} required />
@@ -1182,15 +1224,105 @@ export function AdminView() {
                 </select>
               )}
             </div>
-            <textarea
-              className="textarea"
-              rows={7}
-              placeholder="Write your announcement in Markdown (**bold**, bullet lists, links)..."
-              value={annBody}
-              onChange={(e) => setAnnBody(e.target.value)}
-              required
-            />
-            <div><button type="submit" className="btn">Send Full-Body Email Now</button></div>
+
+            {emailPreviewMode === "edit" ? (
+              <>
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                  <button type="button" className="toolbar-btn" onClick={() => insertEmailSnippet("**", "**", "bold text")}>
+                    <strong>B</strong>
+                  </button>
+                  <button type="button" className="toolbar-btn" onClick={() => insertEmailSnippet("*", "*", "italic text")}>
+                    <em>I</em>
+                  </button>
+                  <button type="button" className="toolbar-btn" onClick={() => insertEmailSnippet("\n## ", "\n", "Section Heading")}>
+                    Heading
+                  </button>
+                  <button type="button" className="toolbar-btn" onClick={() => insertEmailSnippet("\n- ", "", "Bullet item")}>
+                    Bullet List
+                  </button>
+                  <button
+                    type="button"
+                    className="toolbar-btn"
+                    onClick={() => {
+                      const url = window.prompt("Link URL (https://...):", "https://");
+                      if (url) insertEmailSnippet("[", `](${url})`, "Click here");
+                    }}
+                  >
+                    Link
+                  </button>
+                  <button
+                    type="button"
+                    className="toolbar-btn"
+                    onClick={() => {
+                      const url = window.prompt("Image URL (https://...):", "https://");
+                      if (url) insertEmailSnippet("\n![", `](${url})\n`, "Club photo");
+                    }}
+                  >
+                    Insert Image
+                  </button>
+                </div>
+                <textarea
+                  ref={annTextareaRef}
+                  className="textarea"
+                  rows={8}
+                  placeholder="Write your club email here — use the toolbar above for headings, bold text, bullet lists, links, and images..."
+                  value={annBody}
+                  onChange={(e) => setAnnBody(e.target.value)}
+                  required
+                />
+              </>
+            ) : (
+              <div
+                style={{
+                  border: "1px solid #cbd5e1",
+                  borderRadius: 12,
+                  background: "#f8fafc",
+                  padding: 16,
+                  display: "flex",
+                  justifyContent: "center",
+                }}
+              >
+                <div
+                  style={{
+                    width: "100%",
+                    maxWidth: emailPreviewMode === "mobile" ? 360 : 620,
+                    background: "#fff",
+                    border: "1px solid #e2e8f0",
+                    borderRadius: 12,
+                    overflow: "hidden",
+                  }}
+                >
+                  <div style={{ background: "#0f172a", color: "#fff", padding: "16px 20px" }}>
+                    <div style={{ fontSize: 11, textTransform: "uppercase", color: "#38bdf8", fontWeight: 700 }}>
+                      Email Preview ({emailPreviewMode})
+                    </div>
+                    <div style={{ fontSize: 18, fontWeight: 700, marginTop: 4 }}>
+                      {annSubject || "(No subject yet)"}
+                    </div>
+                  </div>
+                  <div
+                    style={{ padding: 20, fontSize: 15, color: "#1e293b" }}
+                    dangerouslySetInnerHTML={{
+                      __html:
+                        renderSimpleEmailPreviewHtml(annBody) ||
+                        '<span style="color:#94a3b8;">Start typing to preview your club email...</span>',
+                    }}
+                  />
+                </div>
+              </div>
+            )}
+
+            <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
+              <button type="submit" className="btn">Send Club Email</button>
+              <button
+                type="button"
+                className="btn btn-outline"
+                disabled={sendingTestEmail}
+                onClick={() => void handleSendTestEmail()}
+              >
+                {sendingTestEmail ? "Sending Test..." : "Send Test Email to Me"}
+              </button>
+            </div>
           </form>
 
           <div className="card">
@@ -1215,9 +1347,9 @@ export function AdminView() {
       {tab === "tiers" && (
         <div className="grid">
           <form className="card grid" onSubmit={(e) => void handleCreateMemberType(e)}>
-            <h3 style={{ margin: 0 }}>Membership Tiers</h3>
+            <h3 style={{ margin: 0 }}>Membership Tiers &amp; Pricing</h3>
             <div style={{ display: "grid", gap: 10, gridTemplateColumns: "repeat(auto-fit,minmax(160px,1fr))" }}>
-              <input className="input" placeholder="Slug (e.g. trial-month)" value={mtSlug} onChange={(e) => setMtSlug(e.target.value)} required />
+              <input className="input" placeholder="Slug (e.g. early-bird-2027)" value={mtSlug} onChange={(e) => setMtSlug(e.target.value)} required />
               <input className="input" placeholder="Tier Name" value={mtName} onChange={(e) => setMtName(e.target.value)} required />
               <input className="input" type="number" step="0.01" placeholder="Price USD (0 = free)" value={mtPrice} onChange={(e) => setMtPrice(e.target.value)} required />
               <select className="select" value={mtInterval} onChange={(e) => setMtInterval(e.target.value as "year" | "month" | "one_time")}>
@@ -1225,7 +1357,21 @@ export function AdminView() {
                 <option value="month">Per Month</option>
                 <option value="one_time">One-Time</option>
               </select>
-              <input className="input" type="date" title="Optional fixed expiration date (for calendar-year or seasonal tiers)" value={mtFixedExp} onChange={(e) => setMtFixedExp(e.target.value)} />
+              <input className="input" placeholder="Stripe Price ID (optional)" value={mtStripePriceId} onChange={(e) => setMtStripePriceId(e.target.value)} />
+            </div>
+            <div style={{ display: "grid", gap: 10, gridTemplateColumns: "repeat(auto-fit,minmax(180px,1fr))" }}>
+              <div>
+                <label className="muted" style={{ fontSize: 12, display: "block", marginBottom: 4 }}>Sale Starts (optional Early Bird open)</label>
+                <input className="input" type="date" value={mtAvailFrom} onChange={(e) => setMtAvailFrom(e.target.value)} />
+              </div>
+              <div>
+                <label className="muted" style={{ fontSize: 12, display: "block", marginBottom: 4 }}>Sale Ends (optional Early Bird close)</label>
+                <input className="input" type="date" value={mtAvailUntil} onChange={(e) => setMtAvailUntil(e.target.value)} />
+              </div>
+              <div>
+                <label className="muted" style={{ fontSize: 12, display: "block", marginBottom: 4 }}>Fixed Expiry (optional seasonal end date)</label>
+                <input className="input" type="date" value={mtFixedExp} onChange={(e) => setMtFixedExp(e.target.value)} />
+              </div>
             </div>
             <input className="input" placeholder="Short description shown on the Join page" value={mtDesc} onChange={(e) => setMtDesc(e.target.value)} />
             <div><button type="submit" className="btn">Add Membership Tier</button></div>
@@ -1236,8 +1382,8 @@ export function AdminView() {
               <thead>
                 <tr>
                   <th>Tier</th>
-                  <th>Slug</th>
                   <th>Price / Interval</th>
+                  <th>Sale Window</th>
                   <th>Fixed Expiry</th>
                   <th>Status</th>
                   <th>Action</th>
@@ -1246,9 +1392,16 @@ export function AdminView() {
               <tbody>
                 {memberTypes.map((mt) => (
                   <tr key={mt.id}>
-                    <td><strong>{mt.name}</strong><div className="muted" style={{ fontSize: 12 }}>{mt.description}</div></td>
-                    <td><code>{mt.slug}</code></td>
+                    <td>
+                      <strong>{mt.name}</strong> <code className="muted" style={{ fontSize: 11 }}>{mt.slug}</code>
+                      <div className="muted" style={{ fontSize: 12 }}>{mt.description}</div>
+                    </td>
                     <td>{mt.priceCents === 0 ? "Free" : `$${(mt.priceCents / 100).toFixed(2)}`} / {mt.billingInterval}</td>
+                    <td className="muted" style={{ fontSize: 12 }}>
+                      {mt.availableFrom || mt.availableUntil
+                        ? `${mt.availableFrom ? new Date(mt.availableFrom).toLocaleDateString() : "Now"} – ${mt.availableUntil ? new Date(mt.availableUntil).toLocaleDateString() : "Open"}`
+                        : "Always open"}
+                    </td>
                     <td>{mt.fixedExpiresAt ? new Date(mt.fixedExpiresAt).toLocaleDateString() : "Rolling"}</td>
                     <td><span className={`badge ${mt.active ? "badge-green" : "badge-slate"}`}>{mt.active ? "Active" : "Hidden"}</span></td>
                     <td>
@@ -1302,73 +1455,6 @@ export function AdminView() {
               </tbody>
             </table>
           </div>
-
-          {editingEvent && (
-            <div className="modal-bg" onClick={(e) => e.target === e.currentTarget && setEditingEvent(null)}>
-              <div className="modal-panel">
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
-                  <h3 style={{ margin: 0 }}>Edit Workout: {editingEvent.title}</h3>
-                  <button type="button" className="btn btn-outline" onClick={() => setEditingEvent(null)}>Close</button>
-                </div>
-                <div className="grid">
-                  <div>
-                    <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Description</label>
-                    <textarea
-                      className="textarea"
-                      rows={2}
-                      value={editDescription}
-                      onChange={(e) => setEditDescription(e.target.value)}
-                    />
-                  </div>
-                  <div>
-                    <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Workout Notes</label>
-                    <textarea
-                      className="textarea"
-                      rows={5}
-                      placeholder="Warmup, Main Set, Cooldown..."
-                      value={editWorkoutNotes}
-                      onChange={(e) => setEditWorkoutNotes(e.target.value)}
-                    />
-                  </div>
-                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-                    <button
-                      type="button"
-                      className="btn btn-outline"
-                      disabled={savingEventEdit}
-                      onClick={() => void handleSaveWorkoutEdit(false)}
-                    >
-                      Save
-                    </button>
-                    {settings.slackWebhooks.length > 0 && (
-                      <>
-                        {settings.slackWebhooks.length > 1 && (
-                          <select
-                            className="select"
-                            style={{ width: "auto" }}
-                            value={editSlackTargetId}
-                            onChange={(e) => setEditSlackTargetId(e.target.value)}
-                          >
-                            <option value="">Auto channel (by category)</option>
-                            {settings.slackWebhooks.map((w) => (
-                              <option key={w.id} value={w.id}>{w.label}</option>
-                            ))}
-                          </select>
-                        )}
-                        <button
-                          type="button"
-                          className="btn"
-                          disabled={savingEventEdit}
-                          onClick={() => void handleSaveWorkoutEdit(true)}
-                        >
-                          {editingEvent.slackPostedAt ? "Save & Re-post to Slack" : "Save & Post to Slack"}
-                        </button>
-                      </>
-                    )}
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
         </div>
       )}
 
@@ -1457,78 +1543,145 @@ export function AdminView() {
               </tbody>
             </table>
           </div>
-
-          {editingEvent && (
-            <div className="modal-bg" onClick={(e) => e.target === e.currentTarget && setEditingEvent(null)}>
-              <div className="modal-panel">
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
-                  <h3 style={{ margin: 0 }}>Edit Workout: {editingEvent.title}</h3>
-                  <button type="button" className="btn btn-outline" onClick={() => setEditingEvent(null)}>Close</button>
-                </div>
-                <div className="grid">
-                  <div>
-                    <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Description</label>
-                    <textarea
-                      className="textarea"
-                      rows={2}
-                      value={editDescription}
-                      onChange={(e) => setEditDescription(e.target.value)}
-                    />
-                  </div>
-                  <div>
-                    <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Workout Notes</label>
-                    <textarea
-                      className="textarea"
-                      rows={5}
-                      placeholder="Warmup, Main Set, Cooldown..."
-                      value={editWorkoutNotes}
-                      onChange={(e) => setEditWorkoutNotes(e.target.value)}
-                    />
-                  </div>
-                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-                    <button
-                      type="button"
-                      className="btn btn-outline"
-                      disabled={savingEventEdit}
-                      onClick={() => void handleSaveWorkoutEdit(false)}
-                    >
-                      Save
-                    </button>
-                    {settings.slackWebhooks.length > 0 && (
-                      <>
-                        {settings.slackWebhooks.length > 1 && (
-                          <select
-                            className="select"
-                            style={{ width: "auto" }}
-                            value={editSlackTargetId}
-                            onChange={(e) => setEditSlackTargetId(e.target.value)}
-                          >
-                            <option value="">Auto channel (by category)</option>
-                            {settings.slackWebhooks.map((w) => (
-                              <option key={w.id} value={w.id}>{w.label}</option>
-                            ))}
-                          </select>
-                        )}
-                        <button
-                          type="button"
-                          className="btn"
-                          disabled={savingEventEdit}
-                          onClick={() => void handleSaveWorkoutEdit(true)}
-                        >
-                          {editingEvent.slackPostedAt ? "Save & Re-post to Slack" : "Save & Post to Slack"}
-                        </button>
-                      </>
-                    )}
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
         </div>
       )}
 
       {tab === "settings" && (
         <div className="grid" style={{ maxWidth: 780 }}>
+          <div className="card grid">
+            <h3 style={{ margin: 0 }}>Privacy Controls (Non-Member Visibility)</h3>
+            <div className="muted" style={{ fontSize: 13 }}>
+              Choose what visitors who are not signed in can see on your calendar, iCal feed, and club announcements. Signed-in members always see everything.
+            </div>
+            {(
+              [
+                ["publicShowEventsList", "Show upcoming activities list to non-members"],
+                ["publicShowEventTime", "Show activity date & time (When) to non-members"],
+                ["publicShowEventLocation", "Show activity location (Where) to non-members"],
+                ["publicShowEventDescription", "Show activity description to non-members"],
+                ["publicShowEventRoster", "Show roster / spot counts to non-members"],
+                ["publicShowAnnouncementTitles", "Show announcement titles to non-members"],
+                ["publicShowAnnouncementBodies", "Show announcement message text to non-members"],
+              ] as const
+            ).map(([key, label]) => (
+              <label
+                key={key}
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  gap: 12,
+                  padding: "8px 12px",
+                  border: "1px solid #e2e8f0",
+                  borderRadius: 8,
+                  cursor: "pointer",
+                  fontSize: 14,
+                }}
+              >
+                <span>{label}</span>
+                <input
+                  type="checkbox"
+                  checked={settings.privacy[key]}
+                  style={{ width: 18, height: 18 }}
+                  onChange={(e) =>
+                    void saveSettingsPatch(
+                      { privacy: { ...settings.privacy, [key]: e.target.checked } },
+                      "Privacy settings updated.",
+                    )
+                  }
+                />
+              </label>
+            ))}
+          </div>
+
+          <div className="card grid">
+            <h3 style={{ margin: 0 }}>Page-Level Visibility Rules</h3>
+            <div className="muted" style={{ fontSize: 13 }}>
+              Restrict specific static pages (e.g., <code>/kit.html</code>, <code>/volunteers.html</code>, or <code>/perks/*</code>) to signed-in or active members at the server edge.
+            </div>
+            {settings.pageVisibilityRules.map((rule) => (
+              <div
+                key={rule.path}
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  gap: 10,
+                  padding: "8px 0",
+                  borderBottom: "1px solid #f1f5f9",
+                }}
+              >
+                <div>
+                  <code>{rule.path}</code>{" "}
+                  <span className="badge badge-blue" style={{ marginLeft: 6 }}>
+                    {rule.access === "active_member"
+                      ? "Active Members Only"
+                      : rule.access === "signed_in"
+                        ? "Signed-In Members Only"
+                        : "Public"}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  style={{ padding: "4px 10px", fontSize: 12 }}
+                  onClick={() =>
+                    void saveSettingsPatch(
+                      {
+                        pageVisibilityRules: settings.pageVisibilityRules.filter(
+                          (r) => r.path !== rule.path,
+                        ),
+                      },
+                      `Removed rule for ${rule.path}.`,
+                    )
+                  }
+                >
+                  Remove
+                </button>
+              </div>
+            ))}
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <input
+                className="input"
+                style={{ maxWidth: 240 }}
+                placeholder="/kit.html or /perks/*"
+                value={newRulePath}
+                onChange={(e) => setNewRulePath(e.target.value)}
+              />
+              <select
+                className="select"
+                style={{ maxWidth: 220 }}
+                value={newRuleAccess}
+                onChange={(e) =>
+                  setNewRuleAccess(e.target.value as "public" | "signed_in" | "active_member")
+                }
+              >
+                <option value="active_member">Active Members Only</option>
+                <option value="signed_in">Signed-In Members Only</option>
+                <option value="public">Everyone (Public)</option>
+              </select>
+              <button
+                type="button"
+                className="btn btn-outline"
+                onClick={() => {
+                  const p = newRulePath.trim();
+                  if (!p.startsWith("/")) {
+                    setError("Page rule path must start with / (for example, /kit.html).");
+                    return;
+                  }
+                  const filtered = settings.pageVisibilityRules.filter((r) => r.path !== p);
+                  void saveSettingsPatch(
+                    { pageVisibilityRules: [...filtered, { path: p, access: newRuleAccess }] },
+                    `Saved visibility rule for ${p}.`,
+                  );
+                  setNewRulePath("");
+                }}
+              >
+                Add Page Rule
+              </button>
+            </div>
+          </div>
+
           <div className="card grid">
             <h3 style={{ margin: 0 }}>Coach Deck &amp; Donations</h3>
             <label style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 16, padding: "12px 14px", border: "1px solid #e2e8f0", borderRadius: 10, cursor: "pointer" }}>
@@ -1766,10 +1919,165 @@ export function AdminView() {
           </div>
 
           <div className="card grid">
-            <h3 style={{ margin: 0 }}>Slack Integration (Free Plan Compatible)</h3>
+            <h3 style={{ margin: 0 }}>Members Area Community Buttons (Slack &amp; Strava)</h3>
+            <div className="muted" style={{ fontSize: 13 }}>
+              Show quick-join buttons for your club&rsquo;s Slack workspace and Strava club inside the Members Area (<code>&lt;cr-member-profile&gt;</code>). Links are only shown to signed-in active members, coaches, and admins — never exposed publicly.
+            </div>
+            <div style={{ display: "grid", gap: 12 }}>
+              <div style={{ padding: "12px 14px", border: "1px solid #e2e8f0", borderRadius: 10, display: "grid", gap: 8 }}>
+                <label style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, cursor: "pointer" }}>
+                  <div>
+                    <strong>Show &ldquo;Join Club Slack&rdquo; button in Members Area</strong>
+                    <div className="muted" style={{ fontSize: 12 }}>
+                      In Slack, click your workspace name &rarr; <strong>Invite people</strong> &rarr; <strong>Copy invite link</strong>.
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    style={{ width: 20, height: 20 }}
+                    checked={settings.memberCommunityLinks.slackEnabled}
+                    onChange={(e) =>
+                      setSettings({
+                        ...settings,
+                        memberCommunityLinks: {
+                          ...settings.memberCommunityLinks,
+                          slackEnabled: e.target.checked,
+                        },
+                      })
+                    }
+                  />
+                </label>
+                <input
+                  className="input"
+                  type="url"
+                  placeholder="https://join.slack.com/t/your-club/shared_invite/..."
+                  value={settings.memberCommunityLinks.slackInviteUrl}
+                  onChange={(e) =>
+                    setSettings({
+                      ...settings,
+                      memberCommunityLinks: {
+                        ...settings.memberCommunityLinks,
+                        slackInviteUrl: e.target.value,
+                      },
+                    })
+                  }
+                />
+              </div>
+
+              <div style={{ padding: "12px 14px", border: "1px solid #e2e8f0", borderRadius: 10, display: "grid", gap: 8 }}>
+                <label style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, cursor: "pointer" }}>
+                  <div>
+                    <strong>Show &ldquo;Join Club on Strava&rdquo; button in Members Area</strong>
+                    <div className="muted" style={{ fontSize: 12 }}>
+                      Paste your club&rsquo;s Strava page URL (for example, <code>https://www.strava.com/clubs/YourClub</code>).
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    style={{ width: 20, height: 20 }}
+                    checked={settings.memberCommunityLinks.stravaEnabled}
+                    onChange={(e) =>
+                      setSettings({
+                        ...settings,
+                        memberCommunityLinks: {
+                          ...settings.memberCommunityLinks,
+                          stravaEnabled: e.target.checked,
+                        },
+                      })
+                    }
+                  />
+                </label>
+                <input
+                  className="input"
+                  type="url"
+                  placeholder="https://www.strava.com/clubs/yourclub"
+                  value={settings.memberCommunityLinks.stravaClubUrl}
+                  onChange={(e) =>
+                    setSettings({
+                      ...settings,
+                      memberCommunityLinks: {
+                        ...settings.memberCommunityLinks,
+                        stravaClubUrl: e.target.value,
+                      },
+                    })
+                  }
+                />
+              </div>
+            </div>
+            <div>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  const links = settings.memberCommunityLinks;
+                  const slackUrl = links.slackInviteUrl.trim();
+                  const stravaUrl = links.stravaClubUrl.trim();
+                  if (slackUrl && !slackUrl.startsWith("https://")) {
+                    setError("Slack invite URL must start with https://");
+                    return;
+                  }
+                  if (stravaUrl && !stravaUrl.startsWith("https://")) {
+                    setError("Strava club URL must start with https://");
+                    return;
+                  }
+                  if (links.slackEnabled && !slackUrl) {
+                    setError("Enter a Slack invite URL before enabling the Slack button.");
+                    return;
+                  }
+                  if (links.stravaEnabled && !stravaUrl) {
+                    setError("Enter a Strava club URL before enabling the Strava button.");
+                    return;
+                  }
+                  void saveSettingsPatch(
+                    {
+                      memberCommunityLinks: {
+                        slackEnabled: links.slackEnabled,
+                        slackInviteUrl: slackUrl,
+                        stravaEnabled: links.stravaEnabled,
+                        stravaClubUrl: stravaUrl,
+                      },
+                    },
+                    "Members Area community buttons saved.",
+                  );
+                }}
+              >
+                Save Community Buttons
+              </button>
+            </div>
+          </div>
+
+          <div className="card grid">
+            <h3 style={{ margin: 0 }}>Slack Workout Posting (Free Plan Compatible)</h3>
             <div className="muted" style={{ fontSize: 13 }}>
               Add Slack Incoming Webhooks so coaches can post session workouts directly to Slack from <code>/coach</code>. Leave categories unchecked to use a webhook as the default fallback channel, or pick specific categories (e.g., <code>run</code> &rarr; <code>#track</code>). Webhook URLs are stored server-side and never exposed publicly.
             </div>
+            <details style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: 10, padding: "10px 14px", fontSize: 13 }}>
+              <summary style={{ cursor: "pointer", fontWeight: 700, color: "#0f172a" }}>
+                How to get a Free Slack Webhook URL (takes ~60 seconds)
+              </summary>
+              <ol style={{ margin: "10px 0 4px", paddingLeft: 20, lineHeight: 1.6, color: "#334155" }}>
+                <li>
+                  Open{" "}
+                  <a href="https://api.slack.com/apps" target="_blank" rel="noopener noreferrer" style={{ color: "#0284c7", fontWeight: 600 }}>
+                    api.slack.com/apps
+                  </a>{" "}
+                  &rarr; click <strong>Create New App</strong> &rarr; <strong>From scratch</strong>.
+                </li>
+                <li>
+                  Name it (e.g. <code>ClubRoster</code>), select your club&rsquo;s Slack workspace, and click <strong>Create App</strong>.
+                  <span className="muted"> (Works on the Free Slack plan — uses only 1 of your 10 app slots, even if you add webhooks for multiple channels.)</span>
+                </li>
+                <li>
+                  In the left sidebar, click <strong>Incoming Webhooks</strong> and toggle <strong>Activate Incoming Webhooks</strong> to <strong>On</strong>.
+                </li>
+                <li>
+                  Click <strong>Add New Webhook to Workspace</strong>, pick your channel (e.g. <code>#track</code>), click <strong>Allow</strong>, then copy the <code>https://hooks.slack.com/services/...</code> URL and paste it below.
+                </li>
+                <li>
+                  Click <strong>Add Slack Webhook</strong>, then tap <strong>Send Test</strong> to confirm it posts to your channel. Repeat step 4 if you want separate webhooks for other channels like <code>#zwift</code> or <code>#swim</code>.
+                </li>
+              </ol>
+            </details>
             {settings.slackWebhooks.map((w) => (
               <div key={w.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, padding: "10px 0", borderBottom: "1px solid #f1f5f9", flexWrap: "wrap" }}>
                 <div>
@@ -1883,6 +2191,73 @@ export function AdminView() {
                 >
                   Add Slack Webhook
                 </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {editingEvent && (
+        <div className="modal-bg" onClick={(e) => e.target === e.currentTarget && setEditingEvent(null)}>
+          <div className="modal-panel">
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+              <h3 style={{ margin: 0 }}>Edit Workout: {editingEvent.title}</h3>
+              <button type="button" className="btn btn-outline" onClick={() => setEditingEvent(null)}>Close</button>
+            </div>
+            <div className="grid">
+              <div>
+                <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Description</label>
+                <textarea
+                  className="textarea"
+                  rows={2}
+                  value={editDescription}
+                  onChange={(e) => setEditDescription(e.target.value)}
+                />
+              </div>
+              <div>
+                <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Workout Notes</label>
+                <textarea
+                  className="textarea"
+                  rows={5}
+                  placeholder="Warmup, Main Set, Cooldown..."
+                  value={editWorkoutNotes}
+                  onChange={(e) => setEditWorkoutNotes(e.target.value)}
+                />
+              </div>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  disabled={savingEventEdit}
+                  onClick={() => void handleSaveWorkoutEdit(false)}
+                >
+                  Save
+                </button>
+                {settings.slackWebhooks.length > 0 && (
+                  <>
+                    {settings.slackWebhooks.length > 1 && (
+                      <select
+                        className="select"
+                        style={{ width: "auto" }}
+                        value={editSlackTargetId}
+                        onChange={(e) => setEditSlackTargetId(e.target.value)}
+                      >
+                        <option value="">Auto channel (by category)</option>
+                        {settings.slackWebhooks.map((w) => (
+                          <option key={w.id} value={w.id}>{w.label}</option>
+                        ))}
+                      </select>
+                    )}
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={savingEventEdit}
+                      onClick={() => void handleSaveWorkoutEdit(true)}
+                    >
+                      {editingEvent.slackPostedAt ? "Save & Re-post to Slack" : "Save & Post to Slack"}
+                    </button>
+                  </>
+                )}
               </div>
             </div>
           </div>

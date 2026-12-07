@@ -229,6 +229,25 @@ jobs:
         with:
           node-version: 22
       - run: npm ci
+      - name: Sync GitHub Secrets to Cloudflare Worker (if set)
+        env:
+          CLOUDFLARE_API_TOKEN: \${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: \${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          SESSION_SECRET: \${{ secrets.SESSION_SECRET }}
+          JWT_SECRET: \${{ secrets.JWT_SECRET }}
+          STRIPE_SECRET_KEY: \${{ secrets.STRIPE_SECRET_KEY }}
+          STRIPE_WEBHOOK_SECRET: \${{ secrets.STRIPE_WEBHOOK_SECRET }}
+        run: |
+          node -e '
+            const keys = ["SESSION_SECRET","JWT_SECRET","STRIPE_SECRET_KEY","STRIPE_WEBHOOK_SECRET"];
+            const out = {};
+            for (const k of keys) if (process.env[k]) out[k] = process.env[k];
+            if (Object.keys(out).length > 0) require("fs").writeFileSync(".cf-secrets.json", JSON.stringify(out));
+          '
+          if [ -f .cf-secrets.json ]; then
+            npx wrangler secret bulk .cf-secrets.json
+            rm -f .cf-secrets.json
+          fi
       - name: Migrate D1 & Deploy to Cloudflare Workers
         env:
           CLOUDFLARE_API_TOKEN: \${{ secrets.CLOUDFLARE_API_TOKEN }}

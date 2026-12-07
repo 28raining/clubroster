@@ -25,9 +25,25 @@ export const DEFAULT_CLUB_SETTINGS: ClubSettings = {
   ],
   contactRecipients: [],
   slackWebhooks: [],
+  memberCommunityLinks: {
+    slackEnabled: false,
+    slackInviteUrl: "",
+    stravaEnabled: false,
+    stravaClubUrl: "",
+  },
   donationsEnabled: true,
   donationSuggestedAmountsCents: [2500, 5000, 10000, 25000],
   donationNote: "Thank you for supporting our community club and local athlete programs.",
+  privacy: {
+    publicShowEventsList: true,
+    publicShowEventTime: false,
+    publicShowEventLocation: false,
+    publicShowEventDescription: true,
+    publicShowEventRoster: false,
+    publicShowAnnouncementTitles: true,
+    publicShowAnnouncementBodies: false,
+  },
+  pageVisibilityRules: [],
 };
 
 const SETTINGS_KEY = "site";
@@ -60,6 +76,24 @@ function mergeSettings(raw: Partial<ClubSettings> | undefined): ClubSettings {
     slackWebhooks: Array.isArray(val.slackWebhooks)
       ? val.slackWebhooks
       : DEFAULT_CLUB_SETTINGS.slackWebhooks,
+    memberCommunityLinks: {
+      slackEnabled:
+        typeof val.memberCommunityLinks?.slackEnabled === "boolean"
+          ? val.memberCommunityLinks.slackEnabled
+          : DEFAULT_CLUB_SETTINGS.memberCommunityLinks.slackEnabled,
+      slackInviteUrl:
+        typeof val.memberCommunityLinks?.slackInviteUrl === "string"
+          ? val.memberCommunityLinks.slackInviteUrl.trim()
+          : DEFAULT_CLUB_SETTINGS.memberCommunityLinks.slackInviteUrl,
+      stravaEnabled:
+        typeof val.memberCommunityLinks?.stravaEnabled === "boolean"
+          ? val.memberCommunityLinks.stravaEnabled
+          : DEFAULT_CLUB_SETTINGS.memberCommunityLinks.stravaEnabled,
+      stravaClubUrl:
+        typeof val.memberCommunityLinks?.stravaClubUrl === "string"
+          ? val.memberCommunityLinks.stravaClubUrl.trim()
+          : DEFAULT_CLUB_SETTINGS.memberCommunityLinks.stravaClubUrl,
+    },
     donationsEnabled:
       typeof val.donationsEnabled === "boolean"
         ? val.donationsEnabled
@@ -72,19 +106,74 @@ function mergeSettings(raw: Partial<ClubSettings> | undefined): ClubSettings {
       typeof val.donationNote === "string"
         ? val.donationNote
         : DEFAULT_CLUB_SETTINGS.donationNote,
+    privacy: {
+      publicShowEventsList:
+        typeof val.privacy?.publicShowEventsList === "boolean"
+          ? val.privacy.publicShowEventsList
+          : DEFAULT_CLUB_SETTINGS.privacy.publicShowEventsList,
+      publicShowEventTime:
+        typeof val.privacy?.publicShowEventTime === "boolean"
+          ? val.privacy.publicShowEventTime
+          : DEFAULT_CLUB_SETTINGS.privacy.publicShowEventTime,
+      publicShowEventLocation:
+        typeof val.privacy?.publicShowEventLocation === "boolean"
+          ? val.privacy.publicShowEventLocation
+          : DEFAULT_CLUB_SETTINGS.privacy.publicShowEventLocation,
+      publicShowEventDescription:
+        typeof val.privacy?.publicShowEventDescription === "boolean"
+          ? val.privacy.publicShowEventDescription
+          : DEFAULT_CLUB_SETTINGS.privacy.publicShowEventDescription,
+      publicShowEventRoster:
+        typeof val.privacy?.publicShowEventRoster === "boolean"
+          ? val.privacy.publicShowEventRoster
+          : DEFAULT_CLUB_SETTINGS.privacy.publicShowEventRoster,
+      publicShowAnnouncementTitles:
+        typeof val.privacy?.publicShowAnnouncementTitles === "boolean"
+          ? val.privacy.publicShowAnnouncementTitles
+          : DEFAULT_CLUB_SETTINGS.privacy.publicShowAnnouncementTitles,
+      publicShowAnnouncementBodies:
+        typeof val.privacy?.publicShowAnnouncementBodies === "boolean"
+          ? val.privacy.publicShowAnnouncementBodies
+          : DEFAULT_CLUB_SETTINGS.privacy.publicShowAnnouncementBodies,
+    },
+    pageVisibilityRules: Array.isArray(val.pageVisibilityRules)
+      ? val.pageVisibilityRules
+      : DEFAULT_CLUB_SETTINGS.pageVisibilityRules,
   };
 }
 
 /**
- * Strips raw board/coach recipient email addresses and Slack webhook URLs from public settings
- * so `<cr-contact>` works without exposing emails or secret webhook URLs publicly.
+ * Strips raw board/coach recipient email addresses, Slack webhook URLs, and (for unauthenticated/inactive visitors)
+ * member-only Slack/Strava community invite links from public settings.
  */
-export function toPublicClubSettings(settings: ClubSettings): PublicClubSettings {
-  const { slackWebhooks: _slackWebhooks, contactRecipients, ...rest } = settings;
-  return {
+export function toPublicClubSettings(
+  settings: ClubSettings,
+  opts?: { includeMemberCommunityLinks?: boolean },
+): PublicClubSettings {
+  const {
+    slackWebhooks: _slackWebhooks,
+    memberCommunityLinks,
+    contactRecipients,
+    ...rest
+  } = settings;
+
+  const base: PublicClubSettings = {
     ...rest,
     contactRecipients: contactRecipients.map(({ id, label }) => ({ id, label })),
   };
+
+  if (opts?.includeMemberCommunityLinks) {
+    const slackUrl = memberCommunityLinks.slackInviteUrl.trim();
+    const stravaUrl = memberCommunityLinks.stravaClubUrl.trim();
+    base.memberCommunityLinks = {
+      slackInviteUrl:
+        memberCommunityLinks.slackEnabled && slackUrl.startsWith("https://") ? slackUrl : null,
+      stravaClubUrl:
+        memberCommunityLinks.stravaEnabled && stravaUrl.startsWith("https://") ? stravaUrl : null,
+    };
+  }
+
+  return base;
 }
 
 export async function getClubSettings(db: Database): Promise<ClubSettings> {

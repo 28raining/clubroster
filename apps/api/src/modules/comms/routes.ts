@@ -5,6 +5,7 @@ import {
   ContactFormSchema,
   CreateAnnouncementSchema,
   CreateMailingListSchema,
+  TestAnnouncementEmailSchema,
   UpdateMailingListSchema,
 } from "@clubroster/shared";
 import { getClubSettings } from "../../lib/settings.js";
@@ -258,8 +259,23 @@ export function registerCommsRoutes(
 </html>`);
   });
 
+function sanitizeRichEmailHtml(rawHtml: string): string {
+  return rawHtml
+    .replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, "")
+    .replace(/<iframe[\s\S]*?>[\s\S]*?<\/iframe>/gi, "")
+    .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+    .replace(/javascript:/gi, "");
+}
+
   app.get("/api/v1/comms/announcements", async (c) => {
     const isLoggedIn = Boolean(c.get("actor"));
+    const settings = isLoggedIn ? null : await getClubSettings(db);
+    const privacy = settings?.privacy;
+
+    if (!isLoggedIn && privacy && !privacy.publicShowAnnouncementTitles) {
+      return c.json({ announcements: [], announcementsHidden: true });
+    }
+
     const rows = await db
       .select({
         id: announcements.id,
@@ -277,9 +293,12 @@ export function registerCommsRoutes(
       .orderBy(desc(announcements.createdAt))
       .limit(50);
 
+    const showBodies = isLoggedIn || Boolean(privacy?.publicShowAnnouncementBodies);
+
     return c.json({
+      announcementsHidden: false,
       announcements: rows.map((a) =>
-        isLoggedIn
+        showBodies
           ? { ...a, bodyHidden: false }
           : {
               ...a,
@@ -359,6 +378,39 @@ export function registerCommsRoutes(
     );
   });
 
+  app.post("/api/v1/comms/announcements/test", async (c) => {
+    const auth = requireRole(c, ["coach", "admin"]);
+    if ("error" in auth) return auth.error;
+    const { actor } = auth;
+
+    const body = await readJsonBody(c);
+    const parsed = TestAnnouncementEmailSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: "Invalid test email payload", details: parsed.error.flatten() }, 400);
+    }
+    const data = parsed.data;
+    const bodyHtml = data.bodyHtml?.trim()
+      ? sanitizeRichEmailHtml(data.bodyHtml.trim())
+      : renderMarkdownToHtml(data.bodyMarkdown);
+
+    const rendered = renderAnnouncementEmail({
+      clubName: config.CLUB_NAME,
+      subject: `[Test] ${data.subject}`,
+      bodyHtml,
+      bodyMarkdown: data.bodyMarkdown,
+      webArchiveUrl: `${config.APP_URL}/#announcements`,
+    });
+
+    await deps.emailSender.send({
+      to: actor.email,
+      subject: `[Test] ${data.subject}`,
+      html: rendered.html,
+      text: rendered.text,
+    });
+
+    return c.json({ ok: true, sentTo: actor.email });
+  });
+
   app.post("/api/v1/comms/announcements", async (c) => {
     const auth = requireRole(c, ["coach", "admin"]);
     if ("error" in auth) return auth.error;
@@ -389,7 +441,9 @@ export function registerCommsRoutes(
       return c.json({ error: "eventId is required for event_attendees audience" }, 400);
     }
 
-    const bodyHtml = renderMarkdownToHtml(data.bodyMarkdown);
+    const bodyHtml = data.bodyHtml?.trim()
+      ? sanitizeRichEmailHtml(data.bodyHtml.trim())
+      : renderMarkdownToHtml(data.bodyMarkdown);
     const [created] = await db
       .insert(announcements)
       .values({

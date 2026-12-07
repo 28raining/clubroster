@@ -5,6 +5,7 @@ import { runMigrationsOnDb } from "./db/migrate.js";
 import { ensureDemoSeeded, resetDemoClubOnDb } from "./seed.js";
 import { createClubRosterApp } from "./app.js";
 import type { CloudflareSendEmailBinding } from "./lib/email.js";
+import { checkPageVisibility } from "./lib/page-visibility.js";
 
 export interface AssetsBinding {
   fetch(input: Request | string): Promise<Response>;
@@ -83,6 +84,12 @@ export default {
       pathname === "/dev-inbox"
     ) {
       return app.fetch(request);
+    }
+
+    // Enforce board-configured page-level visibility rules before serving static HTML pages
+    const gateResponse = await checkPageVisibility(request, db, config);
+    if (gateResponse) {
+      return gateResponse;
     }
 
     // Serve static club site, /sdk/clubroster.js, and /console/* directly from Workers Static Assets

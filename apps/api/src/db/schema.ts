@@ -18,6 +18,8 @@ export const memberTypes = sqliteTable("member_types", {
   priceCents: integer("price_cents").notNull().default(0),
   billingInterval: text("billing_interval").notNull().default("year"), // year | month | one_time
   fixedExpiresAt: integer("fixed_expires_at", { mode: "timestamp_ms" }),
+  availableFrom: integer("available_from", { mode: "timestamp_ms" }),
+  availableUntil: integer("available_until", { mode: "timestamp_ms" }),
   stripePriceId: text("stripe_price_id"),
   active: integer("active", { mode: "boolean" }).notNull().default(true),
   createdAt: nowMs("created_at"),
@@ -40,6 +42,7 @@ export const users = sqliteTable(
       .notNull()
       .$defaultFn(() => ({})),
     stripeCustomerId: text("stripe_customer_id"),
+    calendarToken: text("calendar_token").unique(),
     createdAt: nowMs("created_at"),
     updatedAt: nowMs("updated_at"),
   },

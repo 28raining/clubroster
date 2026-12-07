@@ -7,6 +7,8 @@ export const SCHEMA_STATEMENTS: string[] = [
     price_cents INTEGER NOT NULL DEFAULT 0,
     billing_interval TEXT NOT NULL DEFAULT 'year',
     fixed_expires_at INTEGER,
+    available_from INTEGER,
+    available_until INTEGER,
     stripe_price_id TEXT,
     active INTEGER NOT NULL DEFAULT 1,
     created_at INTEGER NOT NULL
@@ -24,6 +26,7 @@ export const SCHEMA_STATEMENTS: string[] = [
     email_bounce_reason TEXT,
     custom_fields TEXT NOT NULL DEFAULT '{}',
     stripe_customer_id TEXT,
+    calendar_token TEXT UNIQUE,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   )`,
@@ -262,6 +265,10 @@ export const SCHEMA_STATEMENTS: string[] = [
 
 export const IDEMPOTENT_ALTER_STATEMENTS: string[] = [
   `ALTER TABLE member_types ADD COLUMN fixed_expires_at INTEGER`,
+  `ALTER TABLE member_types ADD COLUMN available_from INTEGER`,
+  `ALTER TABLE member_types ADD COLUMN available_until INTEGER`,
+  `ALTER TABLE users ADD COLUMN calendar_token TEXT`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS users_calendar_token_uidx ON users(calendar_token)`,
   `ALTER TABLE events ADD COLUMN series_id TEXT`,
   `CREATE INDEX IF NOT EXISTS events_series_idx ON events(series_id)`,
   `ALTER TABLE events ADD COLUMN workout_notes TEXT NOT NULL DEFAULT ''`,

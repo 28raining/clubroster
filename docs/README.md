@@ -3,7 +3,7 @@
 Welcome to the ClubRoster documentation. Pick the guide that matches your role:
 
 ## For Club Leadership & Coaches (Non-Technical)
-- **[Board Admin Guide](BOARD_GUIDE.md)** — Managing members, scheduling workouts and paid clinics, sending full-body club announcements, configuring site settings, and exporting your roster.
+- **[Board Admin Guide](BOARD_GUIDE.md)** — Managing members, board roles, workouts, paid clinics, club emails, privacy controls, site settings, and exporting your roster.
 - **[Coach Deck Guide](COACH_GUIDE.md)** — Using `/coach` on a phone at the pool, track, or trailhead to view rosters, check athletes in, and add walk-up members or guests.
 
 ## For Website Builders & AI Coding Agents

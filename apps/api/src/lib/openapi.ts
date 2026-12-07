@@ -80,6 +80,12 @@ export function buildOpenApiSpec(config: AppConfig) {
       "/api/v1/members/me/waiver": {
         post: { tags: ["members"], summary: "Record signed club waiver acceptance" },
       },
+      "/api/v1/members/me/calendar-token": {
+        get: { tags: ["members"], summary: "Get signed-in member's private tokenized iCal subscription URLs (all & registered)" },
+      },
+      "/api/v1/members/me/calendar-token/rotate": {
+        post: { tags: ["members"], summary: "Rotate/revoke the signed-in member's private iCal subscription token" },
+      },
       "/api/v1/members/directory": {
         get: { tags: ["members"], summary: "Members-only opt-in directory" },
       },
@@ -133,7 +139,7 @@ export function buildOpenApiSpec(config: AppConfig) {
         post: { tags: ["events"], summary: "Create a single session or recurring series (weekly/biweekly/monthly) (coach/admin)" },
       },
       "/api/v1/events/calendar.ics": {
-        get: { tags: ["events"], summary: "Subscribeable iCalendar (.ics) feed" },
+        get: { tags: ["events"], summary: "Privacy-aware iCalendar (.ics) feed supporting ?token=<memberToken>&scope=all|registered" },
       },
       "/api/v1/events/{id}": {
         patch: {
@@ -183,8 +189,11 @@ export function buildOpenApiSpec(config: AppConfig) {
         get: { tags: ["comms"], summary: "1-click unsubscribe from a mailing list" },
       },
       "/api/v1/comms/announcements": {
-        get: { tags: ["comms"], summary: "List announcements archive (body hidden until signed in)" },
-        post: { tags: ["comms"], summary: "Create and send a full-body announcement email (coach/admin)" },
+        get: { tags: ["comms"], summary: "List club announcements archive (respects board privacy settings when signed out)" },
+        post: { tags: ["comms"], summary: "Create and send a club email announcement (coach/admin)" },
+      },
+      "/api/v1/comms/announcements/test": {
+        post: { tags: ["comms"], summary: "Send a test preview of a draft club email to the signed-in coach/admin" },
       },
       "/api/v1/comms/contact": {
         post: { tags: ["comms"], summary: "Submit Contact Us form to club board email" },

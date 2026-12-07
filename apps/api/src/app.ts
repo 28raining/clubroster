@@ -96,8 +96,15 @@ export function createClubRosterApp(deps: {
   );
 
   app.get("/api/v1/settings", async (c) => {
+    const actor = c.get("actor");
+    const includeMemberCommunityLinks = Boolean(
+      actor &&
+        (actor.role === "admin" ||
+          actor.role === "coach" ||
+          actor.membershipStatus === "active"),
+    );
     const settings = await getClubSettings(db);
-    const publicSettings = toPublicClubSettings(settings);
+    const publicSettings = toPublicClubSettings(settings, { includeMemberCommunityLinks });
 
     // Automatically include assigned Club Roles marked showInContact=true in <cr-contact> dropdown
     const contactRoles = await db
@@ -153,6 +160,12 @@ export function createClubRosterApp(deps: {
           label,
           categories,
         })),
+        memberCommunityLinks: {
+          slackEnabled: settings.memberCommunityLinks.slackEnabled,
+          hasSlackInviteUrl: Boolean(settings.memberCommunityLinks.slackInviteUrl),
+          stravaEnabled: settings.memberCommunityLinks.stravaEnabled,
+          stravaClubUrl: settings.memberCommunityLinks.stravaClubUrl,
+        },
       },
     });
 

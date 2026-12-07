@@ -31,20 +31,23 @@ In the **Tiers & Lists** tab:
 - Create, edit, or hide **Membership Tiers** (annual, monthly, one-time, free trials, or seasonal tiers with a fixed calendar expiration date) — no technical setup required.
 - Create or remove **Mailing Lists** (e.g., Masters Swim, Weekend Rides, Volunteers) and choose whether new members are subscribed automatically.
 
-## 5. Sending Full-Body Club Announcements
-In the **Announcements** tab:
-- Write your announcement (supports headings, bold text, bullet lists, and links).
+## 5. Sending Club Emails & Announcements
+In the **Club Emails** tab:
+- Write your message using the formatting toolbar (headings, bold/italic text, bullet lists, links, and images), preview it in **Desktop** or **Mobile** view, and click **Send Test Email to Me** to verify how it looks before sending.
 - Choose your audience: **All Active Members**, **Expired Members** (great for renewal reminders), a specific **Mailing List** (e.g., Masters Swim or Bike & Run), or **Event Attendees**.
-- ClubRoster delivers the **entire message directly inside the email** so members never have to click through to read it, and automatically skips bounced email addresses and respects one-click unsubscribes.
+- ClubRoster delivers messages directly to members' inboxes, skips bounced email addresses, and respects one-click unsubscribes.
 
-## 6. Site Settings (Check-Ins, Waiver, Custom Fields, Contact Departments & Donations)
+## 6. Site Settings (Privacy Controls, Page Visibility, Check-Ins, Waiver, Custom Fields, Contact Departments & Donations)
 In **Site Settings**, your board can customize:
+- **Privacy Controls (Non-Member Visibility):** Independently toggle whether signed-out visitors can see the activities list, date/time, location, descriptions, roster counts, announcement titles, and announcement bodies (enforced across the calendar, iCal feed, and announcements).
+- **Page-Level Visibility Rules:** Restrict individual club pages (such as `/kit.html` or `/volunteers/*`) to **Signed-In Members Only** or **Active Members Only**.
 - **Coach Deck Check-In:** Turn check-in buttons on or off on `/coach`.
 - **Liability Waiver:** Update your club's waiver text and version number shown on the Join page.
 - **Calendar Categories:** Add or remove event categories (such as Social, Race, Volunteer, Board, or Training Programs).
 - **Custom Member Profile Fields:** Choose which extra fields to collect during sign-up and in the Members Area (e.g., Emergency Contact, Federation #, Jersey Size).
 - **Contact Form Recipients:** Route Contact Us messages to different board officers or coaches via a department dropdown without exposing their email addresses publicly.
-- **Slack Integration (Free Plan Compatible):** Add one or more Slack Incoming Webhooks (either a single default channel or per-category routing like `run` → `#track`) and test them with one click so coaches can share workouts straight to Slack from `/coach`.
+- **Members Area Community Buttons (Slack & Strava):** Toggle "Join Club Slack" and "Join Club on Strava" buttons inside the Members Area (only visible to signed-in active members, coaches, and admins so private Slack invite links are never exposed publicly).
+- **Slack Workout Posting (Free Plan Compatible):** Add one or more Slack Incoming Webhooks (with built-in 60-second setup steps right inside Site Settings, optional per-category routing like `run` → `#track`, and one-click **Send Test**) so coaches can share workouts straight to Slack from `/coach`.
 - **Club Donations:** Turn nonprofit donations on or off, set suggested amounts, and customize your tax-deductible note.
 
 ## 7. Payments & Backups

@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { apiFetch, type AuthUser } from "./api";
-import { isPasskeySupported, loginWithPasskey, registerPasskey } from "./passkey";
+import { isPasskeySupported, isPlatformPasskeyAvailable, loginWithPasskey, registerPasskey } from "./passkey";
 import { CoachView } from "./pages/CoachView";
 import { AdminView } from "./pages/AdminView";
 
@@ -24,16 +24,22 @@ export function App() {
   const [authNotice, setAuthNotice] = useState("");
   const [passkeyBusy, setPasskeyBusy] = useState(false);
   const [passkeyCount, setPasskeyCount] = useState<number | null>(null);
+  const [platformPasskeyReady, setPlatformPasskeyReady] = useState(false);
   const [bannerMsg, setBannerMsg] = useState("");
+  const passkeyAbortRef = useRef<AbortController | null>(null);
   const passkeysSupported = isPasskeySupported();
 
   const loadAuth = async () => {
     setLoading(true);
     try {
-      const data = await apiFetch<{ authenticated: boolean; user: AuthUser | null }>("/api/v1/auth/me");
+      const [data, platformAvail] = await Promise.all([
+        apiFetch<{ authenticated: boolean; user: AuthUser | null }>("/api/v1/auth/me"),
+        isPlatformPasskeyAvailable().catch(() => false),
+      ]);
+      setPlatformPasskeyReady(platformAvail);
       const nextUser = data.authenticated ? data.user : null;
       setUser(nextUser);
-      if (nextUser && passkeysSupported) {
+      if (nextUser && platformAvail) {
         apiFetch<{ passkeys: Array<{ id: string }> }>("/api/v1/auth/passkeys")
           .then((res) => setPasskeyCount(res.passkeys.length))
           .catch(() => setPasskeyCount(null));
@@ -95,12 +101,15 @@ export function App() {
     setAuthError("");
     setAuthNotice("");
     setPasskeyBusy(true);
+    const controller = new AbortController();
+    passkeyAbortRef.current = controller;
     try {
-      await loginWithPasskey(email || undefined);
+      await loginWithPasskey(email || undefined, controller.signal);
       await loadAuth();
     } catch (err) {
       setAuthError((err as Error).message);
     } finally {
+      passkeyAbortRef.current = null;
       setPasskeyBusy(false);
     }
   };
@@ -108,15 +117,22 @@ export function App() {
   const addPasskey = async () => {
     setBannerMsg("");
     setPasskeyBusy(true);
+    const controller = new AbortController();
+    passkeyAbortRef.current = controller;
     try {
-      await registerPasskey();
+      await registerPasskey(controller.signal);
       setPasskeyCount((c) => (c ?? 0) + 1);
       setBannerMsg("Passkey saved! Next time you can sign in with Face ID / Touch ID.");
     } catch (err) {
       setBannerMsg((err as Error).message);
     } finally {
+      passkeyAbortRef.current = null;
       setPasskeyBusy(false);
     }
+  };
+
+  const cancelPasskey = () => {
+    passkeyAbortRef.current?.abort();
   };
 
   const logout = async () => {
@@ -162,16 +178,28 @@ export function App() {
             <span style={{ fontSize: 13, color: "#e2e8f0" }}>
               {user.firstName} ({user.role})
             </span>
-            {passkeysSupported && passkeyCount === 0 && (
-              <button
-                type="button"
-                className="btn btn-outline"
-                style={{ padding: "5px 10px", fontSize: 12 }}
-                disabled={passkeyBusy}
-                onClick={() => void addPasskey()}
-              >
-                {passkeyBusy ? "Setting up..." : "Add Passkey"}
-              </button>
+            {platformPasskeyReady && passkeyCount === 0 && (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  style={{ padding: "5px 10px", fontSize: 12 }}
+                  disabled={passkeyBusy}
+                  onClick={() => void addPasskey()}
+                >
+                  {passkeyBusy ? "Setting up..." : "Add Passkey"}
+                </button>
+                {passkeyBusy && (
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    style={{ padding: "5px 10px", fontSize: 12 }}
+                    onClick={cancelPasskey}
+                  >
+                    Cancel
+                  </button>
+                )}
+              </>
             )}
             <button type="button" className="btn btn-outline" style={{ padding: "5px 10px", fontSize: 12 }} onClick={() => void logout()}>
               Sign Out
@@ -196,7 +224,13 @@ export function App() {
       )}
 
       {loading ? (
-        <div className="container muted">Loading...</div>
+        <div className="container">
+          <div className="card grid" style={{ padding: 24 }}>
+            <span className="skel" style={{ width: 220, height: 24 }} />
+            <span className="skel" style={{ width: "100%", height: 56 }} />
+            <span className="skel" style={{ width: "75%", height: 20 }} />
+          </div>
+        </div>
       ) : !user ? (
         <div className="container" style={{ maxWidth: 440, marginTop: 40 }}>
           <div className="card grid">
@@ -205,15 +239,22 @@ export function App() {
               <div className="grid">
                 {passkeysSupported && (
                   <>
-                    <button
-                      type="button"
-                      className="btn btn-lg"
-                      style={{ background: "#0f172a" }}
-                      disabled={passkeyBusy}
-                      onClick={() => void signInWithPasskey()}
-                    >
-                      {passkeyBusy ? "Waiting for passkey..." : "Sign in with Passkey (Face ID / Touch ID)"}
-                    </button>
+                    <div style={{ display: "flex", gap: 8 }}>
+                      <button
+                        type="button"
+                        className="btn btn-lg"
+                        style={{ background: "#0f172a", flex: 1 }}
+                        disabled={passkeyBusy}
+                        onClick={() => void signInWithPasskey()}
+                      >
+                        {passkeyBusy ? "Waiting for passkey..." : "Sign in with Passkey (Face ID / Touch ID)"}
+                      </button>
+                      {passkeyBusy && (
+                        <button type="button" className="btn btn-outline" onClick={cancelPasskey}>
+                          Cancel
+                        </button>
+                      )}
+                    </div>
                     <div className="muted" style={{ textAlign: "center", fontSize: 12 }}>
                       — or sign in with an email link —
                     </div>

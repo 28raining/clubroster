@@ -136,6 +136,13 @@ export function registerEventRoutes(
     const category = c.req.query("category");
     const includePast = c.req.query("includePast");
     const todayOnly = c.req.query("todayOnly");
+    const isLoggedIn = Boolean(actor);
+    const settings = isLoggedIn ? null : await getClubSettings(db);
+    const privacy = settings?.privacy;
+
+    if (!isLoggedIn && privacy && !privacy.publicShowEventsList) {
+      return c.json({ events: [], eventsHidden: true });
+    }
 
     const now = new Date();
     const startOfToday = new Date(now);
@@ -214,32 +221,36 @@ export function registerEventRoutes(
       }
     }
 
-    const isLoggedIn = Boolean(actor);
     const enriched = eventRows.map((ev) => {
       const counts = countsByEvent.get(ev.id) ?? { confirmed: 0, waitlisted: 0, checkedIn: 0 };
       const spotsRemaining =
         ev.capacity == null ? null : Math.max(0, ev.capacity - counts.confirmed);
       if (!isLoggedIn) {
+        const showTime = Boolean(privacy?.publicShowEventTime);
+        const showLoc = Boolean(privacy?.publicShowEventLocation);
+        const showDesc = privacy ? privacy.publicShowEventDescription : true;
+        const showRoster = Boolean(privacy?.publicShowEventRoster);
         return {
           id: ev.id,
           title: ev.title,
-          description: ev.description,
+          description: showDesc ? ev.description : "",
+          descriptionHidden: !showDesc,
           workoutNotes: null,
           category: ev.category,
-          location: null,
-          startsAt: null,
-          endsAt: null,
-          capacity: null,
+          location: showLoc ? ev.location : null,
+          startsAt: showTime ? ev.startsAt : null,
+          endsAt: showTime ? ev.endsAt : null,
+          capacity: showRoster ? ev.capacity : null,
           priceCents: ev.priceCents,
           membershipRequired: ev.membershipRequired,
           seriesId: ev.seriesId,
           slackPostedAt: null,
           coachName: null,
-          confirmedCount: null,
-          waitlistedCount: null,
+          confirmedCount: showRoster ? counts.confirmed : null,
+          waitlistedCount: showRoster ? counts.waitlisted : null,
           checkedInCount: null,
-          spotsRemaining: null,
-          detailsHidden: true,
+          spotsRemaining: showRoster ? spotsRemaining : null,
+          detailsHidden: !showTime || !showLoc || !showRoster,
           myRegistration: null,
         };
       }
@@ -247,6 +258,7 @@ export function registerEventRoutes(
         id: ev.id,
         title: ev.title,
         description: ev.description,
+        descriptionHidden: false,
         workoutNotes: ev.workoutNotes,
         category: ev.category,
         location: ev.location,
@@ -267,28 +279,87 @@ export function registerEventRoutes(
       };
     });
 
-    return c.json({ events: enriched });
+    return c.json({ events: enriched, eventsHidden: false });
   });
 
-  app.get("/api/v1/events/calendar.ics", async () => {
+  app.get("/api/v1/events/calendar.ics", async (c) => {
+    const actor = c.get("actor");
+    const token = (c.req.query("token") ?? "").trim();
+    const scope = c.req.query("scope") === "registered" ? "registered" : "all";
+
+    let feedUserId: string | null = actor?.userId ?? null;
+    if (!feedUserId && token) {
+      const [tokenUser] = await db
+        .select({ id: users.id })
+        .from(users)
+        .where(eq(users.calendarToken, token))
+        .limit(1);
+      if (!tokenUser) {
+        return c.json({ error: "Invalid calendar subscription token." }, 401);
+      }
+      feedUserId = tokenUser.id;
+    }
+
+    const isAuthedFeed = Boolean(feedUserId);
+    const settings = await getClubSettings(db);
+    const privacy = settings.privacy;
+
+    if (!isAuthedFeed && (!privacy.publicShowEventsList || !privacy.publicShowEventTime)) {
+      return c.json(
+        {
+          error:
+            "This club's calendar feed is members-only. Sign in on the club calendar to copy your personal subscription link.",
+        },
+        401,
+      );
+    }
+
+    if (scope === "registered" && !feedUserId) {
+      return c.json({ error: "A personal member calendar token is required for registered events." }, 401);
+    }
+
     const now = new Date();
-    const rows = await db
+    let rows = await db
       .select()
       .from(events)
       .where(and(isNull(events.canceledAt), gte(events.endsAt, now)))
       .orderBy(asc(events.startsAt))
       .limit(200);
 
+    if (scope === "registered" && feedUserId) {
+      const myRegs = await db
+        .select({ eventId: eventRegistrations.eventId })
+        .from(eventRegistrations)
+        .where(
+          and(
+            eq(eventRegistrations.userId, feedUserId),
+            ne(eventRegistrations.status, "canceled"),
+          ),
+        );
+      const myEventIds = new Set(myRegs.map((r) => r.eventId));
+      rows = rows.filter((ev) => myEventIds.has(ev.id));
+    }
+
+    const calTitle =
+      scope === "registered"
+        ? `${config.CLUB_NAME} — My Registered Sessions`
+        : `${config.CLUB_NAME} Calendar`;
+
     const lines = [
       "BEGIN:VCALENDAR",
       "VERSION:2.0",
       `PRODID:-//${config.CLUB_SHORT_NAME}//ClubRoster//EN`,
-      `X-WR-CALNAME:${escapeIcsText(config.CLUB_NAME)} Calendar`,
+      `X-WR-CALNAME:${escapeIcsText(calTitle)}`,
     ];
 
     for (const ev of rows) {
-      const icsDescParts = [ev.description.trim()];
-      if (ev.workoutNotes.trim()) {
+      const showLoc = isAuthedFeed || privacy.publicShowEventLocation;
+      const showDesc = isAuthedFeed || privacy.publicShowEventDescription;
+      const icsDescParts: string[] = [];
+      if (showDesc && ev.description.trim()) {
+        icsDescParts.push(ev.description.trim());
+      }
+      if (isAuthedFeed && ev.workoutNotes.trim()) {
         icsDescParts.push(`Workout:\n${ev.workoutNotes.trim()}`);
       }
       const icsDesc =
@@ -300,7 +371,7 @@ export function registerEventRoutes(
         `DTSTART:${formatIcsDate(ev.startsAt)}`,
         `DTEND:${formatIcsDate(ev.endsAt)}`,
         `SUMMARY:${escapeIcsText(ev.title)}`,
-        `LOCATION:${escapeIcsText(ev.location)}`,
+        ...(showLoc ? [`LOCATION:${escapeIcsText(ev.location)}`] : []),
         `DESCRIPTION:${escapeIcsText(icsDesc)}`,
         "END:VEVENT",
       );
@@ -311,6 +382,7 @@ export function registerEventRoutes(
       headers: {
         "Content-Type": "text/calendar; charset=utf-8",
         "Content-Disposition": 'inline; filename="club-calendar.ics"',
+        "Cache-Control": isAuthedFeed ? "private, max-age=300" : "public, max-age=300",
       },
     });
   });

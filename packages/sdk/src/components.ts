@@ -114,7 +114,54 @@ const BASE_STYLES = `
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block;
     text-decoration: none;
   }
+  @keyframes cr-shimmer {
+    0% { background-position: 200% 0; }
+    100% { background-position: -200% 0; }
+  }
+  .cr-skel {
+    background: linear-gradient(90deg, #f1f5f9 25%, #e2e8f0 50%, #f1f5f9 75%);
+    background-size: 200% 100%;
+    animation: cr-shimmer 1.4s ease-in-out infinite;
+    border-radius: 8px;
+    display: block;
+  }
+  .cr-dropdown { position: relative; display: inline-block; }
+  .cr-dropdown-menu {
+    position: absolute; right: 0; top: calc(100% + 6px); z-index: 50;
+    min-width: 280px; background: #fff; color: #0f172a;
+    border: 1px solid var(--cr-border, #e2e8f0); border-radius: 12px;
+    box-shadow: 0 12px 32px rgba(15,23,42,0.12); padding: 14px;
+    display: grid; gap: 10px;
+  }
 `;
+
+/**
+ * Shows a shimmer skeleton only if the caller did not already provide custom fallback HTML
+ * inside the custom element. Prevents flashing plain "Loading..." over custom skeletons.
+ */
+function showSkeletonIfEmpty(el: HTMLElement, skeletonHtml: string) {
+  if (el.innerHTML.trim().length > 0) return;
+  el.innerHTML = skeletonHtml;
+}
+
+function skeletonCards(count = 3): string {
+  return `<div class="cr-wrap cr-grid" aria-busy="true" aria-label="Loading">
+    ${Array.from({ length: count })
+      .map(
+        () => `
+      <div class="cr-card" style="display:grid;gap:10px;">
+        <div style="display:flex;gap:8px;">
+          <span class="cr-skel" style="width:64px;height:20px;border-radius:999px;"></span>
+          <span class="cr-skel" style="width:52px;height:20px;border-radius:999px;"></span>
+        </div>
+        <span class="cr-skel" style="width:65%;height:22px;"></span>
+        <span class="cr-skel" style="width:90%;height:14px;"></span>
+        <span class="cr-skel" style="width:45%;height:14px;"></span>
+      </div>`,
+      )
+      .join("")}
+  </div>`;
+}
 
 function injectGlobalStylesOnce() {
   if (document.getElementById("clubroster-sdk-styles")) return;
@@ -200,10 +247,16 @@ export function openLoginModal(onSuccess?: () => void, prefillEmail = "") {
   let message = "";
   let error = "";
   let busy = false;
+  let passkeyAbort: AbortController | null = null;
   const passkeysSupported = defaultClient.isPasskeySupported();
 
+  const closeModal = () => {
+    passkeyAbort?.abort();
+    backdrop.remove();
+  };
+
   backdrop.addEventListener("click", (e) => {
-    if (e.target === backdrop) backdrop.remove();
+    if (e.target === backdrop) closeModal();
   });
 
   const render = () => {
@@ -220,9 +273,16 @@ export function openLoginModal(onSuccess?: () => void, prefillEmail = "") {
             passkeysSupported
               ? `
             <div style="margin-bottom:14px;">
-              <button type="button" class="cr-btn" data-passkey-login ${busy ? "disabled" : ""} style="width:100%;background:#0f172a;">
-                ${busy ? "Waiting for passkey..." : "Sign in with Passkey (Face ID / Touch ID)"}
-              </button>
+              <div style="display:flex;gap:8px;">
+                <button type="button" class="cr-btn" data-passkey-login ${busy ? "disabled" : ""} style="flex:1;background:#0f172a;">
+                  ${busy ? "Waiting for passkey..." : "Sign in with Passkey (Face ID / Touch ID)"}
+                </button>
+                ${
+                  busy
+                    ? `<button type="button" class="cr-btn cr-btn-outline" data-passkey-cancel>Cancel</button>`
+                    : ""
+                }
+              </div>
               <div class="cr-muted" style="text-align:center;margin-top:10px;font-size:12px;">— or sign in with an email link —</div>
             </div>
           `
@@ -252,7 +312,11 @@ export function openLoginModal(onSuccess?: () => void, prefillEmail = "") {
       </div>
     `;
 
-    backdrop.querySelector("[data-close]")?.addEventListener("click", () => backdrop.remove());
+    backdrop.querySelector("[data-close]")?.addEventListener("click", closeModal);
+
+    backdrop.querySelector("[data-passkey-cancel]")?.addEventListener("click", () => {
+      passkeyAbort?.abort();
+    });
 
     backdrop.querySelector("[data-passkey-login]")?.addEventListener("click", async () => {
       const emailInput = backdrop.querySelector<HTMLInputElement>("input[name=email]");
@@ -260,12 +324,15 @@ export function openLoginModal(onSuccess?: () => void, prefillEmail = "") {
       error = "";
       message = "";
       busy = true;
+      passkeyAbort = new AbortController();
       render();
       try {
-        await defaultClient.loginWithPasskey(email || undefined);
+        await defaultClient.loginWithPasskey(email || undefined, passkeyAbort.signal);
+        passkeyAbort = null;
         backdrop.remove();
         onSuccess?.();
       } catch (err) {
+        passkeyAbort = null;
         busy = false;
         error = (err as Error).message;
         render();
@@ -321,6 +388,10 @@ class CrAuthElement extends HTMLElement {
 
   connectedCallback() {
     injectGlobalStylesOnce();
+    showSkeletonIfEmpty(
+      this,
+      `<span class="cr-skel" style="width:124px;height:36px;border-radius:8px;" aria-busy="true"></span>`,
+    );
     this.unsub = defaultClient.onAuthChange(() => void this.render());
     void this.render();
   }
@@ -376,6 +447,10 @@ class CrCalendarElement extends HTMLElement {
   private gridMonthOffset = 0;
   private auth: { authenticated: boolean; user: ClubUser | null } = { authenticated: false, user: null };
   private allEvents: ClubEvent[] = [];
+  private eventsHidden = false;
+  private calMenuOpen = false;
+  private calScope: "all" | "registered" = "all";
+  private calSubInfo: { allEventsUrl: string; myEventsUrl: string } | null = null;
   private hasLoaded = false;
   private shellMounted = false;
   private shellCategoriesKey = "";
@@ -440,20 +515,23 @@ class CrCalendarElement extends HTMLElement {
   private async loadData() {
     const seq = ++this.loadSeq;
     if (!this.hasLoaded) {
-      this.innerHTML = `<div class="cr-wrap cr-muted">Loading upcoming sessions...</div>`;
+      showSkeletonIfEmpty(this, skeletonCards(3));
     }
 
     try {
-      const [auth, allEvents, settings] = await Promise.all([
+      const [auth, eventsPayload, settings] = await Promise.all([
         defaultClient.getMe().catch(() => ({ authenticated: false, user: null })),
-        defaultClient.listEvents(this.fixedCategory || undefined),
+        defaultClient.listEventsWithMeta(this.fixedCategory || undefined),
         defaultClient.getSettings().catch(() => null),
       ]);
       if (seq !== this.loadSeq) return;
 
       this.auth = auth;
-      this.allEvents = allEvents;
-      const nextCats = this.resolveCategories(settings, allEvents);
+      this.allEvents = eventsPayload.events;
+      this.eventsHidden = Boolean(eventsPayload.eventsHidden);
+      if (!auth.authenticated) this.calSubInfo = null;
+
+      const nextCats = this.resolveCategories(settings, this.allEvents);
       const nextKey = nextCats.map((c) => c.slug).join(",");
 
       if (!this.categoriesInitialized) {
@@ -477,6 +555,82 @@ class CrCalendarElement extends HTMLElement {
       this.shellMounted = false;
       this.innerHTML = `<div class="cr-alert cr-alert-error">${escapeHtml((err as Error).message)}</div>`;
     }
+  }
+
+  private renderAddToCalendarMenu() {
+    const menuEl = this.querySelector<HTMLElement>("[data-cal-menu]");
+    if (!menuEl) return;
+    if (!this.calMenuOpen) {
+      menuEl.style.display = "none";
+      return;
+    }
+    menuEl.style.display = "grid";
+
+    if (!this.auth.authenticated) {
+      menuEl.innerHTML = `
+        <div style="font-weight:700;font-size:14px;">Subscribe to Club Calendar</div>
+        <div class="cr-muted" style="font-size:13px;">Sign in to get your personal Apple &amp; Google Calendar subscription link.</div>
+        <button type="button" class="cr-btn" style="padding:7px 12px;font-size:13px;" data-cal-signin>Member Sign In</button>
+      `;
+      menuEl.querySelector("[data-cal-signin]")?.addEventListener("click", () => {
+        this.calMenuOpen = false;
+        this.renderAddToCalendarMenu();
+        openLoginModal();
+      });
+      return;
+    }
+
+    if (!this.calSubInfo) {
+      menuEl.innerHTML = `<div class="cr-muted" style="font-size:13px;">Generating your personal calendar link...</div>`;
+      defaultClient
+        .getCalendarSubscription()
+        .then((info) => {
+          this.calSubInfo = info;
+          this.renderAddToCalendarMenu();
+        })
+        .catch((err) => {
+          menuEl.innerHTML = `<div class="cr-alert cr-alert-error">${escapeHtml((err as Error).message)}</div>`;
+        });
+      return;
+    }
+
+    const feedUrl = this.calScope === "registered" ? this.calSubInfo.myEventsUrl : this.calSubInfo.allEventsUrl;
+    const webcalUrl = feedUrl.replace(/^https?:\/\//i, "webcal://");
+    const googleUrl = `https://calendar.google.com/calendar/r?cid=${encodeURIComponent(webcalUrl)}`;
+
+    menuEl.innerHTML = `
+      <div style="font-weight:700;font-size:14px;">Add to Your Calendar</div>
+      <div class="cr-toggle-group" style="width:100%;">
+        <button type="button" data-cal-scope="all" class="cr-toggle-btn ${this.calScope === "all" ? "active" : ""}" style="flex:1;font-size:12px;">All Club Events</button>
+        <button type="button" data-cal-scope="registered" class="cr-toggle-btn ${this.calScope === "registered" ? "active" : ""}" style="flex:1;font-size:12px;">My Registered</button>
+      </div>
+      <div style="display:grid;gap:6px;">
+        <a href="${escapeHtml(webcalUrl)}" class="cr-btn cr-btn-outline" style="padding:7px 12px;font-size:13px;justify-content:flex-start;">Apple Calendar / Outlook</a>
+        <a href="${escapeHtml(googleUrl)}" target="_blank" rel="noopener noreferrer" class="cr-btn cr-btn-outline" style="padding:7px 12px;font-size:13px;justify-content:flex-start;">Google Calendar</a>
+        <button type="button" class="cr-btn cr-btn-outline" data-cal-copy style="padding:7px 12px;font-size:13px;justify-content:flex-start;">Copy Feed URL</button>
+      </div>
+      <div class="cr-muted" style="font-size:11px;line-height:1.4;">Personal link — updates automatically as sessions change.</div>
+    `;
+
+    menuEl.querySelectorAll<HTMLButtonElement>("[data-cal-scope]").forEach((b) => {
+      b.addEventListener("click", () => {
+        this.calScope = b.dataset.calScope === "registered" ? "registered" : "all";
+        this.renderAddToCalendarMenu();
+      });
+    });
+
+    menuEl.querySelector<HTMLButtonElement>("[data-cal-copy]")?.addEventListener("click", async (e) => {
+      const btn = e.currentTarget as HTMLButtonElement;
+      try {
+        await navigator.clipboard.writeText(feedUrl);
+        btn.textContent = "Copied!";
+        setTimeout(() => {
+          btn.textContent = "Copy Feed URL";
+        }, 1800);
+      } catch {
+        window.prompt("Copy calendar feed URL:", feedUrl);
+      }
+    });
   }
 
   private ensureShell(showFilters: boolean) {
@@ -504,9 +658,15 @@ class CrCalendarElement extends HTMLElement {
             })
             .join("")}
         </div>
-        <div class="cr-toggle-group" role="group" aria-label="Filter registered events">
-          <button type="button" data-scope="all" class="cr-toggle-btn active">All Events</button>
-          <button type="button" data-scope="mine" class="cr-toggle-btn">My Registered</button>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <div class="cr-toggle-group" role="group" aria-label="Filter registered events">
+            <button type="button" data-scope="all" class="cr-toggle-btn active">All Events</button>
+            <button type="button" data-scope="mine" class="cr-toggle-btn">My Registered</button>
+          </div>
+          <div class="cr-dropdown">
+            <button type="button" class="cr-btn cr-btn-outline" data-cal-toggle style="padding:6px 12px;font-size:13px;">Add to Calendar &#9662;</button>
+            <div class="cr-dropdown-menu" data-cal-menu style="display:none;"></div>
+          </div>
         </div>
       </div>
     `
@@ -540,11 +700,31 @@ class CrCalendarElement extends HTMLElement {
       });
     });
 
+    this.querySelector<HTMLButtonElement>("[data-cal-toggle]")?.addEventListener("click", () => {
+      this.calMenuOpen = !this.calMenuOpen;
+      this.renderAddToCalendarMenu();
+    });
+
     this.shellMounted = true;
     this.shellCategoriesKey = currentKey;
   }
 
   private renderView() {
+    if (this.eventsHidden && !this.auth.authenticated) {
+      this.shellMounted = false;
+      this.innerHTML = `
+        <div class="cr-wrap cr-card" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+          <div>
+            <h3 style="margin:0 0 4px;font-size:18px;">Members-Only Training &amp; Event Calendar</h3>
+            <div class="cr-muted">Sign in with your club account to view upcoming workouts and events.</div>
+          </div>
+          <button type="button" class="cr-btn" data-cal-hidden-signin>Member Sign In</button>
+        </div>
+      `;
+      this.querySelector("[data-cal-hidden-signin]")?.addEventListener("click", () => openLoginModal());
+      return;
+    }
+
     const limit = Number(this.getAttribute("limit") ?? "0");
     const showFilters = this.getAttribute("filters") !== "false";
     const showGrid = this.getAttribute("grid") !== "false" && showFilters;
@@ -667,23 +847,25 @@ class CrCalendarElement extends HTMLElement {
 
   private renderEventCard(ev: ClubEvent, user: ClubUser | null): string {
     const reg = ev.myRegistration;
-    const isHidden = !user || ev.detailsHidden;
 
-    const whenHtml = isHidden
-      ? `<span class="cr-hidden-pill">Hidden</span>`
-      : escapeHtml(ev.startsAt ? formatDateTime(ev.startsAt) : "TBD");
-    const whereHtml = isHidden
-      ? `<span class="cr-hidden-pill">Hidden</span>`
-      : escapeHtml(ev.location ?? "TBD");
-    const rosterHtml = isHidden
-      ? `<span class="cr-hidden-pill">Hidden</span>`
-      : escapeHtml(
-          ev.capacity == null
-            ? `${ev.confirmedCount ?? 0} going`
-            : ev.spotsRemaining === 0
-              ? `Full (${ev.confirmedCount ?? 0}/${ev.capacity}) • Waitlist open`
-              : `${ev.confirmedCount ?? 0} registered (${ev.spotsRemaining} of ${ev.capacity} spots left)`,
-        );
+    const whenHtml =
+      ev.startsAt == null
+        ? `<span class="cr-hidden-pill">Hidden</span>`
+        : escapeHtml(formatDateTime(ev.startsAt));
+    const whereHtml =
+      ev.location == null
+        ? `<span class="cr-hidden-pill">Hidden</span>`
+        : escapeHtml(ev.location || "TBD");
+    const rosterHtml =
+      ev.confirmedCount == null
+        ? `<span class="cr-hidden-pill">Hidden</span>`
+        : escapeHtml(
+            ev.capacity == null
+              ? `${ev.confirmedCount} going`
+              : ev.spotsRemaining === 0
+                ? `Full (${ev.confirmedCount}/${ev.capacity}) • Waitlist open`
+                : `${ev.confirmedCount} registered (${ev.spotsRemaining} of ${ev.capacity} spots left)`,
+          );
 
     let actionHtml = "";
     if (reg && reg.status === "confirmed") {
@@ -731,7 +913,7 @@ class CrCalendarElement extends HTMLElement {
         </div>
         ${ev.description ? `<p style="margin:0;font-size:14px;line-height:1.55;color:#334155;white-space:pre-line;">${renderSafeRichText(ev.description)}</p>` : ""}
         ${
-          !isHidden && ev.workoutNotes?.trim()
+          Boolean(user) && ev.workoutNotes?.trim()
             ? `<div class="cr-workout-box"><div class="cr-workout-label">Workout</div><div style="white-space:pre-line;">${renderSafeRichText(ev.workoutNotes.trim())}</div></div>`
             : ""
         }
@@ -828,7 +1010,7 @@ class CrJoinElement extends HTMLElement {
   }
 
   async render() {
-    this.innerHTML = `<div class="cr-wrap cr-muted">Loading membership options...</div>`;
+    showSkeletonIfEmpty(this, skeletonCards(2));
     try {
       const [types, settings] = await Promise.all([
         defaultClient.listMemberTypes(),
@@ -966,6 +1148,7 @@ class CrAnnouncementsElement extends HTMLElement {
 
   connectedCallback() {
     injectGlobalStylesOnce();
+    showSkeletonIfEmpty(this, skeletonCards(2));
     this.unsub = defaultClient.onAuthChange(() => void this.render());
     void this.render();
   }
@@ -977,7 +1160,21 @@ class CrAnnouncementsElement extends HTMLElement {
   async render() {
     const limit = Number(this.getAttribute("limit") ?? "10");
     try {
-      const items = (await defaultClient.listAnnouncements()).slice(0, limit);
+      const payload = await defaultClient.listAnnouncementsWithMeta();
+      if (payload.announcementsHidden) {
+        this.innerHTML = `
+          <div class="cr-wrap cr-card" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+            <div>
+              <h3 style="margin:0 0 4px;font-size:18px;">Members-Only Club Announcements</h3>
+              <div class="cr-muted">Sign in to read club announcements and updates.</div>
+            </div>
+            <button type="button" class="cr-btn" data-ann-hidden-signin>Member Sign In</button>
+          </div>
+        `;
+        this.querySelector("[data-ann-hidden-signin]")?.addEventListener("click", () => openLoginModal());
+        return;
+      }
+      const items = payload.announcements.slice(0, limit);
       if (items.length === 0) {
         this.innerHTML = `<div class="cr-card cr-muted">No announcements yet.</div>`;
         return;
@@ -1106,6 +1303,7 @@ class CrMemberProfileElement extends HTMLElement {
 
   connectedCallback() {
     injectGlobalStylesOnce();
+    showSkeletonIfEmpty(this, skeletonCards(2));
     this.unsub = defaultClient.onAuthChange(() => void this.render());
     void this.render();
   }
@@ -1129,12 +1327,16 @@ class CrMemberProfileElement extends HTMLElement {
     }
 
     const u = auth.user;
-    const [lists, passkeys, settings] = await Promise.all([
+    const [lists, passkeys, settings, platformPasskeyReady] = await Promise.all([
       defaultClient.listMailingLists().catch(() => []),
       defaultClient.listPasskeys().catch(() => [] as PasskeyItem[]),
-      defaultClient.getSettings().catch(() => null),
+      defaultClient.getSettings(true).catch(() => null),
+      defaultClient.isPlatformPasskeyAvailable().catch(() => false),
     ]);
-    const passkeysSupported = defaultClient.isPasskeySupported();
+    const communitySlackUrl = settings?.memberCommunityLinks?.slackInviteUrl ?? null;
+    const communityStravaUrl = settings?.memberCommunityLinks?.stravaClubUrl ?? null;
+    const hasCommunityLinks = Boolean(communitySlackUrl || communityStravaUrl);
+    const passkeysSupported = platformPasskeyReady;
     const customFields = settings?.customProfileFields ?? [
       { key: "usatNumber", label: "Federation / Member #", placeholder: "" },
       { key: "emergencyContact", label: "Emergency Contact", placeholder: "Name & phone" },
@@ -1206,6 +1408,35 @@ class CrMemberProfileElement extends HTMLElement {
           </form>
         </div>
 
+        ${
+          hasCommunityLinks
+            ? `
+        <div class="cr-card">
+          <h3 style="margin:0 0 6px;">Club Community</h3>
+          <p class="cr-muted" style="margin:0 0 14px;">Connect with fellow club members for workouts, race updates, and group training.</p>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;">
+            ${
+              communitySlackUrl
+                ? `<a href="${escapeHtml(communitySlackUrl)}" target="_blank" rel="noopener noreferrer" class="cr-btn" style="background:#4A154B;">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="9" x2="20" y2="9"/><line x1="4" y1="15" x2="20" y2="15"/><line x1="10" y1="3" x2="8" y2="21"/><line x1="16" y1="3" x2="14" y2="21"/></svg>
+                    Join Club Slack
+                  </a>`
+                : ""
+            }
+            ${
+              communityStravaUrl
+                ? `<a href="${escapeHtml(communityStravaUrl)}" target="_blank" rel="noopener noreferrer" class="cr-btn" style="background:#FC4C02;">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M15.387 17.944l-2.089-4.116h-3.065L15.387 24l5.15-10.172h-3.066m-7.008-5.599l2.836 5.598h4.172L10.463 0l-7 13.828h4.169"/></svg>
+                    Join Club on Strava
+                  </a>`
+                : ""
+            }
+          </div>
+        </div>
+        `
+            : ""
+        }
+
         <div class="cr-card">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:8px;">
             <div>
@@ -1214,8 +1445,11 @@ class CrMemberProfileElement extends HTMLElement {
             </div>
             ${
               passkeysSupported
-                ? `<button type="button" class="cr-btn" data-add-passkey>Add Passkey on This Device</button>`
-                : `<span class="cr-muted" style="font-size:13px;">Passkeys unavailable in this browser</span>`
+                ? `<div style="display:flex;gap:8px;align-items:center;">
+                    <button type="button" class="cr-btn" data-add-passkey>Add Passkey on This Device</button>
+                    <button type="button" class="cr-btn cr-btn-outline" data-cancel-passkey style="display:none;">Cancel</button>
+                  </div>`
+                : `<span class="cr-muted" style="font-size:13px;">Open in Safari or Chrome to set up Face ID / Touch ID passkeys</span>`
             }
           </div>
           <div data-passkey-list>${renderPasskeyRows(passkeys)}</div>
@@ -1224,7 +1458,7 @@ class CrMemberProfileElement extends HTMLElement {
 
         <div class="cr-card">
           <h3 style="margin-top:0;">Email Announcement Lists</h3>
-          <p class="cr-muted" style="margin-top:0;">Full announcement bodies are delivered directly to your inbox.</p>
+          <p class="cr-muted" style="margin-top:0;">Club announcements and workout updates are delivered directly to your inbox.</p>
           <div class="cr-grid">
             ${lists
               .map(
@@ -1269,14 +1503,20 @@ class CrMemberProfileElement extends HTMLElement {
 
     bindPasskeyDeleteButtons();
 
+    let regAbort: AbortController | null = null;
+    const cancelBtn = this.querySelector<HTMLButtonElement>("[data-cancel-passkey]");
+    cancelBtn?.addEventListener("click", () => regAbort?.abort());
+
     this.querySelector<HTMLButtonElement>("[data-add-passkey]")?.addEventListener("click", async (e) => {
       const btn = e.currentTarget as HTMLButtonElement;
       const msgEl = this.querySelector("[data-passkey-msg]")!;
       btn.disabled = true;
       btn.textContent = "Setting up passkey...";
+      if (cancelBtn) cancelBtn.style.display = "inline-flex";
       msgEl.innerHTML = "";
+      regAbort = new AbortController();
       try {
-        await defaultClient.registerPasskey();
+        await defaultClient.registerPasskey(undefined, regAbort.signal);
         const updated = await defaultClient.listPasskeys().catch(() => [] as PasskeyItem[]);
         const listEl = this.querySelector("[data-passkey-list]");
         if (listEl) listEl.innerHTML = renderPasskeyRows(updated);
@@ -1285,6 +1525,8 @@ class CrMemberProfileElement extends HTMLElement {
       } catch (err) {
         msgEl.innerHTML = `<div class="cr-alert cr-alert-error">${escapeHtml((err as Error).message)}</div>`;
       } finally {
+        regAbort = null;
+        if (cancelBtn) cancelBtn.style.display = "none";
         btn.disabled = false;
         btn.textContent = "Add Passkey on This Device";
       }
@@ -1334,6 +1576,7 @@ class CrDirectoryElement extends HTMLElement {
 
   connectedCallback() {
     injectGlobalStylesOnce();
+    showSkeletonIfEmpty(this, skeletonCards(1));
     this.unsub = defaultClient.onAuthChange(() => void this.render());
     void this.render();
   }
@@ -1386,7 +1629,7 @@ class CrDonateElement extends HTMLElement {
   }
 
   async render() {
-    this.innerHTML = `<div class="cr-wrap cr-muted">Loading donation form...</div>`;
+    showSkeletonIfEmpty(this, skeletonCards(1));
     const [auth, settings] = await Promise.all([
       defaultClient.getMe().catch(() => ({ authenticated: false, user: null })),
       defaultClient.getSettings().catch(() => null),
@@ -1563,7 +1806,7 @@ class CrBoardElement extends HTMLElement {
   }
 
   async render() {
-    this.innerHTML = `<div class="cr-wrap cr-muted">Loading club leadership...</div>`;
+    showSkeletonIfEmpty(this, skeletonCards(2));
     try {
       const roles = await defaultClient.listClubRoles();
       const contactUrl = this.getAttribute("contact-url") || "/contact.html";

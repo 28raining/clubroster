@@ -85,6 +85,8 @@ export const CreateMemberTypeSchema = z.object({
   priceCents: z.number().int().min(0).max(5000000).default(0),
   billingInterval: BillingIntervalSchema.default("year"),
   fixedExpiresAt: z.string().datetime().nullable().optional(),
+  availableFrom: z.string().datetime().nullable().optional(),
+  availableUntil: z.string().datetime().nullable().optional(),
   stripePriceId: z.string().trim().max(120).nullable().optional(),
   active: z.boolean().default(true),
 });
@@ -275,6 +277,7 @@ export const AnnouncementAudienceSchema = z.enum([
 export const CreateAnnouncementSchema = z.object({
   subject: z.string().trim().min(2).max(200),
   bodyMarkdown: z.string().trim().min(1).max(50000),
+  bodyHtml: z.string().max(100000).optional(),
   audienceType: AnnouncementAudienceSchema.default("all_active"),
   mailingListSlug: z.string().trim().optional(),
   eventId: z.string().uuid().optional(),
@@ -282,10 +285,53 @@ export const CreateAnnouncementSchema = z.object({
   sendNow: z.boolean().default(true),
 });
 
+export const TestAnnouncementEmailSchema = z.object({
+  subject: z.string().trim().min(2).max(200),
+  bodyMarkdown: z.string().trim().min(1).max(50000),
+  bodyHtml: z.string().max(100000).optional(),
+});
+
 export const BounceWebhookSchema = z.object({
   email: z.string().trim().toLowerCase().email(),
   reason: z.string().max(500).default("hard_bounce"),
 });
+
+const OptionalHttpsUrlSchema = z
+  .string()
+  .trim()
+  .max(500)
+  .refine((v) => v === "" || v.startsWith("https://"), "Must be an https:// URL")
+  .default("");
+
+export const MemberCommunityLinksSchema = z.object({
+  slackEnabled: z.boolean().default(false),
+  slackInviteUrl: OptionalHttpsUrlSchema,
+  stravaEnabled: z.boolean().default(false),
+  stravaClubUrl: OptionalHttpsUrlSchema,
+});
+export type MemberCommunityLinks = z.infer<typeof MemberCommunityLinksSchema>;
+
+export const ClubPrivacySettingsSchema = z.object({
+  publicShowEventsList: z.boolean().default(true),
+  publicShowEventTime: z.boolean().default(false),
+  publicShowEventLocation: z.boolean().default(false),
+  publicShowEventDescription: z.boolean().default(true),
+  publicShowEventRoster: z.boolean().default(false),
+  publicShowAnnouncementTitles: z.boolean().default(true),
+  publicShowAnnouncementBodies: z.boolean().default(false),
+});
+export type ClubPrivacySettings = z.infer<typeof ClubPrivacySettingsSchema>;
+
+export const PageVisibilityRuleSchema = z.object({
+  path: z
+    .string()
+    .trim()
+    .min(1)
+    .max(200)
+    .refine((p) => p.startsWith("/"), "Path must start with /"),
+  access: z.enum(["public", "signed_in", "active_member"]),
+});
+export type PageVisibilityRule = z.infer<typeof PageVisibilityRuleSchema>;
 
 export const ClubSettingsSchema = z.object({
   enableCoachCheckin: z.boolean(),
@@ -295,13 +341,22 @@ export const ClubSettingsSchema = z.object({
   customProfileFields: z.array(CustomProfileFieldSchema).max(12),
   contactRecipients: z.array(ContactRecipientSchema).max(30),
   slackWebhooks: z.array(SlackWebhookTargetSchema).max(20),
+  memberCommunityLinks: MemberCommunityLinksSchema,
   donationsEnabled: z.boolean(),
   donationSuggestedAmountsCents: z.array(z.number().int().min(100).max(10000000)).min(1).max(8),
   donationNote: z.string().max(500),
+  privacy: ClubPrivacySettingsSchema,
+  pageVisibilityRules: z.array(PageVisibilityRuleSchema).max(50),
 });
 export type ClubSettings = z.infer<typeof ClubSettingsSchema>;
 
+export interface PublicMemberCommunityLinks {
+  slackInviteUrl: string | null;
+  stravaClubUrl: string | null;
+}
+
 export interface PublicClubSettings
-  extends Omit<ClubSettings, "contactRecipients" | "slackWebhooks"> {
+  extends Omit<ClubSettings, "contactRecipients" | "slackWebhooks" | "memberCommunityLinks"> {
   contactRecipients: Array<{ id: string; label: string }>;
+  memberCommunityLinks?: PublicMemberCommunityLinks;
 }

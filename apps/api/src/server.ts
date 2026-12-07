@@ -10,13 +10,15 @@ import { ensureDemoSeeded } from "./seed.js";
 import { createClubRosterApp } from "./app.js";
 import { createNodeSmtpSender } from "./lib/email-smtp.js";
 import type { AppEnv } from "./lib/auth-context.js";
+import type { Database } from "./db/index.js";
+import { checkPageVisibility } from "./lib/page-visibility.js";
 
 function toRelativeRoot(absDir: string): string {
   const rel = path.relative(process.cwd(), absDir);
   return rel || ".";
 }
 
-export function mountNodeStaticRoutes(app: Hono<AppEnv>, config: AppConfig): void {
+export function mountNodeStaticRoutes(app: Hono<AppEnv>, config: AppConfig, db?: Database): void {
   const sdkDir = config.SDK_DIST_DIR
     ? path.resolve(process.cwd(), config.SDK_DIST_DIR)
     : path.resolve(process.cwd(), "../../packages/sdk/dist");
@@ -63,6 +65,13 @@ export function mountNodeStaticRoutes(app: Hono<AppEnv>, config: AppConfig): voi
       ? path.resolve(process.cwd(), config.STATIC_SITE_DIR)
       : path.resolve(process.cwd(), "../../examples/demo-club");
     if (fs.existsSync(siteDir)) {
+      if (db) {
+        app.use("/*", async (c, next) => {
+          const gate = await checkPageVisibility(c.req.raw, db, config);
+          if (gate) return gate;
+          await next();
+        });
+      }
       app.use(
         "/*",
         serveStatic({
@@ -91,7 +100,7 @@ async function main() {
     },
   });
 
-  mountNodeStaticRoutes(built.app, config);
+  mountNodeStaticRoutes(built.app, config, db);
   await built.queue.start();
 
   const server = serve(

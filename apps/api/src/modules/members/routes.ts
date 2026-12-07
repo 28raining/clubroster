@@ -65,13 +65,67 @@ export function registerMemberRoutes(app: Hono<AppEnv>, deps: { db: Database }) 
   const { db } = deps;
 
   app.get("/api/v1/members/types", async (c) => {
-    const types = await db
+    const now = new Date();
+    const rows = await db
       .select()
       .from(memberTypes)
       .where(eq(memberTypes.active, true))
       .orderBy(asc(memberTypes.priceCents));
 
+    const types = rows.filter((t) => {
+      if (t.availableFrom && t.availableFrom.getTime() > now.getTime()) return false;
+      if (t.availableUntil && t.availableUntil.getTime() < now.getTime()) return false;
+      return true;
+    });
+
     return c.json({ memberTypes: types });
+  });
+
+  app.get("/api/v1/members/me/calendar-token", async (c) => {
+    const auth = requireAuth(c);
+    if ("error" in auth) return auth.error;
+    const { actor } = auth;
+
+    const [row] = await db
+      .select({ calendarToken: users.calendarToken })
+      .from(users)
+      .where(eq(users.id, actor.userId))
+      .limit(1);
+
+    let token = row?.calendarToken;
+    if (!token) {
+      token = randomToken(24);
+      await db
+        .update(users)
+        .set({ calendarToken: token, updatedAt: new Date() })
+        .where(eq(users.id, actor.userId));
+    }
+
+    const origin = new URL(c.req.url).origin;
+    return c.json({
+      token,
+      allEventsUrl: `${origin}/api/v1/events/calendar.ics?token=${encodeURIComponent(token)}&scope=all`,
+      myEventsUrl: `${origin}/api/v1/events/calendar.ics?token=${encodeURIComponent(token)}&scope=registered`,
+    });
+  });
+
+  app.post("/api/v1/members/me/calendar-token/rotate", async (c) => {
+    const auth = requireAuth(c);
+    if ("error" in auth) return auth.error;
+    const { actor } = auth;
+
+    const token = randomToken(24);
+    await db
+      .update(users)
+      .set({ calendarToken: token, updatedAt: new Date() })
+      .where(eq(users.id, actor.userId));
+
+    const origin = new URL(c.req.url).origin;
+    return c.json({
+      token,
+      allEventsUrl: `${origin}/api/v1/events/calendar.ics?token=${encodeURIComponent(token)}&scope=all`,
+      myEventsUrl: `${origin}/api/v1/events/calendar.ics?token=${encodeURIComponent(token)}&scope=registered`,
+    });
   });
 
   app.patch("/api/v1/members/me", async (c) => {
@@ -603,6 +657,8 @@ export function registerMemberRoutes(app: Hono<AppEnv>, deps: { db: Database }) 
         priceCents: data.priceCents,
         billingInterval: data.billingInterval,
         fixedExpiresAt: data.fixedExpiresAt ? new Date(data.fixedExpiresAt) : null,
+        availableFrom: data.availableFrom ? new Date(data.availableFrom) : null,
+        availableUntil: data.availableUntil ? new Date(data.availableUntil) : null,
         stripePriceId: data.stripePriceId ?? null,
         active: data.active,
       })
@@ -639,6 +695,12 @@ export function registerMemberRoutes(app: Hono<AppEnv>, deps: { db: Database }) 
     if (data.billingInterval !== undefined) patch.billingInterval = data.billingInterval;
     if (data.fixedExpiresAt !== undefined) {
       patch.fixedExpiresAt = data.fixedExpiresAt ? new Date(data.fixedExpiresAt) : null;
+    }
+    if (data.availableFrom !== undefined) {
+      patch.availableFrom = data.availableFrom ? new Date(data.availableFrom) : null;
+    }
+    if (data.availableUntil !== undefined) {
+      patch.availableUntil = data.availableUntil ? new Date(data.availableUntil) : null;
     }
     if (data.stripePriceId !== undefined) patch.stripePriceId = data.stripePriceId;
     if (data.active !== undefined) patch.active = data.active;

@@ -8,6 +8,9 @@ import type { SlackSender, SlackWebhookPayload } from "../src/lib/slack.js";
 import { bytesToBase64Url } from "../src/lib/crypto.js";
 import { createEmailSender, parseEmailAddress } from "../src/lib/email.js";
 import { computeMembershipExpiry } from "../src/modules/billing/routes.js";
+import { checkPageVisibility } from "../src/lib/page-visibility.js";
+import type { Database } from "../src/db/index.js";
+import type { AppConfig } from "../src/config.js";
 
 function cborUint(major: number, n: number): Uint8Array {
   const m = major << 5;
@@ -64,6 +67,8 @@ function extractCookieHeader(res: Response): string {
 
 describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
   let built: BuiltApp;
+  let testDb: Database;
+  let testConfig: AppConfig;
   const sentSlackMessages: Array<{ webhookUrl: string; payload: SlackWebhookPayload }> = [];
   const mockSlackSender: SlackSender = {
     async send(webhookUrl, payload) {
@@ -102,6 +107,7 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
 
   beforeAll(async () => {
     const { client, db } = createNodeDb(":memory:");
+    testDb = db;
     await runMigrationsOnDb(db);
     await seedDemoClubOnDb(db);
 
@@ -115,6 +121,7 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
       ENABLE_DEV_INBOX: "true",
       SERVE_DEMO_SITE: "false",
     });
+    testConfig = config;
 
     built = createClubRosterApp({
       db,
@@ -165,7 +172,24 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
     expect(openapi.statusCode).toBe(200);
     expect(openapi.json().openapi).toBe("3.1.0");
 
-    const ics = await inject({ method: "GET", url: "/api/v1/events/calendar.ics" });
+    // By default, unauthenticated .ics calendar feed respects logged-out privacy (401)
+    const anonIcs = await inject({ method: "GET", url: "/api/v1/events/calendar.ics" });
+    expect(anonIcs.statusCode).toBe(401);
+
+    // Authenticated member gets a personal tokenized .ics feed
+    const member = await signInAs("maya.chen@example.com");
+    const calTokenRes = await inject({
+      method: "GET",
+      url: "/api/v1/members/me/calendar-token",
+      headers: { cookie: member.cookie },
+    });
+    expect(calTokenRes.statusCode).toBe(200);
+    const calToken = calTokenRes.json().token as string;
+
+    const ics = await inject({
+      method: "GET",
+      url: `/api/v1/events/calendar.ics?token=${encodeURIComponent(calToken)}&scope=all`,
+    });
     expect(ics.statusCode).toBe(200);
     expect(ics.body).toContain("BEGIN:VCALENDAR");
     expect(ics.body).toContain("Masters Swim");
@@ -1233,6 +1257,75 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
     expect(postSwimSlack.json().slack.channels).toEqual(["#general"]);
     expect(sentSlackMessages).toHaveLength(1);
     expect(sentSlackMessages[0].webhookUrl).toBe(generalWebhook);
+
+    // 9. Members Area community buttons (Slack invite + Strava club) gated to active members/coaches/admins
+    const slackInvite = "https://join.slack.com/t/demo-club/shared_invite/zt-secret123";
+    const stravaUrl = "https://www.strava.com/clubs/DemoTriClub";
+    const saveCommunity = await inject({
+      method: "PATCH",
+      url: "/api/v1/admin/settings",
+      headers: { cookie: admin.cookie },
+      payload: {
+        memberCommunityLinks: {
+          slackEnabled: true,
+          slackInviteUrl: slackInvite,
+          stravaEnabled: true,
+          stravaClubUrl: stravaUrl,
+        },
+      },
+    });
+    expect(saveCommunity.statusCode).toBe(200);
+
+    // Signed-out visitors must NOT see Slack invite or Strava community links
+    const anonSettings = await inject({ method: "GET", url: "/api/v1/settings" });
+    expect(anonSettings.json().settings.memberCommunityLinks).toBeUndefined();
+    expect(anonSettings.body).not.toContain("zt-secret123");
+
+    // Expired members must NOT see the Slack invite link
+    const expiredMember = await signInAs("owen.kim@example.com");
+    const expiredSettings = await inject({
+      method: "GET",
+      url: "/api/v1/settings",
+      headers: { cookie: expiredMember.cookie },
+    });
+    expect(expiredSettings.json().settings.memberCommunityLinks).toBeUndefined();
+    expect(expiredSettings.body).not.toContain("zt-secret123");
+
+    // Active members receive both enabled links
+    const activeMember = await signInAs("maya.chen@example.com");
+    const activeSettings = await inject({
+      method: "GET",
+      url: "/api/v1/settings",
+      headers: { cookie: activeMember.cookie },
+    });
+    expect(activeSettings.json().settings.memberCommunityLinks).toEqual({
+      slackInviteUrl: slackInvite,
+      stravaClubUrl: stravaUrl,
+    });
+
+    // Disabling Slack hides only Slack while keeping Strava active
+    await inject({
+      method: "PATCH",
+      url: "/api/v1/admin/settings",
+      headers: { cookie: admin.cookie },
+      payload: {
+        memberCommunityLinks: {
+          slackEnabled: false,
+          slackInviteUrl: slackInvite,
+          stravaEnabled: true,
+          stravaClubUrl: stravaUrl,
+        },
+      },
+    });
+    const stravaOnlySettings = await inject({
+      method: "GET",
+      url: "/api/v1/settings",
+      headers: { cookie: activeMember.cookie },
+    });
+    expect(stravaOnlySettings.json().settings.memberCommunityLinks).toEqual({
+      slackInviteUrl: null,
+      stravaClubUrl: stravaUrl,
+    });
   });
 
   it("supports multiple admins (with last-admin safeguard) and custom club roles / board positions with dynamic contact routing", async () => {
@@ -1370,5 +1463,211 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
       payload: { role: "member" },
     });
     expect(demoteMaya.statusCode).toBe(200);
+  });
+
+  it("enforces granular privacy controls, tokenized iCal scopes/rotation, page visibility rules, Early Bird sale windows, and test emails", async () => {
+    const admin = await signInAs("admin@thedemoclub.org");
+    const active = await signInAs("maya.chen@example.com");
+    const expired = await signInAs("owen.kim@example.com");
+
+    // 1. Tokenized iCal rotation & scope=registered
+    const tok1Res = await inject({
+      method: "GET",
+      url: "/api/v1/members/me/calendar-token",
+      headers: { cookie: active.cookie },
+    });
+    const oldToken = tok1Res.json().token as string;
+
+    const regFeed = await inject({
+      method: "GET",
+      url: `/api/v1/events/calendar.ics?token=${encodeURIComponent(oldToken)}&scope=registered`,
+    });
+    expect(regFeed.statusCode).toBe(200);
+    expect(regFeed.body).toContain("BEGIN:VCALENDAR");
+
+    const rotRes = await inject({
+      method: "POST",
+      url: "/api/v1/members/me/calendar-token/rotate",
+      headers: { cookie: active.cookie },
+    });
+    expect(rotRes.statusCode).toBe(200);
+    expect(rotRes.json().token).not.toBe(oldToken);
+
+    const oldTokCheck = await inject({
+      method: "GET",
+      url: `/api/v1/events/calendar.ics?token=${encodeURIComponent(oldToken)}`,
+    });
+    expect(oldTokCheck.statusCode).toBe(401);
+
+    // 2. Granular Privacy Controls enforced across /events, /calendar.ics, and /announcements
+    const hideAll = await inject({
+      method: "PATCH",
+      url: "/api/v1/admin/settings",
+      headers: { cookie: admin.cookie },
+      payload: {
+        privacy: {
+          publicShowEventsList: false,
+          publicShowEventTime: false,
+          publicShowEventLocation: false,
+          publicShowEventDescription: false,
+          publicShowEventRoster: false,
+          publicShowAnnouncementTitles: false,
+          publicShowAnnouncementBodies: false,
+        },
+      },
+    });
+    expect(hideAll.statusCode).toBe(200);
+
+    const anonHiddenEv = await inject({ method: "GET", url: "/api/v1/events" });
+    expect(anonHiddenEv.json().events).toEqual([]);
+    expect(anonHiddenEv.json().eventsHidden).toBe(true);
+
+    const anonHiddenAnn = await inject({ method: "GET", url: "/api/v1/comms/announcements" });
+    expect(anonHiddenAnn.json().announcements).toEqual([]);
+    expect(anonHiddenAnn.json().announcementsHidden).toBe(true);
+
+    // Open time + announcements publicly (while still hiding location!) -> public iCal works with LOCATION omitted
+    const openTimeOnly = await inject({
+      method: "PATCH",
+      url: "/api/v1/admin/settings",
+      headers: { cookie: admin.cookie },
+      payload: {
+        privacy: {
+          publicShowEventsList: true,
+          publicShowEventTime: true,
+          publicShowEventLocation: false,
+          publicShowEventDescription: true,
+          publicShowEventRoster: false,
+          publicShowAnnouncementTitles: true,
+          publicShowAnnouncementBodies: true,
+        },
+      },
+    });
+    expect(openTimeOnly.statusCode).toBe(200);
+
+    const pubEvents = await inject({ method: "GET", url: "/api/v1/events" });
+    expect(pubEvents.json().events.length).toBeGreaterThan(0);
+    expect(pubEvents.json().events[0].startsAt).toBeTruthy();
+    expect(pubEvents.json().events[0].location).toBeNull();
+
+    const pubIcs = await inject({ method: "GET", url: "/api/v1/events/calendar.ics" });
+    expect(pubIcs.statusCode).toBe(200);
+    expect(pubIcs.body).toContain("DTSTART:");
+    expect(pubIcs.body).not.toContain("LOCATION:");
+
+    const pubAnn = await inject({ method: "GET", url: "/api/v1/comms/announcements" });
+    expect(pubAnn.json().announcements[0].bodyHidden).toBe(false);
+    expect(pubAnn.json().announcements[0].bodyHtml).toBeTruthy();
+
+    // Restore default privacy
+    await inject({
+      method: "PATCH",
+      url: "/api/v1/admin/settings",
+      headers: { cookie: admin.cookie },
+      payload: {
+        privacy: {
+          publicShowEventsList: true,
+          publicShowEventTime: false,
+          publicShowEventLocation: false,
+          publicShowEventDescription: true,
+          publicShowEventRoster: false,
+          publicShowAnnouncementTitles: true,
+          publicShowAnnouncementBodies: false,
+        },
+      },
+    });
+
+    // 3. Page-Level Visibility Rules enforced at edge router
+    await inject({
+      method: "PATCH",
+      url: "/api/v1/admin/settings",
+      headers: { cookie: admin.cookie },
+      payload: {
+        pageVisibilityRules: [{ path: "/kit.html", access: "active_member" }],
+      },
+    });
+
+    const anonGate = await checkPageVisibility(
+      new Request("http://localhost:3000/kit.html"),
+      testDb,
+      testConfig,
+    );
+    expect(anonGate?.status).toBe(401);
+
+    const expiredGate = await checkPageVisibility(
+      new Request("http://localhost:3000/kit.html", { headers: { cookie: expired.cookie } }),
+      testDb,
+      testConfig,
+    );
+    expect(expiredGate?.status).toBe(403);
+
+    const activePass = await checkPageVisibility(
+      new Request("http://localhost:3000/kit.html", { headers: { cookie: active.cookie } }),
+      testDb,
+      testConfig,
+    );
+    expect(activePass).toBeNull();
+
+    // 4. Early Bird Sale Window Dates hide closed tiers and reject expired checkout attempts
+    const pastStart = new Date(Date.now() - 1000 * 60 * 60 * 24 * 60).toISOString();
+    const pastEnd = new Date(Date.now() - 1000 * 60 * 60 * 24 * 10).toISOString();
+    const closedTierRes = await inject({
+      method: "POST",
+      url: "/api/v1/admin/member-types",
+      headers: { cookie: admin.cookie },
+      payload: {
+        slug: "expired-early-bird",
+        name: "Closed Early Bird",
+        priceCents: 6500,
+        billingInterval: "year",
+        availableFrom: pastStart,
+        availableUntil: pastEnd,
+      },
+    });
+    expect(closedTierRes.statusCode).toBe(201);
+    const closedTierId = closedTierRes.json().memberType.id as string;
+
+    const publicTypes = await inject({ method: "GET", url: "/api/v1/members/types" });
+    expect(
+      publicTypes.json().memberTypes.some((t: { slug: string }) => t.slug === "expired-early-bird"),
+    ).toBe(false);
+
+    const joinClosed = await inject({
+      method: "POST",
+      url: "/api/v1/billing/join",
+      payload: {
+        email: "late@example.com",
+        firstName: "Late",
+        lastName: "Joiner",
+        memberTypeSlug: "expired-early-bird",
+        waiverAccepted: true,
+      },
+    });
+    expect(joinClosed.statusCode).toBe(400);
+
+    await inject({
+      method: "DELETE",
+      url: `/api/v1/admin/member-types/${closedTierId}`,
+      headers: { cookie: admin.cookie },
+    });
+
+    // 5. Send Test Email to Me
+    built.emailSender.clearMemory();
+    const testMailRes = await inject({
+      method: "POST",
+      url: "/api/v1/comms/announcements/test",
+      headers: { cookie: admin.cookie },
+      payload: {
+        subject: "Spring Kickoff Newsletter",
+        bodyMarkdown: "## Welcome!\n\nSee you at **Masters Swim**.",
+      },
+    });
+    expect(testMailRes.statusCode).toBe(200);
+    expect(testMailRes.json().sentTo).toBe("admin@thedemoclub.org");
+    expect(
+      built.emailSender
+        .getSentMemory()
+        .some((m) => m.to === "admin@thedemoclub.org" && m.subject.includes("[Test]")),
+    ).toBe(true);
   });
 });

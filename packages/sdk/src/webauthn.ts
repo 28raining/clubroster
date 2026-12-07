@@ -34,6 +34,22 @@ export function isPasskeySupported(): boolean {
   );
 }
 
+/**
+ * Checks whether a real platform authenticator (Touch ID / Face ID / Windows Hello)
+ * is available in the current browser context, avoiding hangs in embedded webviews.
+ */
+export async function isPlatformPasskeyAvailable(): Promise<boolean> {
+  if (!isPasskeySupported()) return false;
+  try {
+    if (typeof window.PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable !== "function") {
+      return false;
+    }
+    return await window.PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
+  } catch {
+    return false;
+  }
+}
+
 function base64UrlToBuffer(base64url: string): ArrayBuffer {
   const padded = base64url.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (base64url.length % 4)) % 4);
   const binary = atob(padded);
@@ -53,7 +69,10 @@ function bufferToBase64Url(input: ArrayBuffer | Uint8Array): string {
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
 }
 
-export async function createPasskeyCredential(optionsJSON: PasskeyCreationOptionsJSON): Promise<Record<string, unknown>> {
+export async function createPasskeyCredential(
+  optionsJSON: PasskeyCreationOptionsJSON,
+  signal?: AbortSignal,
+): Promise<Record<string, unknown>> {
   if (!isPasskeySupported()) {
     throw new Error("Passkeys are not supported in this browser.");
   }
@@ -67,7 +86,7 @@ export async function createPasskeyCredential(optionsJSON: PasskeyCreationOption
       displayName: optionsJSON.user.displayName,
     },
     pubKeyCredParams: optionsJSON.pubKeyCredParams,
-    timeout: optionsJSON.timeout,
+    timeout: Math.min(optionsJSON.timeout ?? 45000, 45000),
     authenticatorSelection: optionsJSON.authenticatorSelection,
     attestation: optionsJSON.attestation,
     excludeCredentials: optionsJSON.excludeCredentials?.map((c) => ({
@@ -79,11 +98,16 @@ export async function createPasskeyCredential(optionsJSON: PasskeyCreationOption
 
   let credential: Credential | null;
   try {
-    credential = await navigator.credentials.create({ publicKey });
+    credential = await navigator.credentials.create({ publicKey, ...(signal ? { signal } : {}) });
   } catch (err) {
     const domErr = err as DOMException;
-    if (domErr?.name === "NotAllowedError") {
+    if (domErr?.name === "AbortError") {
       throw new Error("Passkey setup was canceled.");
+    }
+    if (domErr?.name === "NotAllowedError") {
+      throw new Error(
+        "Passkey setup was canceled or timed out. Try in Safari or Chrome if your current window doesn't support passkeys.",
+      );
     }
     if (domErr?.name === "InvalidStateError") {
       throw new Error("This device already has a passkey saved for your account.");
@@ -114,14 +138,17 @@ export async function createPasskeyCredential(optionsJSON: PasskeyCreationOption
   };
 }
 
-export async function getPasskeyAssertion(optionsJSON: PasskeyRequestOptionsJSON): Promise<Record<string, unknown>> {
+export async function getPasskeyAssertion(
+  optionsJSON: PasskeyRequestOptionsJSON,
+  signal?: AbortSignal,
+): Promise<Record<string, unknown>> {
   if (!isPasskeySupported()) {
     throw new Error("Passkeys are not supported in this browser.");
   }
 
   const publicKey: PublicKeyCredentialRequestOptions = {
     challenge: base64UrlToBuffer(optionsJSON.challenge),
-    timeout: optionsJSON.timeout,
+    timeout: Math.min(optionsJSON.timeout ?? 45000, 45000),
     rpId: optionsJSON.rpId,
     userVerification: optionsJSON.userVerification,
     allowCredentials: optionsJSON.allowCredentials?.map((c) => ({
@@ -133,11 +160,16 @@ export async function getPasskeyAssertion(optionsJSON: PasskeyRequestOptionsJSON
 
   let credential: Credential | null;
   try {
-    credential = await navigator.credentials.get({ publicKey });
+    credential = await navigator.credentials.get({ publicKey, ...(signal ? { signal } : {}) });
   } catch (err) {
     const domErr = err as DOMException;
+    if (domErr?.name === "AbortError") {
+      throw new Error("Passkey sign-in was canceled.");
+    }
     if (domErr?.name === "NotAllowedError") {
-      throw new Error("Passkey sign-in was canceled. You can try again or sign in with an email link.");
+      throw new Error(
+        "Passkey sign-in was canceled or timed out. Try in Safari or Chrome, or sign in with an email link.",
+      );
     }
     throw new Error(domErr?.message || "Could not sign in with passkey.");
   }

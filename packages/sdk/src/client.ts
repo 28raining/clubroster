@@ -2,6 +2,7 @@ import {
   createPasskeyCredential,
   getPasskeyAssertion,
   isPasskeySupported,
+  isPlatformPasskeyAvailable,
   type PasskeyCreationOptionsJSON,
   type PasskeyRequestOptionsJSON,
 } from "./webauthn.js";
@@ -39,8 +40,15 @@ export interface ClubEvent {
   confirmedCount: number | null;
   waitlistedCount: number | null;
   spotsRemaining: number | null;
+  descriptionHidden?: boolean;
   detailsHidden?: boolean;
   myRegistration: { id: string; status: string; paymentStatus: string } | null;
+}
+
+export interface CalendarSubscriptionInfo {
+  token: string;
+  allEventsUrl: string;
+  myEventsUrl: string;
 }
 
 export interface MemberType {
@@ -60,6 +68,10 @@ export interface ClubPublicSettings {
   waiverText: string;
   customProfileFields: Array<{ key: string; label: string; placeholder?: string; required?: boolean }>;
   contactRecipients: Array<{ id: string; label: string }>;
+  memberCommunityLinks?: {
+    slackInviteUrl: string | null;
+    stravaClubUrl: string | null;
+  };
   donationsEnabled: boolean;
   donationSuggestedAmountsCents: number[];
   donationNote: string;
@@ -120,6 +132,7 @@ export class ClubRosterClient {
 
   notifyAuthChange(): void {
     this.cachedAuth = null;
+    this.cachedSettings = null;
     for (const cb of this.listeners) cb();
   }
 
@@ -179,12 +192,16 @@ export class ClubRosterClient {
     return isPasskeySupported();
   }
 
+  async isPlatformPasskeyAvailable(): Promise<boolean> {
+    return isPlatformPasskeyAvailable();
+  }
+
   async listPasskeys(): Promise<PasskeyItem[]> {
     const data = await this.request<{ passkeys: PasskeyItem[] }>("/api/v1/auth/passkeys");
     return data.passkeys;
   }
 
-  async registerPasskey(deviceName?: string): Promise<PasskeyItem> {
+  async registerPasskey(deviceName?: string, signal?: AbortSignal): Promise<PasskeyItem> {
     const { challengeId, options } = await this.request<{
       challengeId: string;
       options: PasskeyCreationOptionsJSON;
@@ -192,7 +209,7 @@ export class ClubRosterClient {
       method: "POST",
       body: JSON.stringify({}),
     });
-    const response = await createPasskeyCredential(options);
+    const response = await createPasskeyCredential(options, signal);
     const data = await this.request<{ ok: boolean; passkey: PasskeyItem }>(
       "/api/v1/auth/passkeys/register/verify",
       {
@@ -209,7 +226,7 @@ export class ClubRosterClient {
     });
   }
 
-  async loginWithPasskey(email?: string) {
+  async loginWithPasskey(email?: string, signal?: AbortSignal) {
     const { challengeId, options } = await this.request<{
       challengeId: string;
       options: PasskeyRequestOptionsJSON;
@@ -217,7 +234,7 @@ export class ClubRosterClient {
       method: "POST",
       body: JSON.stringify(email ? { email } : {}),
     });
-    const response = await getPasskeyAssertion(options);
+    const response = await getPasskeyAssertion(options, signal);
     const result = await this.request<{ ok: boolean; user: ClubUser }>(
       "/api/v1/auth/passkeys/login/verify",
       {
@@ -230,9 +247,23 @@ export class ClubRosterClient {
   }
 
   async listEvents(category?: string): Promise<ClubEvent[]> {
-    const qs = category ? `?category=${encodeURIComponent(category)}` : "";
-    const data = await this.request<{ events: ClubEvent[] }>(`/api/v1/events${qs}`);
+    const data = await this.listEventsWithMeta(category);
     return data.events;
+  }
+
+  async listEventsWithMeta(category?: string): Promise<{ events: ClubEvent[]; eventsHidden?: boolean }> {
+    const qs = category ? `?category=${encodeURIComponent(category)}` : "";
+    return this.request<{ events: ClubEvent[]; eventsHidden?: boolean }>(`/api/v1/events${qs}`);
+  }
+
+  async getCalendarSubscription(): Promise<CalendarSubscriptionInfo> {
+    return this.request<CalendarSubscriptionInfo>("/api/v1/members/me/calendar-token");
+  }
+
+  async rotateCalendarSubscription(): Promise<CalendarSubscriptionInfo> {
+    return this.request<CalendarSubscriptionInfo>("/api/v1/members/me/calendar-token/rotate", {
+      method: "POST",
+    });
   }
 
   async registerEvent(eventId: string) {
@@ -334,10 +365,17 @@ export class ClubRosterClient {
   }
 
   async listAnnouncements(): Promise<AnnouncementItem[]> {
-    const data = await this.request<{ announcements: AnnouncementItem[] }>(
+    const data = await this.listAnnouncementsWithMeta();
+    return data.announcements;
+  }
+
+  async listAnnouncementsWithMeta(): Promise<{
+    announcements: AnnouncementItem[];
+    announcementsHidden?: boolean;
+  }> {
+    return this.request<{ announcements: AnnouncementItem[]; announcementsHidden?: boolean }>(
       "/api/v1/comms/announcements",
     );
-    return data.announcements;
   }
 
   async listMailingLists(): Promise<MailingListItem[]> {
