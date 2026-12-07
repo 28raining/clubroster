@@ -78,6 +78,23 @@ const BASE_STYLES = `
   .cr-alert { padding: 10px 12px; border-radius: 8px; font-size: 13px; margin-top: 10px; }
   .cr-alert-error { background: #fef2f2; color: #991b1b; border: 1px solid #fecaca; }
   .cr-alert-ok { background: #f0fdf4; color: #166534; border: 1px solid #bbf7d0; }
+  .cr-cat-pill-btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    border-radius: 999px; padding: 6px 14px; font-weight: 600; font-size: 13px;
+    line-height: 1.2; cursor: pointer; border: 1.5px solid var(--cr-pill-color, #0284c7);
+    transition: background-color 0.15s ease, color 0.15s ease, opacity 0.15s ease, transform 0.1s ease;
+  }
+  .cr-cat-pill-btn[aria-pressed="true"] {
+    background: var(--cr-pill-color, #0284c7);
+    color: #ffffff;
+  }
+  .cr-cat-pill-btn[aria-pressed="false"] {
+    background: transparent;
+    color: var(--cr-pill-color, #0284c7);
+    opacity: 0.78;
+  }
+  .cr-cat-pill-btn:hover { opacity: 1; }
+  .cr-cat-pill-btn:active { transform: scale(0.98); }
   .cr-toggle-group {
     display: inline-flex; border: 1px solid var(--cr-border, #cbd5e1);
     border-radius: 8px; overflow: hidden; background: #fff;
@@ -652,18 +669,41 @@ class CrAuthElement extends HTMLElement {
   }
 }
 
-const FALLBACK_CALENDAR_CATEGORIES = [
-  { slug: "swim", label: "Swim" },
-  { slug: "bike", label: "Bike" },
-  { slug: "run", label: "Run" },
-  { slug: "clinic", label: "Clinic" },
+const DEFAULT_CATEGORY_COLORS: Record<string, string> = {
+  swim: "#0284c7",
+  bike: "#15803d",
+  run: "#ea580c",
+  clinic: "#7c3aed",
+  social: "#db2777",
+  race: "#dc2626",
+  volunteer: "#0d9488",
+  board: "#475569",
+  program: "#4f46e5",
+  other: "#475569",
+};
+
+function sanitizeHexColor(raw?: string | null): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  return /^#[0-9a-fA-F]{3,8}$/.test(trimmed) ? trimmed : null;
+}
+
+function resolveCategoryColor(slug: string, customColor?: string | null): string {
+  return sanitizeHexColor(customColor) ?? DEFAULT_CATEGORY_COLORS[slug] ?? "#0284c7";
+}
+
+const FALLBACK_CALENDAR_CATEGORIES: Array<{ slug: string; label: string; color: string }> = [
+  { slug: "swim", label: "Swim", color: DEFAULT_CATEGORY_COLORS.swim },
+  { slug: "bike", label: "Bike", color: DEFAULT_CATEGORY_COLORS.bike },
+  { slug: "run", label: "Run", color: DEFAULT_CATEGORY_COLORS.run },
+  { slug: "clinic", label: "Clinic", color: DEFAULT_CATEGORY_COLORS.clinic },
 ];
 
 /** <cr-calendar category="swim" categories="swim,bike,run,social" limit="10" filters="true" grid="true"> — Workout calendar & monthly grid */
 class CrCalendarElement extends HTMLElement {
   private unsub?: () => void;
   private fixedCategory = "";
-  private availableCategories: Array<{ slug: string; label: string }> = [...FALLBACK_CALENDAR_CATEGORIES];
+  private availableCategories: Array<{ slug: string; label: string; color: string }> = [...FALLBACK_CALENDAR_CATEGORIES];
   private selectedCategories = new Set<string>(FALLBACK_CALENDAR_CATEGORIES.map((c) => c.slug));
   private categoriesInitialized = false;
   private showMineOnly = false;
@@ -694,13 +734,22 @@ class CrCalendarElement extends HTMLElement {
     await this.loadData();
   }
 
-  private resolveCategories(settings: ClubPublicSettings | null, events: ClubEvent[]): Array<{ slug: string; label: string }> {
-    const labelBySlug = new Map<string, string>();
+  private resolveCategories(
+    settings: ClubPublicSettings | null,
+    events: ClubEvent[],
+  ): Array<{ slug: string; label: string; color: string }> {
+    const metaBySlug = new Map<string, { label: string; color: string }>();
     for (const c of settings?.eventCategories ?? FALLBACK_CALENDAR_CATEGORIES) {
-      labelBySlug.set(c.slug, c.label);
+      metaBySlug.set(c.slug, {
+        label: c.label,
+        color: resolveCategoryColor(c.slug, "color" in c ? c.color : undefined),
+      });
     }
-    const formatLabel = (slug: string) =>
-      labelBySlug.get(slug) ?? slug.charAt(0).toUpperCase() + slug.slice(1);
+    const formatMeta = (slug: string) =>
+      metaBySlug.get(slug) ?? {
+        label: slug.charAt(0).toUpperCase() + slug.slice(1),
+        color: resolveCategoryColor(slug),
+      };
 
     const explicitAttr = (this.getAttribute("categories") ?? "").trim();
     if (explicitAttr) {
@@ -708,27 +757,35 @@ class CrCalendarElement extends HTMLElement {
         .split(",")
         .map((c) => c.trim().toLowerCase())
         .filter(Boolean)
-        .map((slug) => ({ slug, label: formatLabel(slug) }));
+        .map((slug) => ({ slug, ...formatMeta(slug) }));
     }
 
     const eventCats = new Set(events.map((e) => e.category));
     if (eventCats.size === 0) {
       return (settings?.eventCategories ?? FALLBACK_CALENDAR_CATEGORIES)
         .slice(0, 6)
-        .map((c) => ({ slug: c.slug, label: c.label }));
+        .map((c) => ({
+          slug: c.slug,
+          label: c.label,
+          color: resolveCategoryColor(c.slug, "color" in c ? c.color : undefined),
+        }));
     }
 
-    const ordered: Array<{ slug: string; label: string }> = [];
+    const ordered: Array<{ slug: string; label: string; color: string }> = [];
     const seen = new Set<string>();
     for (const c of settings?.eventCategories ?? FALLBACK_CALENDAR_CATEGORIES) {
       if (eventCats.has(c.slug)) {
-        ordered.push({ slug: c.slug, label: c.label });
+        ordered.push({
+          slug: c.slug,
+          label: c.label,
+          color: resolveCategoryColor(c.slug, "color" in c ? c.color : undefined),
+        });
         seen.add(c.slug);
       }
     }
     for (const slug of eventCats) {
       if (!seen.has(slug)) {
-        ordered.push({ slug, label: formatLabel(slug) });
+        ordered.push({ slug, ...formatMeta(slug) });
         seen.add(slug);
       }
     }
@@ -866,17 +923,14 @@ class CrCalendarElement extends HTMLElement {
         <div style="display:flex;gap:6px;flex-wrap:wrap;" role="group" aria-label="Filter session types">
           ${this.availableCategories
             .map((cat) => {
-              const catChipClass = categoryClass(cat.slug);
               return `
               <button
                 type="button"
                 data-cat="${escapeHtml(cat.slug)}"
                 aria-pressed="true"
-                class="cr-btn"
-                style="padding:6px 12px;font-size:13px;"
-              >
-                <span class="cr-badge ${catChipClass}" style="padding:1px 6px;">${escapeHtml(cat.label)}</span>
-              </button>
+                class="cr-cat-pill-btn"
+                style="--cr-pill-color:${escapeHtml(cat.color)};"
+              >${escapeHtml(cat.label)}</button>
             `;
             })
             .join("")}
@@ -972,9 +1026,6 @@ class CrCalendarElement extends HTMLElement {
         const cat = btn.getAttribute("data-cat") ?? "";
         const isSelected = this.selectedCategories.has(cat);
         btn.setAttribute("aria-pressed", String(isSelected));
-        btn.className = `cr-btn ${isSelected ? "" : "cr-btn-outline"}`.trim();
-        btn.style.borderColor = isSelected ? "" : "#e2e8f0";
-        btn.style.opacity = isSelected ? "" : "0.65";
       });
 
       const allBtn = this.querySelector<HTMLButtonElement>('[data-scope="all"]');
