@@ -12,9 +12,9 @@ import { OutroScene } from "./scenes/OutroScene";
 export const DEMO_FPS = 30;
 const TRANSITION_FRAMES = 15;
 
-// 7 scenes minus 6 overlapping 15-frame fade transitions = 1280 frames (~42.7s at 30fps)
+// 7 scenes minus 6 overlapping 15-frame fade transitions = 1350 frames (45.0s at 30fps)
 export const DEMO_DURATION_FRAMES =
-  130 + 210 + 190 + 200 + 330 + 165 + 145 - 6 * TRANSITION_FRAMES;
+  130 + 255 + 205 + 200 + 330 + 175 + 145 - 6 * TRANSITION_FRAMES;
 
 export const ClubRosterDemo: React.FC = () => {
   return (
@@ -26,14 +26,14 @@ export const ClubRosterDemo: React.FC = () => {
         presentation={fade()}
         timing={linearTiming({ durationInFrames: TRANSITION_FRAMES })}
       />
-      <TransitionSeries.Sequence durationInFrames={210}>
+      <TransitionSeries.Sequence durationInFrames={255}>
         <CalendarScene />
       </TransitionSeries.Sequence>
       <TransitionSeries.Transition
         presentation={fade()}
         timing={linearTiming({ durationInFrames: TRANSITION_FRAMES })}
       />
-      <TransitionSeries.Sequence durationInFrames={190}>
+      <TransitionSeries.Sequence durationInFrames={205}>
         <CoachScene />
       </TransitionSeries.Sequence>
       <TransitionSeries.Transition
@@ -54,7 +54,7 @@ export const ClubRosterDemo: React.FC = () => {
         presentation={fade()}
         timing={linearTiming({ durationInFrames: TRANSITION_FRAMES })}
       />
-      <TransitionSeries.Sequence durationInFrames={165}>
+      <TransitionSeries.Sequence durationInFrames={175}>
         <DeployScene />
       </TransitionSeries.Sequence>
       <TransitionSeries.Transition
