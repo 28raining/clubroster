@@ -23,7 +23,9 @@
     "CLUB_NAME": "Your Club Name",
     "CLUB_SHORT_NAME": "YCN",
     "CLUB_DOMAIN": "yourclub.org",
-    "EMAIL_PROVIDER": "cloudflare",
+    // Default $0/month setup: Cloudflare Workers Free + D1 Free + Resend Free (3,000 emails/mo, up to 100/day).
+    // For larger clubs (>100 emails in a single day) or all-in-one billing, switch to "cloudflare" on Workers Paid ($5/mo).
+    "EMAIL_PROVIDER": "resend",
     "EMAIL_FROM": "Your Club Name <noreply@yourclub.org>",
     "EMAIL_REPLY_TO": "board@yourclub.org",
     "DEMO_MODE": "false",
@@ -39,11 +41,11 @@
       "database_id": "YOUR_D1_DATABASE_ID",
       "migrations_dir": "node_modules/clubroster/migrations"
     }
-  ],
-  // Cloudflare Email Sending binding (requires onboarding your domain via `wrangler email sending enable yourclub.org`)
-  "send_email": [
-    {
-      "name": "SEND_EMAIL"
-    }
   ]
+  // Optional: uncomment if switching EMAIL_PROVIDER to "cloudflare" on Workers Paid ($5/mo)
+  // "send_email": [
+  //   {
+  //     "name": "SEND_EMAIL"
+  //   }
+  // ]
 }

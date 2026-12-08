@@ -1,7 +1,7 @@
 # ClubRoster Deployment & New Club Setup Guide
 
 This guide covers both ways to host ClubRoster:
-- **Path A (Recommended — Serverless on Cloudflare Workers + D1):** Just **2 external accounts** (**Cloudflare $5/mo + Stripe**), zero Linux VMs to manage, plus a **$0/month Free Demo Club** mode.
+- **Path A (Recommended — Serverless on Cloudflare Workers Free + D1 Free):** Start completely free (**$0/month** on Cloudflare Free + Resend Free + Stripe pay-as-you-go), with a 1-line upgrade to **Cloudflare Paid ($5/month)** if your club sends >100 emails in a single day or wants all-in-one billing. Zero Linux VMs to manage.
 - **Path B (Self-Hosted Docker on Google Cloud / Hetzner / Any Linux VM):** Single lightweight Node + SQLite container (~100 MB RAM) with Caddy auto-HTTPS and nightly AES-256 encrypted backups.
 
 ---
@@ -49,7 +49,7 @@ npx wrangler d1 create myclub-db --update-config=false
 
 # 3. Store production secrets (recommended: keep them in GitHub Actions Secrets!)
 # Add CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, SESSION_SECRET, JWT_SECRET,
-# STRIPE_SECRET_KEY, and STRIPE_WEBHOOK_SECRET in your club repo's
+# RESEND_API_KEY, STRIPE_SECRET_KEY, and STRIPE_WEBHOOK_SECRET in your club repo's
 # Settings → Secrets and variables → Actions — the scaffolded deploy.yml syncs them
 # automatically via `wrangler secret bulk` on every deploy.
 # (Or push them manually from your laptop with `npx wrangler secret put <NAME>`.)
@@ -90,14 +90,18 @@ npx clubroster deploy
 
 ---
 
-### A3. Cloudflare Email Sending Setup
-1. **Workers Paid ($5/month)** includes **3,000 emails/month** to arbitrary recipients ($0.35 per 1,000 after) with automatic SPF/DKIM on your Cloudflare domain. *(Workers Free can also send to verified destination addresses once your domain is onboarded.)*
-2. Check & enable your sending domain:
-   ```bash
-   npx wrangler email sending list
-   npx wrangler email sending enable yourclub.org
-   ```
-3. During initial beta testing (before your domain is onboarded), you can leave `"ENABLE_DEV_INBOX": "true"` in `wrangler.jsonc` — ClubRoster persists every email to `/dev-inbox` before external delivery and falls back gracefully if Cloudflare Email Sending rejects an un-onboarded domain. Flip `"ENABLE_DEV_INBOX": "false"` before going live.
+### A3. Email Setup (Default Free Resend or Optional Cloudflare Email Sending)
+1. **Default ($0/month — Resend Free on Cloudflare Workers Free):**
+   - Sign up at https://resend.com (free tier includes **3,000 emails/month**, up to **100 emails/day**), verify your club's domain in Resend, and create an API key (`re_...`).
+   - Keep `"EMAIL_PROVIDER": "resend"` in `wrangler.jsonc` and save `RESEND_API_KEY` in your club repo's GitHub Actions Secrets (or run `npx wrangler secret put RESEND_API_KEY`).
+2. **Optional All-in-One Upgrade ($5/month — Cloudflare Email Sending on Workers Paid):**
+   - Ideal for larger clubs sending single-day announcements to **more than 100 members** (includes **3,000 emails/month** with no daily cap, `$0.35` per 1,000 after, and automatic SPF/DKIM on your Cloudflare domain).
+   - Switch `"EMAIL_PROVIDER": "cloudflare"`, uncomment `"send_email": [{ "name": "SEND_EMAIL" }]` in `wrangler.jsonc`, and enable your domain:
+     ```bash
+     npx wrangler email sending list
+     npx wrangler email sending enable yourclub.org
+     ```
+3. During initial beta testing (before your sending key or domain is ready), you can leave `"ENABLE_DEV_INBOX": "true"` in `wrangler.jsonc` — ClubRoster persists every email to `/dev-inbox` before external delivery and falls back gracefully with a clickable `/dev-inbox` link in the login modal if external sending isn't active yet. Flip `"ENABLE_DEV_INBOX": "false"` before going live.
 
 ---
 

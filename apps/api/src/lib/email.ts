@@ -200,7 +200,9 @@ export async function getEmailHealthStatus(
     provider: config.EMAIL_PROVIDER,
     emailFrom: config.EMAIL_FROM,
     devInboxEnabled,
-    hasRecentFallback: Boolean(stored.hasRecentFallback) && config.EMAIL_PROVIDER === "cloudflare",
+    hasRecentFallback:
+      Boolean(stored.hasRecentFallback) &&
+      (config.EMAIL_PROVIDER === "cloudflare" || config.EMAIL_PROVIDER === "resend"),
     recentFallbackCount: typeof stored.recentFallbackCount === "number" ? stored.recentFallbackCount : 0,
     lastFallbackAt: typeof stored.lastFallbackAt === "string" ? stored.lastFallbackAt : null,
     lastFallbackReason:
@@ -396,31 +398,44 @@ export function createEmailSender(
 
       if (config.EMAIL_PROVIDER === "resend") {
         await persistDevEmail(msg);
-        if (!config.RESEND_API_KEY) {
-          throw new Error("RESEND_API_KEY is required when EMAIL_PROVIDER=resend");
+        try {
+          if (!config.RESEND_API_KEY) {
+            throw new Error("RESEND_API_KEY is not set yet (add it in GitHub Actions Secrets or via wrangler secret put RESEND_API_KEY).");
+          }
+          const res = await fetch("https://api.resend.com/emails", {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${config.RESEND_API_KEY}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              from: config.EMAIL_FROM,
+              to: [msg.to],
+              subject: msg.subject,
+              html: msg.html,
+              text: msg.text,
+              reply_to: msg.replyTo ?? config.EMAIL_REPLY_TO,
+              headers: msg.headers,
+            }),
+          });
+          if (!res.ok) {
+            const errText = await res.text();
+            throw new Error(`Resend API error (${res.status}): ${errText}`);
+          }
+          const data = (await res.json()) as { id: string };
+          await recordEmailStatus({ ok: true });
+          return { messageId: data.id };
+        } catch (err) {
+          const diagnostic = err instanceof Error ? err.message : String(err);
+          if (shouldPersistDevInbox) {
+            console.warn(`[ClubRoster Email Fallback -> /dev-inbox] ${diagnostic}`);
+            await recordEmailStatus({ ok: false, fallbackReason: diagnostic });
+            const messageId = `dev_fallback_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+            memoryInbox.push({ ...msg, messageId, sentAt: new Date().toISOString() });
+            return { messageId, fallbackUsed: true, fallbackReason: diagnostic };
+          }
+          throw new Error(diagnostic);
         }
-        const res = await fetch("https://api.resend.com/emails", {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${config.RESEND_API_KEY}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            from: config.EMAIL_FROM,
-            to: [msg.to],
-            subject: msg.subject,
-            html: msg.html,
-            text: msg.text,
-            reply_to: msg.replyTo ?? config.EMAIL_REPLY_TO,
-            headers: msg.headers,
-          }),
-        });
-        if (!res.ok) {
-          const errText = await res.text();
-          throw new Error(`Resend API error (${res.status}): ${errText}`);
-        }
-        const data = (await res.json()) as { id: string };
-        return { messageId: data.id };
       }
 
       if (config.EMAIL_PROVIDER === "postmark") {

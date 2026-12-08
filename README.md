@@ -44,20 +44,20 @@ It will ask a few quick questions about your club (name, colors, sports, members
 
 The ClubRoster software itself is **free forever** (MIT open-source license). To put your club online, you sign up for external hosting, email, and payment services directly under your club's own name.
 
-For the **simplest, lowest-maintenance setup**, you only need **two accounts** — **Cloudflare (~$5/month)** and **Stripe** (standard credit card processing fees) — with no servers to maintain. If your club already uses other providers, every piece except Stripe is swappable:
+**Most clubs can run completely free ($0/month)** using **Cloudflare's free plan** for website hosting and database storage, paired with **Resend's free email plan** (3,000 emails/month, up to 100/day) and **Stripe** (standard credit card processing fees only when members pay). Larger clubs that send single-day announcements to more than 100 members can switch email to **Cloudflare's $5/month all-in-one plan** (3,000 emails/month with no daily cap):
 
-| What You Need | Simplest Option (Recommended) | Other Supported Options | What It Covers |
+| What You Need | Default Free Setup ($0/month) | All-in-One / Other Options | What It Covers |
 | :--- | :--- | :--- | :--- |
-| **Website & App Hosting** | **Cloudflare** *(included in $5/mo plan)* | Any cloud server (Google Cloud, Hetzner, DigitalOcean) | Runs your club's website, calendar, Coach Deck, and Admin Panel with automatic HTTPS security |
-| **Member Database** | **Cloudflare** *(included in $5/mo plan)* | Built-in local database on your own server | Stores your member roster, waivers, workouts, registrations, and announcements |
-| **Club Emails** | **Cloudflare** *(included: 3,000 emails/mo, $0.35 per 1,000 after)* | **Resend**, **Postmark**, or **Amazon SES / SMTP** | Sends sign-in codes, workout confirmations, and club announcements |
-| **Backups** | **Cloudflare** *(30-day recovery + free 10 GB backup storage)* | **Backblaze B2** or **AWS S3** (nightly encrypted backups) | Protects your club's records against accidental deletion or server loss |
+| **Website & App Hosting** | **Cloudflare Free** *($0/mo — 100,000 daily visits)* | Cloudflare $5/mo plan, or any cloud server (Google Cloud, Hetzner, DigitalOcean) | Runs your club's website, calendar, Coach Deck, and Admin Panel with automatic HTTPS security |
+| **Member Database** | **Cloudflare Free** *($0/mo — 5 GB storage)* | Built-in local database on your own server | Stores your member roster, waivers, workouts, registrations, and announcements |
+| **Club Emails** | **Resend Free** *($0/mo — 3,000/mo, up to 100/day)* | **Cloudflare** *(included in $5/mo plan: 3,000/mo, no daily cap, $0.35/1,000 after)*, **Postmark**, or **SMTP** | Sends sign-in codes, workout confirmations, and club announcements |
+| **Backups** | **Cloudflare Free** *(automated recovery + free 10 GB storage)* | **Backblaze B2** or **AWS S3** (nightly encrypted backups) | Protects your club's records against accidental deletion or server loss |
 | **Club Web Address (Domain)** | **Cloudflare** *(~$10/year for `yourclub.org`)* | Keep your current registrar (GoDaddy, Namecheap, Porkbun, etc.) | Gives your club its own web address and branded email sender |
 | **Credit Card Payments** | **Stripe** *(~2.9% + 30¢ per charge; nonprofit discounts available)* | — *(built natively for Stripe)* | Collects membership dues, paid clinics, promo codes, receipts, and card updates |
 
-**How many members does this support?** There are **no per-member fees and no member caps** in ClubRoster. Even Cloudflare's **free tier** (5 GB database storage and 100,000 daily visits) can easily hold **tens of thousands of members** and years of workout history — so for almost every sports club, **email volume is the only real limit**:
-- **Completely Free ($0/month):** Pair Cloudflare's free hosting/database with a free email tier (such as Resend's 3,000 free emails/month) to run a club of **hundreds of members** at $0/month (for example, 300–500 members receiving a weekly club email).
-- **Simplest Paid Setup (~$5/month):** Cloudflare's $5/month plan keeps everything under one roof and includes 3,000 emails/month ($0.35 per 1,000 extra) — so even a **2,000-member club** sending weekly announcements stays around **$6–$7/month total**.
+**How many members does this support?** There are **no per-member fees and no member caps** in ClubRoster. Cloudflare's **free tier** (5 GB database storage and 100,000 daily visits) easily holds **tens of thousands of members** and years of workout history — so for almost every sports club, **email volume is the only real limit**:
+- **Default Free Setup ($0/month):** Cloudflare Free + Resend Free supports **tens of thousands of stored members** and up to **100 emails/day (3,000/month)** — ideal for small-to-medium clubs (up to ~100 active members on a newsletter blast) or clubs that coordinate workouts on Slack and only email sign-in links.
+- **All-in-One Paid Upgrade (~$5/month):** When your club wants to blast announcements to **more than 100 members in a single day** (or prefers keeping hosting + email in one account), Cloudflare's $5/month plan includes 3,000 emails/month with no daily cap ($0.35 per 1,000 extra) — so even a **2,000-member club** sending weekly newsletters stays around **$6–$7/month total**.
 
 ---
 

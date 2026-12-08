@@ -11,10 +11,12 @@ Give this file to **Claude Code**, **Codex**, or **Antigravity** to design, buil
 
 Before writing code or deploying, check and guide the organizer through connecting their external accounts:
 
-1. **Cloudflare Account (required for Workers + D1 hosting — recommended):**
-   - Check `npx wrangler whoami`. If not signed in, guide the organizer to create a free Cloudflare account at https://dash.cloudflare.com and run `npx wrangler login`.
-   - When ready to send real emails from their club's domain, check `npx wrangler email sending list` and onboard the domain with `npx wrangler email sending enable <domain>` (Workers Free supports sending to verified destination addresses once a domain is onboarded; Workers Paid $5/month unlocks arbitrary recipients with 3,000 emails/month included).
-2. **Stripe Account (optional to start — automate with Stripe CLI!):**
+1. **Cloudflare Account (Free Plan — $0/month, required for Workers + D1 hosting):**
+   - Check `npx wrangler whoami`. If not signed in, guide the organizer to create a **free** Cloudflare account at https://dash.cloudflare.com (no credit card required — includes 100,000 req/day + 5 GB D1 database) and run `npx wrangler login`.
+2. **Email Account (Resend Free — $0/month default, or Cloudflare Paid $5/month):**
+   - **Default ($0/month):** Create a free account at https://resend.com (3,000 emails/month free, up to 100/day), verify the club's sending domain, and store `RESEND_API_KEY` in GitHub Actions Secrets (with `EMAIL_PROVIDER: "resend"` in `wrangler.jsonc`).
+   - **All-in-one upgrade ($5/month Cloudflare Workers Paid):** If the club prefers a single provider or sends single-day announcements to >100 members, set `EMAIL_PROVIDER: "cloudflare"`, uncomment `"send_email": [{ "name": "SEND_EMAIL" }]` in `wrangler.jsonc`, and run `npx wrangler email sending enable <domain>` (includes 3,000 emails/month with no daily cap).
+3. **Stripe Account (optional to start — automate with Stripe CLI!):**
    - Ask whether the club already has a Stripe account.
    - If **yes** (or after they create a free Stripe account, noting **501(c)(3) / 501(c)(7) nonprofit fee discounts** when going live), automate setup via the official Stripe CLI installer (do **not** assume Homebrew):
      ```bash
@@ -33,7 +35,7 @@ Before writing code or deploying, check and guide the organizer through connecti
    - If they prefer to skip Stripe for now, ClubRoster automatically runs its built-in **Mock Checkout** until `STRIPE_SECRET_KEY` is added.
 
 ### Opinionated Defaults (Do NOT Overwhelm the Organizer!)
-- **Default to Cloudflare Email Sending + Stripe Test Mode** on Cloudflare Workers + D1 — do **not** ask the organizer to choose between mock checkout, dev-inbox, Resend, Postmark, or Cloudflare Email. (Keep `ENABLE_DEV_INBOX: "true"` during initial beta testing so `/dev-inbox` captures sign-in codes safely even before their sending domain is onboarded; switch `ENABLE_DEV_INBOX: "false"` before public launch.)
+- **Default to the $0/month stack: Cloudflare Workers Free + D1 Free + Resend Free (`EMAIL_PROVIDER: "resend"`) + Stripe Test Mode** — do **not** ask the organizer to choose between mock checkout, dev-inbox, Resend, Postmark, or Cloudflare Email unless they specifically mention sending >100 emails/day (in which case recommend Cloudflare Paid $5/mo with `EMAIL_PROVIDER: "cloudflare"`). Keep `ENABLE_DEV_INBOX: "true"` during initial beta testing so `/dev-inbox` captures sign-in codes safely before `RESEND_API_KEY` is added; switch `ENABLE_DEV_INBOX: "false"` before public launch.
 - **Auto-derive the Cloudflare Worker name and D1 database name** from the club's short name (e.g., `<short>-clubroster` and `<short>-db`) — do **not** ask the organizer to invent infrastructure names.
 
 ---
@@ -136,11 +138,12 @@ Verify the full flow before deploying:
    ```
 2. **Start from `wrangler.club.example.jsonc`** (never reuse the demo `wrangler.jsonc`'s `database_id` or midnight reset cron!):
    - Set `"name": "<short>-clubroster"`, `"database_name": "<short>-db"`, `"database_id": "<returned-id>"`, and keep `"binding": "DB"`.
-   - Set `CLUB_NAME`, `CLUB_SHORT_NAME`, `CLUB_DOMAIN`, `EMAIL_FROM`, `EMAIL_REPLY_TO`, `EMAIL_PROVIDER: "cloudflare"`, `DEMO_MODE: "false"`, `AUTO_SEED: "false"`.
-3. **Store production secrets:**
+   - Set `CLUB_NAME`, `CLUB_SHORT_NAME`, `CLUB_DOMAIN`, `EMAIL_FROM`, `EMAIL_REPLY_TO`, `EMAIL_PROVIDER: "resend"` (or `"cloudflare"` if using Workers Paid $5/mo), `DEMO_MODE: "false"`, `AUTO_SEED: "false"`.
+3. **Store production secrets (recommended: GitHub Actions Secrets synced via `wrangler secret bulk`):**
    ```bash
    npx wrangler secret put SESSION_SECRET
    npx wrangler secret put JWT_SECRET
+   npx wrangler secret put RESEND_API_KEY
    # Optional until ready for Stripe Test/Live Mode:
    npx wrangler secret put STRIPE_SECRET_KEY
    npx wrangler secret put STRIPE_WEBHOOK_SECRET

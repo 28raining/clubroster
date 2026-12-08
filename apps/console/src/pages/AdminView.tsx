@@ -950,7 +950,7 @@ export function AdminView() {
         <div className="alert-warn" style={{ marginBottom: 14, display: "grid", gap: 6 }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
             <strong>
-              Cloudflare Email Sending failed on {usage.emailHealth.recentFallbackCount} recent{" "}
+              External email sending ({usage.emailHealth.provider}) failed on {usage.emailHealth.recentFallbackCount} recent{" "}
               {usage.emailHealth.recentFallbackCount === 1 ? "delivery" : "deliveries"} (fell back to /dev-inbox)
             </strong>
             <a href="/dev-inbox" target="_blank" rel="noreferrer" className="btn" style={{ padding: "5px 12px", fontSize: 12 }}>
@@ -1798,7 +1798,7 @@ export function AdminView() {
               <div>
                 <h3 style={{ margin: 0 }}>Monthly Email Quota ({usage?.billingMonth ?? "Current Month"})</h3>
                 <div className="muted" style={{ fontSize: 13 }}>
-                  Tracks club announcements plus member sign-in emails sent this UTC calendar month (Cloudflare Email Sending includes 3,000 emails/mo on the $5 Paid plan).
+                  Tracks club announcements plus member sign-in emails sent this UTC calendar month (both Resend Free and Cloudflare $5 Paid include 3,000 emails/mo).
                 </div>
               </div>
               <button
@@ -2004,6 +2004,76 @@ export function AdminView() {
               </div>
             )}
           </form>
+
+          <div className="card grid" style={{ background: "#f8fafc" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+              <div>
+                <h3 style={{ margin: 0 }}>Connect an AI Assistant or Script</h3>
+                <div className="muted" style={{ fontSize: 13, marginTop: 2 }}>
+                  Hand these URLs and an Admin API key to Claude, ChatGPT, Codex, or Antigravity — no repo access or setup guide needed.
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn btn-outline"
+                style={{ padding: "6px 12px", fontSize: 12 }}
+                onClick={() => {
+                  const origin = window.location.origin;
+                  const keyVal = createdKeySecret || "cr_live_YOUR_API_KEY";
+                  const snippet = [
+                    `ClubRoster site: ${origin}`,
+                    `Agent guide: ${origin}/llms.txt`,
+                    `OpenAPI 3.1 spec: ${origin}/api/openapi.json`,
+                    `MCP endpoint (Streamable HTTP): ${origin}/mcp`,
+                    `Auth header: X-API-Key: ${keyVal}`,
+                    `(Also accepted as Authorization: Bearer ${keyVal})`,
+                  ].join("\n");
+                  void navigator.clipboard?.writeText(snippet).then(() => {
+                    setStatusMsg("Copied AI / script connection details to clipboard.");
+                  });
+                }}
+              >
+                Copy Connection Info
+              </button>
+            </div>
+            <div style={{ display: "grid", gap: 8, gridTemplateColumns: "repeat(auto-fit,minmax(220px,1fr))", fontSize: 13 }}>
+              <div style={{ background: "#fff", border: "1px solid #e2e8f0", borderRadius: 8, padding: "10px 12px" }}>
+                <div className="muted" style={{ fontSize: 11, fontWeight: 700, textTransform: "uppercase" }}>Agent Quickstart (llms.txt)</div>
+                <a href="/llms.txt" target="_blank" rel="noopener noreferrer" style={{ fontFamily: "monospace", fontSize: 12, wordBreak: "break-all" }}>
+                  {window.location.origin}/llms.txt
+                </a>
+              </div>
+              <div style={{ background: "#fff", border: "1px solid #e2e8f0", borderRadius: 8, padding: "10px 12px" }}>
+                <div className="muted" style={{ fontSize: 11, fontWeight: 700, textTransform: "uppercase" }}>OpenAPI 3.1 Spec &amp; Docs</div>
+                <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                  <a href="/api/openapi.json" target="_blank" rel="noopener noreferrer" style={{ fontFamily: "monospace", fontSize: 12 }}>
+                    /api/openapi.json
+                  </a>
+                  <a href="/api/docs" target="_blank" rel="noopener noreferrer" style={{ fontFamily: "monospace", fontSize: 12 }}>
+                    /api/docs
+                  </a>
+                </div>
+              </div>
+              <div style={{ background: "#fff", border: "1px solid #e2e8f0", borderRadius: 8, padding: "10px 12px" }}>
+                <div className="muted" style={{ fontSize: 11, fontWeight: 700, textTransform: "uppercase" }}>MCP Endpoint (Claude / ChatGPT)</div>
+                <code style={{ fontSize: 12, wordBreak: "break-all" }}>{window.location.origin}/mcp</code>
+              </div>
+            </div>
+            <pre
+              style={{
+                margin: 0,
+                padding: "10px 12px",
+                background: "#0f172a",
+                color: "#e2e8f0",
+                borderRadius: 8,
+                fontSize: 12,
+                overflowX: "auto",
+                lineHeight: 1.5,
+              }}
+            >{`curl -H "X-API-Key: ${createdKeySecret || "cr_live_YOUR_API_KEY"}" \\
+  -H "User-Agent: ClubRoster-Client/1.0" \\
+  "${window.location.origin}/api/v1/admin/members"`}</pre>
+          </div>
 
           <div className="card table-wrap">
             <table>

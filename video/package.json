@@ -1,0 +1,23 @@
+{
+  "name": "@clubroster/video",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Programmatic Remotion demo video for the ClubRoster README",
+  "scripts": {
+    "studio": "remotion studio src/index.ts",
+    "render": "remotion render src/index.ts ClubRosterDemo out/clubroster-demo.mp4 --codec=h264 --crf=22",
+    "render:gif": "remotion render src/index.ts ClubRosterDemo out/clubroster-demo.gif --image-format=png --every-nth-frame=2 --scale=0.5",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@remotion/cli": "^4.0.290",
+    "@remotion/transitions": "^4.0.290",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "remotion": "^4.0.290"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "typescript": "^5.8.2"
+  }
+}
