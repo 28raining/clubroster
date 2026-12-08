@@ -63,10 +63,10 @@ export const OutroScene: React.FC = () => {
           }}
         >
           {[
+            "Web UI + Built-In MCP",
             "MIT Open Source",
             "Start Free ($0/mo)",
-            "1-Command Upgrades",
-            "Automatic Backups",
+            "Own Your Data",
           ].map((label) => (
             <span
               key={label}

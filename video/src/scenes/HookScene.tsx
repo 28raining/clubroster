@@ -100,16 +100,16 @@ export const HookScene: React.FC = () => {
           style={{
             opacity: revealSub,
             transform: `translateY(${interpolate(revealSub, [0, 1], [16, 0])}px)`,
-            fontSize: 32,
+            fontSize: 31,
             color: "#94a3b8",
-            maxWidth: 1080,
-            lineHeight: 1.4,
+            maxWidth: 1120,
+            lineHeight: 1.42,
             fontWeight: 500,
           }}
         >
-          Free, open-source club management.{" "}
-          <strong style={{ color: "#ffffff" }}>Start at $0/month on Cloudflare</strong> — you own
-          your website, member list, and budget.
+          Free, open-source club platform.{" "}
+          <strong style={{ color: "#ffffff" }}>Manage in the browser or via built-in MCP</strong> —
+          starting at <strong style={{ color: "#34d399" }}>$0/month</strong> on Cloudflare.
         </div>
       </div>
     </Stage>

@@ -8,12 +8,12 @@ export const AdminScene: React.FC = () => {
 
   const enter = spring({ frame, fps, config: { damping: 16 } });
 
-  // Cycle smoothly across 3 Admin sub-views: Board & Roles (0-80), Club Emails (80-165), Privacy & Quotas (165-240)
+  // Cycle smoothly across 3 Admin sub-views: Board & Roles (0-66), Club Emails (66-134), Privacy & Quotas (134-200)
   const activePanel: "roles" | "emails" | "quotas" =
-    frame < 80 ? "roles" : frame < 165 ? "emails" : "quotas";
+    frame < 66 ? "roles" : frame < 134 ? "emails" : "quotas";
 
   const panelFade = spring({
-    frame: activePanel === "roles" ? frame : activePanel === "emails" ? frame - 80 : frame - 165,
+    frame: activePanel === "roles" ? frame : activePanel === "emails" ? frame - 66 : frame - 134,
     fps,
     config: { damping: 18 },
   });
@@ -50,9 +50,9 @@ export const AdminScene: React.FC = () => {
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: 18 }}>
-            <SceneKicker label="For Your Board · /admin" color="#a78bfa" />
+            <SceneKicker label="Manage in Web UI · /admin" color="#a78bfa" />
             <span style={{ fontSize: 34, fontWeight: 800, letterSpacing: "-0.02em" }}>
-              Everything Your Board Needs — Zero Spreadsheets Required
+              Edit Roles, Club Emails &amp; Privacy Right in the Browser
             </span>
           </div>
         </div>
