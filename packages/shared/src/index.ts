@@ -155,7 +155,109 @@ export const UpdateProfileSchema = z.object({
   customFields: CustomFieldsSchema.optional(),
 });
 
-export const AdminUpsertMemberSchema = z.object({
+function coerceOptionalBoolean(val: unknown): unknown {
+  if (val === undefined || val === null || val === "") return undefined;
+  if (typeof val === "boolean") return val;
+  if (typeof val === "number") return val !== 0;
+  if (typeof val === "string") {
+    const s = val.trim().toLowerCase();
+    if (s === "true" || s === "1" || s === "yes") return true;
+    if (s === "false" || s === "0" || s === "no") return false;
+  }
+  return val;
+}
+
+function coerceOptionalNullableDatetime(val: unknown): unknown {
+  if (val === undefined) return undefined;
+  if (val === null) return null;
+  if (typeof val === "string") {
+    const trimmed = val.trim();
+    if (trimmed === "") return null;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+      return `${trimmed}T23:59:59.000Z`;
+    }
+    return trimmed;
+  }
+  return val;
+}
+
+function coerceOptionalCustomFields(val: unknown): unknown {
+  if (val === undefined || val === null || val === "") return undefined;
+  if (typeof val === "string") {
+    const trimmed = val.trim();
+    if (!trimmed) return undefined;
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return parsed;
+      }
+    } catch {
+      return val;
+    }
+  }
+  return val;
+}
+
+export function normalizeAdminUpsertMemberInput(raw: unknown): unknown {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
+  const r = raw as Record<string, unknown>;
+  const out: Record<string, unknown> = { ...r };
+
+  if (out.firstName === undefined && r.first_name !== undefined) out.firstName = r.first_name;
+  if (out.lastName === undefined && r.last_name !== undefined) out.lastName = r.last_name;
+  if (out.status === undefined && r.membership_status !== undefined) out.status = r.membership_status;
+  if (out.memberTypeSlug === undefined && r.member_type_slug !== undefined) {
+    out.memberTypeSlug = r.member_type_slug;
+  }
+  if (out.expiresAt === undefined && r.expires_at !== undefined) out.expiresAt = r.expires_at;
+  if (out.directoryOptIn === undefined && r.directory_opt_in !== undefined) {
+    out.directoryOptIn = r.directory_opt_in;
+  }
+  if (out.emailBounced === undefined && r.email_bounced !== undefined) {
+    out.emailBounced = r.email_bounced;
+  }
+  if (out.customFields === undefined) {
+    if (r.custom_fields !== undefined) out.customFields = r.custom_fields;
+    else if (r.custom_fields_json !== undefined) out.customFields = r.custom_fields_json;
+  }
+  if (out.waiverAcceptedAt === undefined && r.waiver_accepted_at !== undefined) {
+    out.waiverAcceptedAt = r.waiver_accepted_at;
+  }
+  if (out.waiverVersion === undefined && r.waiver_version !== undefined) {
+    out.waiverVersion = r.waiver_version;
+  }
+
+  // Empty-string coercions so exported CSV rows round-trip seamlessly
+  if (typeof out.phone === "string" && out.phone.trim() === "") out.phone = null;
+  if (typeof out.memberTypeSlug === "string" && out.memberTypeSlug.trim() === "") {
+    out.memberTypeSlug = undefined;
+  }
+  if (typeof out.waiverVersion === "string" && out.waiverVersion.trim() === "") {
+    out.waiverVersion = undefined;
+  }
+  if (typeof out.role === "string" && out.role.trim() === "") out.role = undefined;
+  if (typeof out.status === "string" && out.status.trim() === "") out.status = undefined;
+
+  if (out.expiresAt !== undefined) {
+    out.expiresAt = coerceOptionalNullableDatetime(out.expiresAt);
+  }
+  if (out.waiverAcceptedAt !== undefined) {
+    out.waiverAcceptedAt = coerceOptionalNullableDatetime(out.waiverAcceptedAt);
+  }
+  if (out.directoryOptIn !== undefined) {
+    out.directoryOptIn = coerceOptionalBoolean(out.directoryOptIn);
+  }
+  if (out.emailBounced !== undefined) {
+    out.emailBounced = coerceOptionalBoolean(out.emailBounced);
+  }
+  if (out.customFields !== undefined) {
+    out.customFields = coerceOptionalCustomFields(out.customFields);
+  }
+
+  return out;
+}
+
+export const AdminUpsertMemberBaseSchema = z.object({
   email: z.string().trim().toLowerCase().email(),
   firstName: z.string().trim().min(1).max(80),
   lastName: z.string().trim().min(1).max(80),
@@ -165,9 +267,33 @@ export const AdminUpsertMemberSchema = z.object({
   memberTypeSlug: z.string().trim().min(1).optional(),
   expiresAt: z.string().datetime().nullable().optional(),
   directoryOptIn: z.boolean().optional(),
+  emailBounced: z.boolean().optional(),
   customFields: CustomFieldsSchema.optional(),
   waiverAcceptedAt: z.string().datetime().nullable().optional(),
   waiverVersion: z.string().max(40).optional(),
+});
+
+export const AdminUpsertMemberSchema = z.preprocess(
+  normalizeAdminUpsertMemberInput,
+  AdminUpsertMemberBaseSchema,
+);
+
+export const AdminBulkUpsertMembersBaseSchema = z.object({
+  members: z.array(AdminUpsertMemberBaseSchema).min(1).max(500),
+});
+
+export const AdminBulkUpsertMembersSchema = z.preprocess(
+  (raw) => (Array.isArray(raw) ? { members: raw } : raw),
+  z.object({
+    members: z.array(z.unknown()).min(1).max(500),
+  }),
+);
+
+export const AdminPatchMemberSchema = z.object({
+  role: UserRoleSchema.optional(),
+  status: MembershipStatusSchema.optional(),
+  expiresAt: z.preprocess(coerceOptionalNullableDatetime, z.string().datetime().nullable()).optional(),
+  emailBounced: z.boolean().optional(),
 });
 
 export const AcceptWaiverSchema = z.object({

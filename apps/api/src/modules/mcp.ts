@@ -1,0 +1,400 @@
+import type { Hono } from "hono";
+import { cors } from "hono/cors";
+import {
+  AdminBulkUpsertMembersBaseSchema,
+  CreateAnnouncementSchema,
+  CreateEventSchema,
+} from "@clubroster/shared";
+import type { AppConfig } from "../config.js";
+import type { Database } from "../db/index.js";
+import { resolveAuthActor, type AppEnv } from "../lib/auth-context.js";
+import { zodToJsonSchema, type JsonSchema } from "../lib/zod-openapi.js";
+
+const SUPPORTED_PROTOCOL_VERSION = "2025-03-26";
+
+interface JsonRpcRequest {
+  jsonrpc?: string;
+  id?: string | number | null;
+  method?: string;
+  params?: Record<string, unknown>;
+}
+
+interface McpToolDef {
+  name: string;
+  description: string;
+  inputSchema: JsonSchema;
+}
+
+function buildMcpTools(): McpToolDef[] {
+  return [
+    {
+      name: "list_members",
+      description:
+        "List club members and membership status summary counts (admin only). Supports optional search, status, and role filters.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          q: { type: "string", description: "Optional search string matching name or email" },
+          status: {
+            type: "string",
+            enum: ["active", "pending", "expired", "canceled"],
+            description: "Optional membership status filter",
+          },
+          role: {
+            type: "string",
+            enum: ["member", "coach", "admin"],
+            description: "Optional role filter",
+          },
+        },
+      },
+    },
+    {
+      name: "upsert_members",
+      description:
+        "Bulk create or update up to 500 club members idempotently by email (admin only). Accepts camelCase fields or snake_case CSV columns (first_name, last_name, membership_status, expires_at, directory_opt_in, custom_fields_json).",
+      inputSchema: zodToJsonSchema(AdminBulkUpsertMembersBaseSchema),
+    },
+    {
+      name: "list_events",
+      description:
+        "List club training sessions and events with spot counts, locations, and workout notes (coach/admin).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          category: { type: "string", description: "Optional category slug (e.g. swim, bike, run)" },
+          includePast: { type: "boolean", description: "Set true to include past sessions" },
+          todayOnly: { type: "boolean", description: "Set true to return only today's sessions" },
+        },
+      },
+    },
+    {
+      name: "create_event",
+      description:
+        "Create a single club session or a recurring weekly/biweekly/monthly series, optionally including workout notes and posting to Slack (coach/admin).",
+      inputSchema: zodToJsonSchema(CreateEventSchema),
+    },
+    {
+      name: "update_event_workout",
+      description:
+        "Update a session's workoutNotes and/or description, and optionally post the workout to Slack (coach/admin).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          eventId: { type: "string", description: "Target event ID (from list_events)" },
+          workoutNotes: { type: "string", description: "Workout details (line breaks and URLs preserved)" },
+          description: { type: "string", description: "Optional updated session description" },
+          postToSlack: { type: "boolean", description: "Set true to immediately post to Slack after saving" },
+          slackTargetId: { type: "string", description: "Optional specific Slack webhook target ID" },
+        },
+        required: ["eventId"],
+      },
+    },
+    {
+      name: "post_event_to_slack",
+      description:
+        "Post or re-post an existing session and its workout notes to configured Slack channel(s) (coach/admin).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          eventId: { type: "string", description: "Target event ID (from list_events)" },
+          slackTargetId: { type: "string", description: "Optional specific Slack webhook target ID" },
+        },
+        required: ["eventId"],
+      },
+    },
+    {
+      name: "send_announcement",
+      description:
+        "Create and send a full-body club email announcement to all active members, expired members, a mailing list, or event attendees (coach/admin).",
+      inputSchema: zodToJsonSchema(CreateAnnouncementSchema),
+    },
+    {
+      name: "get_usage",
+      description:
+        "Inspect monthly email quota usage, delivery health, and database record counts (admin only).",
+      inputSchema: {
+        type: "object",
+        properties: {},
+      },
+    },
+  ];
+}
+
+function rpcOk(id: string | number | null, result: unknown) {
+  return { jsonrpc: "2.0", id, result };
+}
+
+function rpcErr(id: string | number | null, code: number, message: string, data?: unknown) {
+  return {
+    jsonrpc: "2.0",
+    id,
+    error: {
+      code,
+      message,
+      ...(data !== undefined ? { data } : {}),
+    },
+  };
+}
+
+export function registerMcpRoutes(
+  app: Hono<AppEnv>,
+  deps: { db: Database; config: AppConfig; version: string },
+) {
+  const { db, config, version } = deps;
+  const tools = buildMcpTools();
+
+  app.use(
+    "/mcp",
+    cors({
+      origin: (origin) => origin || "*",
+      allowMethods: ["POST", "GET", "OPTIONS"],
+      allowHeaders: [
+        "Content-Type",
+        "Accept",
+        "X-API-Key",
+        "Authorization",
+        "Mcp-Session-Id",
+        "MCP-Protocol-Version",
+      ],
+      credentials: true,
+    }),
+  );
+
+  // Stateless Streamable HTTP MCP server: GET SSE stream is not offered
+  app.get("/mcp", (c) => {
+    return c.json(
+      {
+        error:
+          "Use HTTP POST with JSON-RPC 2.0 (Streamable HTTP MCP) and X-API-Key: cr_live_... or Authorization: Bearer cr_live_...",
+      },
+      405,
+      { Allow: "POST, OPTIONS" },
+    );
+  });
+
+  app.post("/mcp", async (c) => {
+    const actor = await resolveAuthActor(c, db, config);
+    if (!actor) {
+      return c.json(
+        rpcErr(
+          null,
+          -32001,
+          "Authentication required. Pass X-API-Key: cr_live_... or Authorization: Bearer cr_live_...",
+        ),
+        401,
+      );
+    }
+    if (actor.role !== "admin" && actor.role !== "coach") {
+      return c.json(
+        rpcErr(null, -32003, "MCP endpoint requires coach or admin role"),
+        403,
+      );
+    }
+
+    let rawBody: unknown;
+    try {
+      rawBody = await c.req.json();
+    } catch {
+      return c.json(rpcErr(null, -32700, "Parse error: expected valid JSON body"), 400);
+    }
+
+    // Forward caller auth headers into internal REST dispatch so RBAC & audit logging match 1:1
+    const forwardHeaders: Record<string, string> = {};
+    const apiKey = c.req.header("x-api-key");
+    const authHeader = c.req.header("authorization");
+    const cookieHeader = c.req.header("cookie");
+    if (apiKey) forwardHeaders["x-api-key"] = apiKey;
+    if (authHeader) forwardHeaders["authorization"] = authHeader;
+    if (cookieHeader) forwardHeaders["cookie"] = cookieHeader;
+
+    async function dispatchRest(
+      method: string,
+      path: string,
+      payload?: unknown,
+    ): Promise<{ ok: boolean; status: number; data: unknown }> {
+      const headers: Record<string, string> = { ...forwardHeaders };
+      let body: string | undefined;
+      if (payload !== undefined) {
+        headers["content-type"] = "application/json";
+        body = JSON.stringify(payload);
+      }
+      const res = await app.request(path, { method, headers, body });
+      const text = await res.text();
+      let data: unknown;
+      try {
+        data = text ? JSON.parse(text) : {};
+      } catch {
+        data = { raw: text };
+      }
+      return { ok: res.ok, status: res.status, data };
+    }
+
+    async function callTool(
+      name: string,
+      args: Record<string, unknown>,
+    ): Promise<{ content: Array<{ type: "text"; text: string }>; structuredContent?: unknown; isError?: boolean }> {
+      let result: { ok: boolean; status: number; data: unknown };
+
+      switch (name) {
+        case "list_members": {
+          const qs = new URLSearchParams();
+          if (typeof args.q === "string" && args.q.trim()) qs.set("q", args.q.trim());
+          if (typeof args.status === "string" && args.status.trim()) qs.set("status", args.status.trim());
+          if (typeof args.role === "string" && args.role.trim()) qs.set("role", args.role.trim());
+          const suffix = qs.toString() ? `?${qs.toString()}` : "";
+          result = await dispatchRest("GET", `/api/v1/admin/members${suffix}`);
+          break;
+        }
+        case "upsert_members": {
+          result = await dispatchRest("POST", "/api/v1/admin/members/bulk", args);
+          break;
+        }
+        case "list_events": {
+          const qs = new URLSearchParams();
+          if (typeof args.category === "string" && args.category.trim()) {
+            qs.set("category", args.category.trim());
+          }
+          if (args.includePast === true) qs.set("includePast", "true");
+          if (args.todayOnly === true) qs.set("todayOnly", "true");
+          const suffix = qs.toString() ? `?${qs.toString()}` : "";
+          result = await dispatchRest("GET", `/api/v1/events${suffix}`);
+          break;
+        }
+        case "create_event": {
+          result = await dispatchRest("POST", "/api/v1/events", args);
+          break;
+        }
+        case "update_event_workout": {
+          const eventId = typeof args.eventId === "string" ? args.eventId.trim() : "";
+          if (!eventId) {
+            return {
+              content: [{ type: "text", text: JSON.stringify({ error: "eventId is required" }) }],
+              isError: true,
+            };
+          }
+          const { eventId: _ignore, ...patchBody } = args;
+          result = await dispatchRest(
+            "PATCH",
+            `/api/v1/events/${encodeURIComponent(eventId)}`,
+            patchBody,
+          );
+          break;
+        }
+        case "post_event_to_slack": {
+          const eventId = typeof args.eventId === "string" ? args.eventId.trim() : "";
+          if (!eventId) {
+            return {
+              content: [{ type: "text", text: JSON.stringify({ error: "eventId is required" }) }],
+              isError: true,
+            };
+          }
+          const body =
+            typeof args.slackTargetId === "string" && args.slackTargetId.trim()
+              ? { slackTargetId: args.slackTargetId.trim() }
+              : {};
+          result = await dispatchRest(
+            "POST",
+            `/api/v1/events/${encodeURIComponent(eventId)}/slack`,
+            body,
+          );
+          break;
+        }
+        case "send_announcement": {
+          result = await dispatchRest("POST", "/api/v1/comms/announcements", args);
+          break;
+        }
+        case "get_usage": {
+          result = await dispatchRest("GET", "/api/v1/admin/usage");
+          break;
+        }
+        default:
+          return {
+            content: [{ type: "text", text: JSON.stringify({ error: `Unknown tool: ${name}` }) }],
+            isError: true,
+          };
+      }
+
+      return {
+        content: [{ type: "text", text: JSON.stringify(result.data, null, 2) }],
+        ...(result.data && typeof result.data === "object"
+          ? { structuredContent: result.data }
+          : {}),
+        ...(result.ok ? {} : { isError: true }),
+      };
+    }
+
+    async function handleSingle(req: JsonRpcRequest): Promise<unknown | null> {
+      if (!req || typeof req !== "object" || req.jsonrpc !== "2.0" || typeof req.method !== "string") {
+        return rpcErr(req?.id ?? null, -32600, "Invalid JSON-RPC 2.0 request");
+      }
+
+      const isNotification = req.id === undefined;
+      const id = req.id ?? null;
+
+      if (req.method === "notifications/initialized" || req.method.startsWith("notifications/")) {
+        return null;
+      }
+
+      if (req.method === "initialize") {
+        const requestedVersion =
+          typeof req.params?.protocolVersion === "string"
+            ? req.params.protocolVersion
+            : SUPPORTED_PROTOCOL_VERSION;
+        return rpcOk(id, {
+          protocolVersion: requestedVersion,
+          capabilities: {
+            tools: { listChanged: false },
+          },
+          serverInfo: {
+            name: "clubroster-mcp",
+            version,
+          },
+          instructions: `Connected to ${config.CLUB_NAME} (ClubRoster v${version}). Use tools/list to inspect available club admin and coach tools.`,
+        });
+      }
+
+      if (req.method === "ping") {
+        return rpcOk(id, {});
+      }
+
+      if (req.method === "tools/list") {
+        return rpcOk(id, { tools });
+      }
+
+      if (req.method === "tools/call") {
+        const params = req.params ?? {};
+        const name = typeof params.name === "string" ? params.name : "";
+        const args =
+          params.arguments && typeof params.arguments === "object" && !Array.isArray(params.arguments)
+            ? (params.arguments as Record<string, unknown>)
+            : {};
+        if (!name) {
+          return rpcErr(id, -32602, "Invalid params: tool name is required");
+        }
+        const toolResult = await callTool(name, args);
+        return isNotification ? null : rpcOk(id, toolResult);
+      }
+
+      return isNotification ? null : rpcErr(id, -32601, `Method not found: ${req.method}`);
+    }
+
+    if (Array.isArray(rawBody)) {
+      if (rawBody.length === 0) {
+        return c.json(rpcErr(null, -32600, "Invalid Request: empty batch"), 400);
+      }
+      const responses = (
+        await Promise.all(rawBody.map((item) => handleSingle(item as JsonRpcRequest)))
+      ).filter((r) => r !== null);
+      if (responses.length === 0) {
+        return c.body(null, 202);
+      }
+      return c.json(responses, 200);
+    }
+
+    const single = await handleSingle(rawBody as JsonRpcRequest);
+    if (single === null) {
+      return c.body(null, 202);
+    }
+    return c.json(single, 200);
+  });
+}

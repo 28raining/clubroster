@@ -3,8 +3,9 @@ import { loadConfig } from "./config.js";
 import { createD1Db } from "./db/d1.js";
 import { runMigrationsOnDb } from "./db/migrate.js";
 import { ensureDemoSeeded, resetDemoClubOnDb } from "./seed.js";
-import { createClubRosterApp } from "./app.js";
+import { CLUBROSTER_VERSION, createClubRosterApp } from "./app.js";
 import type { CloudflareSendEmailBinding } from "./lib/email.js";
+import { buildLlmsTxt } from "./lib/llms.js";
 import { checkPageVisibility } from "./lib/page-visibility.js";
 
 export interface AssetsBinding {
@@ -81,6 +82,22 @@ export default {
     const url = new URL(request.url);
     const pathname = url.pathname;
 
+    // 0. Serve /llms.txt immediately with ZERO D1 calls (before static *.txt asset shortcut)
+    if (request.method === "GET" && pathname === "/llms.txt") {
+      const config = loadConfig({
+        NODE_ENV: "production",
+        APP_URL: url.origin,
+        ...env,
+      });
+      return new Response(buildLlmsTxt(config, CLUBROSTER_VERSION), {
+        status: 200,
+        headers: {
+          "Content-Type": "text/plain; charset=utf-8",
+          "Cache-Control": "public, max-age=300",
+        },
+      });
+    }
+
     // 1. Serve Console shells & non-HTML static assets immediately with ZERO D1 calls
     if (env.ASSETS) {
       if (pathname === "/admin" || pathname.startsWith("/admin/")) {
@@ -92,6 +109,8 @@ export default {
       if (
         !pathname.startsWith("/api/") &&
         pathname !== "/dev-inbox" &&
+        pathname !== "/mcp" &&
+        pathname !== "/llms.txt" &&
         (pathname.startsWith("/sdk/") ||
           pathname.startsWith("/console/") ||
           STATIC_ASSET_EXT_RE.test(pathname))
@@ -121,8 +140,8 @@ export default {
 
     const db = createD1Db(env.DB);
 
-    // 3. Handle API routes, OpenAPI docs, and /dev-inbox via Hono
-    if (pathname.startsWith("/api/") || pathname === "/dev-inbox") {
+    // 3. Handle API routes, OpenAPI docs, /mcp, and /dev-inbox via Hono
+    if (pathname.startsWith("/api/") || pathname === "/dev-inbox" || pathname === "/mcp") {
       const { app } = createClubRosterApp({
         db,
         config,

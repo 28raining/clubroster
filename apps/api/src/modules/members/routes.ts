@@ -2,6 +2,7 @@ import type { Hono } from "hono";
 import { and, asc, desc, eq, inArray, or, sql } from "drizzle-orm";
 import {
   AcceptWaiverSchema,
+  AdminBulkUpsertMembersSchema,
   AdminUpsertMemberSchema,
   CreateClubRoleSchema,
   CreateMemberTypeSchema,
@@ -9,6 +10,7 @@ import {
   UpdateMemberTypeSchema,
   UpdateProfileSchema,
 } from "@clubroster/shared";
+import type { z } from "zod";
 import type { Database } from "../../db/index.js";
 import {
   auditLogs,
@@ -348,20 +350,19 @@ export function registerMemberRoutes(app: Hono<AppEnv>, deps: { db: Database }) 
     });
   });
 
-  app.post("/api/v1/admin/members", async (c) => {
-    const auth = requireRole(c, ["admin"]);
-    if ("error" in auth) return auth.error;
-    const { actor } = auth;
+  type ParsedAdminUpsertMember = z.infer<typeof AdminUpsertMemberSchema>;
 
-    const body = await readJsonBody(c);
-    const parsed = AdminUpsertMemberSchema.safeParse(body);
-    if (!parsed.success) {
-      return c.json({ error: "Invalid member payload", details: parsed.error.flatten() }, 400);
-    }
-    const data = parsed.data;
-
+  async function upsertAdminMemberRecord(
+    data: ParsedAdminUpsertMember,
+    memberTypesBySlug?: Map<string, string>,
+    defaultMemberTypeId?: string | null,
+  ): Promise<{ created: boolean; userId: string; email: string; status: string }> {
     let memberTypeId: string | null = null;
-    if (data.memberTypeSlug) {
+    if (memberTypesBySlug) {
+      memberTypeId = data.memberTypeSlug
+        ? (memberTypesBySlug.get(data.memberTypeSlug) ?? null)
+        : (defaultMemberTypeId ?? null);
+    } else if (data.memberTypeSlug) {
       const [mt] = await db
         .select()
         .from(memberTypes)
@@ -391,6 +392,7 @@ export function registerMemberRoutes(app: Hono<AppEnv>, deps: { db: Database }) 
           phone: data.phone !== undefined ? data.phone : existing.phone,
           role: data.role,
           directoryOptIn: data.directoryOptIn ?? existing.directoryOptIn,
+          emailBounced: data.emailBounced ?? existing.emailBounced,
           customFields: data.customFields
             ? { ...existing.customFields, ...data.customFields }
             : existing.customFields,
@@ -408,6 +410,7 @@ export function registerMemberRoutes(app: Hono<AppEnv>, deps: { db: Database }) 
           phone: data.phone ?? null,
           role: data.role,
           directoryOptIn: data.directoryOptIn ?? true,
+          emailBounced: data.emailBounced ?? false,
           customFields: data.customFields ?? {},
         })
         .returning();
@@ -455,24 +458,129 @@ export function registerMemberRoutes(app: Hono<AppEnv>, deps: { db: Database }) 
 
     await ensureDefaultMailingSubscriptions(db, userId);
 
+    return { created, userId, email: data.email, status: data.status };
+  }
+
+  app.post("/api/v1/admin/members", async (c) => {
+    const auth = requireRole(c, ["admin"]);
+    if ("error" in auth) return auth.error;
+    const { actor } = auth;
+
+    const body = await readJsonBody(c);
+    const parsed = AdminUpsertMemberSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: "Invalid member payload", details: parsed.error.flatten() }, 400);
+    }
+    const data = parsed.data;
+    const result = await upsertAdminMemberRecord(data);
+
     await logAudit(db, {
       actorUserId: actor.viaApiKey ? null : actor.userId,
-      action: created ? "member.created" : "member.updated",
+      action: result.created ? "member.created" : "member.updated",
       targetType: "user",
-      targetId: userId,
+      targetId: result.userId,
       metadata: { email: data.email, status: data.status, role: data.role },
     });
 
     return c.json(
       {
         ok: true,
-        created,
-        userId,
-        email: data.email,
-        status: data.status,
+        created: result.created,
+        userId: result.userId,
+        email: result.email,
+        status: result.status,
       },
-      created ? 201 : 200,
+      result.created ? 201 : 200,
     );
+  });
+
+  app.post("/api/v1/admin/members/bulk", async (c) => {
+    const auth = requireRole(c, ["admin"]);
+    if ("error" in auth) return auth.error;
+    const { actor } = auth;
+
+    const body = await readJsonBody<unknown>(c);
+    const parsedOuter = AdminBulkUpsertMembersSchema.safeParse(body);
+    if (!parsedOuter.success) {
+      return c.json(
+        {
+          error: "Provide { members: [...] } or an array of 1 to 500 member objects",
+          details: parsedOuter.error.flatten(),
+        },
+        400,
+      );
+    }
+
+    const allTypes = await db
+      .select({ id: memberTypes.id, slug: memberTypes.slug, priceCents: memberTypes.priceCents })
+      .from(memberTypes)
+      .orderBy(asc(memberTypes.priceCents));
+    const memberTypesBySlug = new Map(allTypes.map((mt) => [mt.slug, mt.id]));
+    const defaultMemberTypeId = allTypes[0]?.id ?? null;
+
+    const rawItems = parsedOuter.data.members;
+    let created = 0;
+    let updated = 0;
+    const errors: Array<{ index: number; email?: string; error: string }> = [];
+
+    for (let i = 0; i < rawItems.length; i += 1) {
+      const rawItem = rawItems[i];
+      const parsedItem = AdminUpsertMemberSchema.safeParse(rawItem);
+      if (!parsedItem.success) {
+        const rawEmail =
+          rawItem && typeof rawItem === "object" && "email" in rawItem
+            ? String((rawItem as { email?: unknown }).email ?? "")
+            : undefined;
+        const flat = parsedItem.error.flatten();
+        const fieldMsg = Object.entries(flat.fieldErrors)
+          .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(", ") : String(v ?? "")}`)
+          .join("; ");
+        errors.push({
+          index: i,
+          ...(rawEmail ? { email: rawEmail } : {}),
+          error: fieldMsg || flat.formErrors.join("; ") || "Invalid member row",
+        });
+        continue;
+      }
+
+      try {
+        const res = await upsertAdminMemberRecord(
+          parsedItem.data,
+          memberTypesBySlug,
+          defaultMemberTypeId,
+        );
+        if (res.created) created += 1;
+        else updated += 1;
+      } catch (err) {
+        errors.push({
+          index: i,
+          email: parsedItem.data.email,
+          error: err instanceof Error ? err.message : "Failed to upsert member",
+        });
+      }
+    }
+
+    await logAudit(db, {
+      actorUserId: actor.viaApiKey ? null : actor.userId,
+      action: "members.bulk_upserted",
+      targetType: "user",
+      targetId: null,
+      metadata: {
+        total: rawItems.length,
+        created,
+        updated,
+        failed: errors.length,
+      },
+    });
+
+    return c.json({
+      ok: errors.length === 0,
+      total: rawItems.length,
+      created,
+      updated,
+      failed: errors.length,
+      errors,
+    });
   });
 
   app.patch("/api/v1/admin/members/:id", async (c) => {

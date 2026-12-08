@@ -29,7 +29,8 @@ import {
   type SlackSender,
 } from "./lib/slack.js";
 import { createQueueRuntime, type QueueRuntime } from "./lib/queue.js";
-import { buildOpenApiSpec, OPENAPI_DOCS_HTML } from "./lib/openapi.js";
+import { buildOpenApiDocsHtml, buildOpenApiSpec } from "./lib/openapi.js";
+import { buildLlmsTxt } from "./lib/llms.js";
 import { registerAuthRoutes } from "./modules/auth/routes.js";
 import { registerMemberRoutes } from "./modules/members/routes.js";
 import { registerEventRoutes } from "./modules/events/routes.js";
@@ -37,6 +38,7 @@ import { registerBillingRoutes } from "./modules/billing/routes.js";
 import { registerCommsRoutes } from "./modules/comms/routes.js";
 import { registerDevInboxRoutes } from "./modules/dev-inbox.js";
 import { registerUsageRoutes } from "./modules/usage.js";
+import { registerMcpRoutes } from "./modules/mcp.js";
 
 export interface BuiltApp {
   app: Hono<AppEnv>;
@@ -208,8 +210,13 @@ export function createClubRosterApp(deps: {
     return c.json({ ok: true, channelLabel: target.label });
   });
 
-  app.get("/api/openapi.json", (c) => c.json(buildOpenApiSpec(config)));
-  app.get("/api/docs", (c) => c.html(OPENAPI_DOCS_HTML));
+  app.get("/llms.txt", (c) =>
+    c.text(buildLlmsTxt(config, CLUBROSTER_VERSION), 200, {
+      "Content-Type": "text/plain; charset=utf-8",
+    }),
+  );
+  app.get("/api/openapi.json", (c) => c.json(buildOpenApiSpec(config, CLUBROSTER_VERSION)));
+  app.get("/api/docs", (c) => c.html(buildOpenApiDocsHtml(config)));
 
   registerAuthRoutes(app, { db, config, emailSender });
   registerMemberRoutes(app, { db });
@@ -218,6 +225,7 @@ export function createClubRosterApp(deps: {
   registerCommsRoutes(app, { db, config, emailSender, queue });
   registerDevInboxRoutes(app, { db, config, emailSender });
   registerUsageRoutes(app, { db, config });
+  registerMcpRoutes(app, { db, config, version: CLUBROSTER_VERSION });
 
   return {
     app,

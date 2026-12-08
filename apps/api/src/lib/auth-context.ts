@@ -94,10 +94,14 @@ export async function resolveAuthActor(
 ): Promise<AuthActor | null> {
   const authHeader = c.req.header("authorization");
 
-  // 1. Admin API key (X-API-Key or Authorization: ApiKey ...)
+  // 1. Admin API key (X-API-Key, Authorization: ApiKey ..., or Authorization: Bearer cr_live_...)
+  const bearerValue = authHeader?.startsWith("Bearer ")
+    ? authHeader.slice("Bearer ".length).trim()
+    : null;
   const rawApiKey =
     c.req.header("x-api-key")?.trim() ??
-    (authHeader?.startsWith("ApiKey ") ? authHeader.slice("ApiKey ".length).trim() : null);
+    (authHeader?.startsWith("ApiKey ") ? authHeader.slice("ApiKey ".length).trim() : null) ??
+    (bearerValue?.startsWith("cr_live_") ? bearerValue : null);
 
   if (rawApiKey) {
     const keyHash = await sha256(rawApiKey);

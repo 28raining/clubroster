@@ -224,11 +224,16 @@ ClubRoster can post session workouts straight into your club's Slack channels us
 
 ---
 
-## Migrating Existing Members (Using an LLM + Admin API)
+## Migrating Existing Members & Connecting External AI Assistants (API & MCP)
 
-ClubRoster intentionally omits a brittle CSV importer UI. Instead:
+Every ClubRoster deployment is self-documenting — an external admin or AI assistant only needs your club's URL and an Admin API key from `/admin → API Keys`:
+- **Agent Quickstart:** `https://yourclub.org/llms.txt`
+- **Full OpenAPI 3.1 Spec & Swagger UI:** `https://yourclub.org/api/openapi.json` and `https://yourclub.org/api/docs`
+- **Built-in Streamable HTTP MCP Server:** `https://yourclub.org/mcp` (pass `X-API-Key: cr_live_...` or `Authorization: Bearer cr_live_...`) — lets non-technical admins connect Claude or ChatGPT directly with zero scripts or terminal setup.
+
+For CSV migrations from a previous platform:
 1. Export your existing members CSV from your current club platform.
-2. In ClubRoster `/admin → API Keys`, create a temporary key (e.g., `"Member Migration"`).
-3. Inspect the OpenAPI spec at `https://yourclub.org/api/openapi.json` — specifically `POST /api/v1/admin/members` (which is **idempotent by email** — safe to re-run).
-4. Have an LLM write a 30-line Node/Python script to read your CSV and `POST` each member (`email`, `firstName`, `lastName`, `status`, `expiresAt`, `role`, `customFields`, and **`waiverAcceptedAt`** if they already signed a waiver — omitting `waiverAcceptedAt` will mark them `NEEDS WAIVER` on `/coach`).
+2. In ClubRoster `/admin → API Keys`, create a temporary key (e.g., `"Member Migration"`) and click **Copy Connection Info**.
+3. Use `POST /api/v1/admin/members/bulk` (up to **500 members per request**, idempotent by `email`) or `POST /api/v1/admin/members`. Both accept camelCase fields (`firstName`, `lastName`, `status`, `expiresAt`, `customFields`, `waiverAcceptedAt`) **and** snake_case CSV columns exported by `GET /api/v1/admin/export/members?format=csv` (`first_name`, `last_name`, `membership_status`, `expires_at`, `custom_fields_json`), automatically coercing empty strings (`""`) to `null`.
+4. *(Cloudflare note)* If scripting in Python against a `.workers.dev` or Cloudflare-proxied domain, pass a custom `User-Agent` header (e.g. `User-Agent: ClubRoster-Client/1.0`) because Python's default `urllib` User-Agent can trigger an HTTP 403 at Cloudflare's edge.
 5. Revoke the temporary API key once migration is verified.

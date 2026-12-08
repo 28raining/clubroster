@@ -56,5 +56,7 @@ In **Site Settings**, your board can customize:
 - **Usage & Quotas:** The **Usage & Quotas** tab tracks monthly emails sent (club announcements plus sign-in links/codes) against your club's configurable monthly warning threshold (default 3,000/month), displays live database record counts, alerts admins if external email delivery recently fell back to `/dev-inbox`, and optionally shows live Cloudflare Workers & D1 usage when `CF_ACCOUNT_ID` and a read-only `CF_API_TOKEN` are configured.
 - **Backups:** Your member database is backed up automatically (30-day point-in-time recovery on Cloudflare, or automated nightly encrypted backups when self-hosted), and you can download a fresh CSV export from `/admin` whenever you like.
 
-## 8. Migrating From a Previous Platform (API Keys)
-In the **API Keys** tab, you can generate a temporary key so a technical volunteer (or an AI assistant like Claude Code, Codex, or Antigravity) can import your club's existing member spreadsheet safely. Revoke the key once the import is verified.
+## 8. Migrating Members & Connecting AI Assistants (API Keys & MCP)
+In the **API Keys** tab, you can generate an Admin API key and click **Copy Connection Info** to connect:
+- **Claude / ChatGPT (No Scripts):** Connect directly to your club's built-in MCP server (`https://yourclub.org/mcp`) using the API key to manage members, schedule workouts, post to Slack, send announcements, or check usage.
+- **Migration Scripts / Coding Agents:** Share your club's `/llms.txt` and `/api/openapi.json` URLs plus a temporary API key so an assistant can bulk-import your member spreadsheet (`POST /api/v1/admin/members/bulk`, up to 500 members per request). Revoke temporary migration keys once verified.

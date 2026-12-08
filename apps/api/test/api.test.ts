@@ -1792,4 +1792,307 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
     expect(usageOk.emailHealth.hasRecentFallback).toBe(false);
     expect(usageOk.emailHealth.lastSuccessAt).toBeTruthy();
   });
+
+  it("serves full OpenAPI 3.1 schemas, /llms.txt, CSV round-trip & bulk member upsert, and Streamable HTTP /mcp", async () => {
+    const admin = await signInAs("admin@thedemoclub.org");
+    const coach = await signInAs("coach@thedemoclub.org");
+    const member = await signInAs("maya.chen@example.com");
+
+    // Create an Admin API key to test X-API-Key and Authorization: Bearer cr_live_...
+    const keyRes = await inject({
+      method: "POST",
+      url: "/api/v1/auth/api-keys",
+      headers: { cookie: admin.cookie },
+      payload: { name: "Round 3 External Agent" },
+    });
+    expect(keyRes.statusCode).toBe(201);
+    const apiKey = keyRes.json().apiKey as string;
+    expect(apiKey.startsWith("cr_live_")).toBe(true);
+
+    // 1. Full OpenAPI 3.1 schemas derived from Zod + updated version + /api/docs banner
+    const specRes = await inject({ method: "GET", url: "/api/openapi.json" });
+    expect(specRes.statusCode).toBe(200);
+    const spec = specRes.json();
+    expect(spec.openapi).toBe("3.1.0");
+    expect(spec.info.version).toBe("0.3.1");
+    expect(spec.components.schemas.AdminUpsertMemberRequest.properties.firstName.type).toBe("string");
+    expect(spec.components.schemas.AdminUpsertMemberRequest.required).toEqual(
+      expect.arrayContaining(["email", "firstName", "lastName"]),
+    );
+    expect(spec.components.schemas.CreateEventRequest.properties.recurrence.properties.frequency.enum).toEqual([
+      "weekly",
+      "biweekly",
+      "monthly",
+    ]);
+    expect(spec.components.schemas.UpdateEventRequest.properties.workoutNotes.type).toBe("string");
+    expect(
+      spec.paths["/api/v1/admin/members/bulk"].post.requestBody.content["application/json"].schema.$ref,
+    ).toBe("#/components/schemas/AdminBulkUpsertMembersRequest");
+    expect(spec.paths["/mcp"].post.security).toBeTruthy();
+
+    const docsRes = await inject({ method: "GET", url: "/api/docs" });
+    expect(docsRes.statusCode).toBe(200);
+    expect(docsRes.body).toContain("/llms.txt");
+    expect(docsRes.body).toContain("/mcp");
+    expect(docsRes.body).toContain("X-API-Key");
+
+    // 2. Self-documenting /llms.txt
+    const llmsRes = await inject({ method: "GET", url: "/llms.txt" });
+    expect(llmsRes.statusCode).toBe(200);
+    expect(llmsRes.headers.get("content-type")).toContain("text/plain");
+    expect(llmsRes.body).toContain("/api/openapi.json");
+    expect(llmsRes.body).toContain("/mcp");
+    expect(llmsRes.body).toContain("X-API-Key");
+    expect(llmsRes.body).toContain("User-Agent");
+    expect(llmsRes.body).toContain("/api/v1/admin/members/bulk");
+
+    // 3. CSV export -> snake_case & empty-string round-trip into single and bulk upsert
+    const csvRes = await inject({
+      method: "GET",
+      url: "/api/v1/admin/export/members?format=csv",
+      headers: { "x-api-key": apiKey },
+    });
+    expect(csvRes.statusCode).toBe(200);
+    expect(csvRes.body).toContain("first_name,last_name,phone,role,membership_status");
+
+    // Single upsert with snake_case aliases, empty strings "", string booleans, and JSON custom_fields_json
+    const snakeSingle = await inject({
+      method: "POST",
+      url: "/api/v1/admin/members",
+      headers: { authorization: `Bearer ${apiKey}` },
+      payload: {
+        email: "csv.roundtrip@example.com",
+        first_name: "Casey",
+        last_name: "Runner",
+        phone: "",
+        role: "",
+        membership_status: "active",
+        expires_at: "",
+        directory_opt_in: "false",
+        email_bounced: "false",
+        custom_fields_json: '{"usatNumber":"USAT-999","shirtSize":"M"}',
+        waiver_accepted_at: "2026-06-01",
+      },
+    });
+    expect(snakeSingle.statusCode).toBe(201);
+    expect(snakeSingle.json().email).toBe("csv.roundtrip@example.com");
+
+    // Bulk upsert accepting mixed camelCase + snake_case + 1 invalid row reported in errors[]
+    const bulkRes = await inject({
+      method: "POST",
+      url: "/api/v1/admin/members/bulk",
+      headers: { "x-api-key": apiKey },
+      payload: {
+        members: [
+          {
+            email: "csv.roundtrip@example.com",
+            first_name: "Casey",
+            last_name: "Runner-Updated",
+            phone: "",
+            membership_status: "active",
+            expires_at: "2027-12-31",
+            custom_fields_json: '{"usatNumber":"USAT-1000"}',
+          },
+          {
+            email: "bulk.new@example.com",
+            firstName: "Jordan",
+            lastName: "Cyclist",
+            phone: "",
+            status: "active",
+            expiresAt: "",
+          },
+          {
+            email: "not-an-email",
+            firstName: "Bad",
+            lastName: "Row",
+          },
+        ],
+      },
+    });
+    expect(bulkRes.statusCode).toBe(200);
+    const bulkJson = bulkRes.json();
+    expect(bulkJson.ok).toBe(false);
+    expect(bulkJson.total).toBe(3);
+    expect(bulkJson.created).toBe(1);
+    expect(bulkJson.updated).toBe(1);
+    expect(bulkJson.failed).toBe(1);
+    expect(bulkJson.errors).toHaveLength(1);
+    expect(bulkJson.errors[0].index).toBe(2);
+
+    // 4. Streamable HTTP MCP endpoint (/mcp)
+    const mcpGet = await inject({ method: "GET", url: "/mcp" });
+    expect(mcpGet.statusCode).toBe(405);
+
+    const mcpUnauth = await inject({
+      method: "POST",
+      url: "/mcp",
+      payload: { jsonrpc: "2.0", id: 1, method: "initialize", params: {} },
+    });
+    expect(mcpUnauth.statusCode).toBe(401);
+
+    const mcpMemberForbidden = await inject({
+      method: "POST",
+      url: "/mcp",
+      headers: { cookie: member.cookie },
+      payload: { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} },
+    });
+    expect(mcpMemberForbidden.statusCode).toBe(403);
+
+    const mcpInit = await inject({
+      method: "POST",
+      url: "/mcp",
+      headers: { authorization: `Bearer ${apiKey}` },
+      payload: {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: { protocolVersion: "2025-03-26" },
+      },
+    });
+    expect(mcpInit.statusCode).toBe(200);
+    expect(mcpInit.json().result.serverInfo.name).toBe("clubroster-mcp");
+    expect(mcpInit.json().result.capabilities.tools).toBeTruthy();
+
+    const mcpNotif = await inject({
+      method: "POST",
+      url: "/mcp",
+      headers: { "x-api-key": apiKey },
+      payload: { jsonrpc: "2.0", method: "notifications/initialized" },
+    });
+    expect(mcpNotif.statusCode).toBe(202);
+
+    const mcpToolsList = await inject({
+      method: "POST",
+      url: "/mcp",
+      headers: { "x-api-key": apiKey },
+      payload: { jsonrpc: "2.0", id: 2, method: "tools/list" },
+    });
+    expect(mcpToolsList.statusCode).toBe(200);
+    const toolNames = (mcpToolsList.json().result.tools as Array<{ name: string }>).map(
+      (t) => t.name,
+    );
+    expect(toolNames).toEqual(
+      expect.arrayContaining([
+        "list_members",
+        "upsert_members",
+        "list_events",
+        "create_event",
+        "update_event_workout",
+        "post_event_to_slack",
+        "send_announcement",
+        "get_usage",
+      ]),
+    );
+
+    // MCP tools/call: upsert_members + list_members + create_event + update_event_workout + get_usage
+    const mcpUpsert = await inject({
+      method: "POST",
+      url: "/mcp",
+      headers: { "x-api-key": apiKey },
+      payload: {
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: {
+          name: "upsert_members",
+          arguments: {
+            members: [
+              {
+                email: "mcp.athlete@example.com",
+                first_name: "Morgan",
+                last_name: "Zwift",
+                membership_status: "active",
+                expires_at: "",
+              },
+            ],
+          },
+        },
+      },
+    });
+    expect(mcpUpsert.statusCode).toBe(200);
+    expect(mcpUpsert.json().result.isError).toBeUndefined();
+    expect(mcpUpsert.json().result.structuredContent.created).toBe(1);
+
+    const startsAt = new Date(Date.now() + 4 * 24 * 60 * 60 * 1000).toISOString();
+    const endsAt = new Date(Date.now() + 4 * 24 * 60 * 60 * 1000 + 3600_000).toISOString();
+    const mcpCreateEv = await inject({
+      method: "POST",
+      url: "/mcp",
+      headers: { "x-api-key": apiKey },
+      payload: {
+        jsonrpc: "2.0",
+        id: 4,
+        method: "tools/call",
+        params: {
+          name: "create_event",
+          arguments: {
+            title: "MCP Track Intervals",
+            category: "run",
+            location: "Foothill Track",
+            startsAt,
+            endsAt,
+          },
+        },
+      },
+    });
+    expect(mcpCreateEv.statusCode).toBe(200);
+    const mcpEventId = mcpCreateEv.json().result.structuredContent.event.id as string;
+    expect(mcpEventId).toBeTruthy();
+
+    // Coach can call update_event_workout via MCP, and gets isError: true for admin-only get_usage
+    sentSlackMessages.length = 0;
+    const mcpCoachWorkout = await inject({
+      method: "POST",
+      url: "/mcp",
+      headers: { cookie: coach.cookie },
+      payload: {
+        jsonrpc: "2.0",
+        id: 5,
+        method: "tools/call",
+        params: {
+          name: "update_event_workout",
+          arguments: {
+            eventId: mcpEventId,
+            workoutNotes: "8x400m @ 5K pace",
+            postToSlack: true,
+          },
+        },
+      },
+    });
+    expect(mcpCoachWorkout.statusCode).toBe(200);
+    expect(mcpCoachWorkout.json().result.isError).toBeUndefined();
+    expect(mcpCoachWorkout.json().result.structuredContent.event.workoutNotes).toBe(
+      "8x400m @ 5K pace",
+    );
+    expect(sentSlackMessages).toHaveLength(1);
+
+    const mcpCoachUsage = await inject({
+      method: "POST",
+      url: "/mcp",
+      headers: { cookie: coach.cookie },
+      payload: {
+        jsonrpc: "2.0",
+        id: 6,
+        method: "tools/call",
+        params: { name: "get_usage", arguments: {} },
+      },
+    });
+    expect(mcpCoachUsage.statusCode).toBe(200);
+    expect(mcpCoachUsage.json().result.isError).toBe(true);
+
+    const mcpAdminUsage = await inject({
+      method: "POST",
+      url: "/mcp",
+      headers: { "x-api-key": apiKey },
+      payload: {
+        jsonrpc: "2.0",
+        id: 7,
+        method: "tools/call",
+        params: { name: "get_usage", arguments: {} },
+      },
+    });
+    expect(mcpAdminUsage.statusCode).toBe(200);
+    expect(mcpAdminUsage.json().result.isError).toBeUndefined();
+    expect(mcpAdminUsage.json().result.structuredContent.database.members).toBeGreaterThan(0);
+  });
 });

@@ -1,226 +1,1144 @@
+import {
+  AcceptWaiverSchema,
+  AdminBulkUpsertMembersBaseSchema,
+  AdminPatchMemberSchema,
+  AdminUpsertMemberBaseSchema,
+  BounceWebhookSchema,
+  ClubSettingsSchema,
+  CoachWalkupSchema,
+  ContactFormSchema,
+  CreateAnnouncementSchema,
+  CreateApiKeySchema,
+  CreateClubRoleSchema,
+  CreateEventSchema,
+  CreateMailingListSchema,
+  CreateMemberTypeSchema,
+  DonateCheckoutSchema,
+  JoinCheckoutSchema,
+  MagicLinkRequestSchema,
+  PostEventToSlackSchema,
+  TestAnnouncementEmailSchema,
+  UpdateClubRoleSchema,
+  UpdateEventSchema,
+  UpdateMailingListSchema,
+  UpdateMemberTypeSchema,
+  UpdateProfileSchema,
+  VerifyCodeRequestSchema,
+} from "@clubroster/shared";
 import type { AppConfig } from "../config.js";
+import { zodToJsonSchema, type JsonSchema } from "./zod-openapi.js";
 
-export function buildOpenApiSpec(config: AppConfig) {
+const AUTH_SECURITY = [{ apiKeyAuth: [] }, { bearerAuth: [] }, { cookieAuth: [] }];
+
+function ref(name: string): JsonSchema {
+  return { $ref: `#/components/schemas/${name}` };
+}
+
+function jsonBody(schema: JsonSchema | string, required = true): JsonSchema {
+  return {
+    required,
+    content: {
+      "application/json": {
+        schema: typeof schema === "string" ? ref(schema) : schema,
+      },
+    },
+  };
+}
+
+function jsonResponse(description: string, schema: JsonSchema | string = "GenericOkResponse"): JsonSchema {
+  return {
+    description,
+    content: {
+      "application/json": {
+        schema: typeof schema === "string" ? ref(schema) : schema,
+      },
+    },
+  };
+}
+
+function pathParam(name: string, description: string): JsonSchema {
+  return {
+    name,
+    in: "path",
+    required: true,
+    description,
+    schema: { type: "string" },
+  };
+}
+
+function queryParam(name: string, description: string, schema: JsonSchema = { type: "string" }): JsonSchema {
+  return {
+    name,
+    in: "query",
+    required: false,
+    description,
+    schema,
+  };
+}
+
+function standardErrorResponses(includeForbidden = false): Record<string, JsonSchema> {
+  return {
+    "400": jsonResponse("Invalid request payload", "ErrorResponse"),
+    "401": jsonResponse("Authentication required", "ErrorResponse"),
+    ...(includeForbidden ? { "403": jsonResponse("Insufficient role permissions", "ErrorResponse") } : {}),
+  };
+}
+
+export function buildOpenApiSpec(config: AppConfig, version = "0.3.1") {
+  const adminUpsertSchema = zodToJsonSchema(AdminUpsertMemberBaseSchema);
+  adminUpsertSchema.description =
+    "Idempotently create or update a member by email. Also accepts CSV snake_case aliases (first_name, last_name, membership_status, member_type_slug, expires_at, directory_opt_in, email_bounced, custom_fields_json, waiver_accepted_at, waiver_version) and coerces empty strings (\"\") to null/undefined.";
+
+  const adminBulkUpsertSchema = zodToJsonSchema(AdminBulkUpsertMembersBaseSchema);
+  adminBulkUpsertSchema.description =
+    "Upsert 1 to 500 members in a single request (idempotent by email). Accepts either { \"members\": [...] } or a top-level JSON array [...]. Each row supports both camelCase and CSV snake_case columns.";
+
+  const schemas: Record<string, JsonSchema> = {
+    // Shared Zod-derived request schemas
+    MagicLinkRequest: zodToJsonSchema(MagicLinkRequestSchema),
+    VerifyCodeRequest: zodToJsonSchema(VerifyCodeRequestSchema),
+    CreateApiKeyRequest: zodToJsonSchema(CreateApiKeySchema),
+    UpdateProfileRequest: zodToJsonSchema(UpdateProfileSchema),
+    AcceptWaiverRequest: zodToJsonSchema(AcceptWaiverSchema),
+    AdminUpsertMemberRequest: adminUpsertSchema,
+    AdminBulkUpsertMembersRequest: adminBulkUpsertSchema,
+    AdminPatchMemberRequest: zodToJsonSchema(AdminPatchMemberSchema),
+    CreateMemberTypeRequest: zodToJsonSchema(CreateMemberTypeSchema),
+    UpdateMemberTypeRequest: zodToJsonSchema(UpdateMemberTypeSchema),
+    CreateMailingListRequest: zodToJsonSchema(CreateMailingListSchema),
+    UpdateMailingListRequest: zodToJsonSchema(UpdateMailingListSchema),
+    CreateClubRoleRequest: zodToJsonSchema(CreateClubRoleSchema),
+    UpdateClubRoleRequest: zodToJsonSchema(UpdateClubRoleSchema),
+    CreateEventRequest: zodToJsonSchema(CreateEventSchema),
+    UpdateEventRequest: zodToJsonSchema(UpdateEventSchema),
+    PostEventToSlackRequest: zodToJsonSchema(PostEventToSlackSchema),
+    CoachWalkupRequest: zodToJsonSchema(CoachWalkupSchema),
+    JoinCheckoutRequest: zodToJsonSchema(JoinCheckoutSchema),
+    DonateCheckoutRequest: zodToJsonSchema(DonateCheckoutSchema),
+    CreateAnnouncementRequest: zodToJsonSchema(CreateAnnouncementSchema),
+    TestAnnouncementEmailRequest: zodToJsonSchema(TestAnnouncementEmailSchema),
+    ContactFormRequest: zodToJsonSchema(ContactFormSchema),
+    BounceWebhookRequest: zodToJsonSchema(BounceWebhookSchema),
+    ClubSettings: zodToJsonSchema(ClubSettingsSchema),
+    ClubSettingsPatchRequest: zodToJsonSchema(ClubSettingsSchema.partial()),
+
+    // Common response & auxiliary schemas
+    GenericOkResponse: {
+      type: "object",
+      properties: { ok: { type: "boolean" } },
+      required: ["ok"],
+    },
+    ErrorResponse: {
+      type: "object",
+      properties: {
+        error: { type: "string" },
+        code: { type: "string" },
+        details: { type: "object", additionalProperties: true },
+      },
+      required: ["error"],
+    },
+    HealthResponse: {
+      type: "object",
+      properties: {
+        ok: { type: "boolean" },
+        service: { type: "string" },
+        version: { type: "string" },
+        clubName: { type: "string" },
+        billingMode: { type: "string", enum: ["stripe", "mock"] },
+        emailProvider: { type: "string" },
+        demoMode: { type: "boolean" },
+      },
+      required: ["ok", "service", "version", "clubName"],
+    },
+    AdminMemberItem: {
+      type: "object",
+      properties: {
+        id: { type: "string" },
+        email: { type: "string", format: "email" },
+        firstName: { type: "string" },
+        lastName: { type: "string" },
+        phone: { type: ["string", "null"] },
+        role: { type: "string", enum: ["member", "coach", "admin"] },
+        membershipStatus: { type: "string", enum: ["active", "pending", "expired", "canceled"] },
+        expiresAt: { type: ["string", "null"], format: "date-time" },
+        directoryOptIn: { type: "boolean" },
+        emailBounced: { type: "boolean" },
+        customFields: { type: "object", additionalProperties: true },
+        waiverAccepted: { type: "boolean" },
+      },
+    },
+    AdminUpsertMemberResponse: {
+      type: "object",
+      properties: {
+        ok: { type: "boolean" },
+        created: { type: "boolean" },
+        userId: { type: "string" },
+        email: { type: "string", format: "email" },
+        status: { type: "string", enum: ["active", "pending", "expired", "canceled"] },
+      },
+      required: ["ok", "created", "userId", "email", "status"],
+    },
+    AdminBulkUpsertMembersResponse: {
+      type: "object",
+      properties: {
+        ok: { type: "boolean" },
+        total: { type: "integer" },
+        created: { type: "integer" },
+        updated: { type: "integer" },
+        failed: { type: "integer" },
+        errors: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              index: { type: "integer" },
+              email: { type: "string" },
+              error: { type: "string" },
+            },
+            required: ["index", "error"],
+          },
+        },
+      },
+      required: ["ok", "total", "created", "updated", "failed", "errors"],
+    },
+    EventItem: {
+      type: "object",
+      properties: {
+        id: { type: "string" },
+        title: { type: "string" },
+        description: { type: ["string", "null"] },
+        workoutNotes: { type: ["string", "null"] },
+        category: { type: "string" },
+        location: { type: ["string", "null"] },
+        startsAt: { type: ["string", "null"], format: "date-time" },
+        endsAt: { type: ["string", "null"], format: "date-time" },
+        capacity: { type: ["integer", "null"] },
+        priceCents: { type: "integer" },
+        membershipRequired: { type: "boolean" },
+        seriesId: { type: ["string", "null"] },
+        slackPostedAt: { type: ["string", "null"], format: "date-time" },
+        coachName: { type: ["string", "null"] },
+        confirmedCount: { type: ["integer", "null"] },
+        waitlistedCount: { type: ["integer", "null"] },
+        spotsRemaining: { type: ["integer", "null"] },
+      },
+    },
+    SlackDeliverySummary: {
+      type: "object",
+      properties: {
+        posted: { type: "boolean" },
+        channels: { type: "array", items: { type: "string" } },
+        error: { type: "string" },
+      },
+      required: ["posted", "channels"],
+    },
+  };
+
   return {
     openapi: "3.1.0",
     info: {
-      title: "ClubRoster API",
+      title: `${config.CLUB_NAME} — ClubRoster API`,
       description:
-        "Open-source, self-hosted club management API for custom static HTML sites, AI agents, and native mobile apps.",
-      version: "0.2.0",
+        "Open-source, self-hosted club management REST API & Streamable HTTP MCP server for custom static HTML sites, AI agents, and native mobile apps. See /llms.txt for an agent quickstart and /mcp for the built-in MCP endpoint.",
+      version,
     },
     servers: [{ url: config.APP_URL }],
     components: {
       securitySchemes: {
-        cookieAuth: { type: "apiKey", in: "cookie", name: "cr_session" },
-        bearerAuth: { type: "http", scheme: "bearer", bearerFormat: "JWT" },
-        apiKeyAuth: { type: "apiKey", in: "header", name: "X-API-Key" },
+        apiKeyAuth: {
+          type: "apiKey",
+          in: "header",
+          name: "X-API-Key",
+          description: "Admin API key generated in /admin → API Keys (format: cr_live_...). Also accepted as Authorization: Bearer cr_live_...",
+        },
+        bearerAuth: {
+          type: "http",
+          scheme: "bearer",
+          bearerFormat: "JWT",
+          description: "Member/Coach/Admin Bearer JWT (or Admin API key prefixed with cr_live_)",
+        },
+        cookieAuth: {
+          type: "apiKey",
+          in: "cookie",
+          name: "cr_session",
+          description: "90-day HTTP-only browser session cookie",
+        },
       },
+      schemas,
     },
     paths: {
+      "/llms.txt": {
+        get: {
+          tags: ["system"],
+          summary: "Plain-text guide for external AI agents and automation scripts",
+          responses: {
+            "200": {
+              description: "Agent quickstart document",
+              content: { "text/plain": { schema: { type: "string" } } },
+            },
+          },
+        },
+      },
+      "/mcp": {
+        post: {
+          tags: ["system"],
+          summary: "Streamable HTTP Model Context Protocol (MCP) JSON-RPC 2.0 endpoint (coach/admin)",
+          security: AUTH_SECURITY,
+          requestBody: jsonBody({
+            type: "object",
+            properties: {
+              jsonrpc: { type: "string", const: "2.0" },
+              id: { anyOf: [{ type: "string" }, { type: "integer" }] },
+              method: {
+                type: "string",
+                enum: ["initialize", "notifications/initialized", "ping", "tools/list", "tools/call"],
+              },
+              params: { type: "object", additionalProperties: true },
+            },
+            required: ["jsonrpc", "method"],
+          }),
+          responses: {
+            "200": jsonResponse("JSON-RPC 2.0 response", { type: "object", additionalProperties: true }),
+            "202": { description: "Notification accepted" },
+            "401": jsonResponse("Authentication required", "ErrorResponse"),
+            "403": jsonResponse("Requires coach or admin role", "ErrorResponse"),
+          },
+        },
+      },
       "/api/v1/health": {
-        get: { tags: ["system"], summary: "Health check and club metadata" },
+        get: {
+          tags: ["system"],
+          summary: "Health check and club metadata",
+          responses: { "200": jsonResponse("Service health and metadata", "HealthResponse") },
+        },
       },
       "/api/v1/settings": {
-        get: { tags: ["system"], summary: "Get public club site settings (categories, waiver, custom fields, contact department labels, donations)" },
+        get: {
+          tags: ["system"],
+          summary: "Get public club site settings (categories, waiver, custom fields, contact department labels, donations)",
+          responses: {
+            "200": jsonResponse("Public club settings", {
+              type: "object",
+              properties: { settings: { type: "object", additionalProperties: true } },
+            }),
+          },
+        },
       },
       "/api/v1/admin/settings": {
-        get: { tags: ["admin"], summary: "Get full club site settings including contact recipients and Slack webhooks (admin only)" },
-        patch: { tags: ["admin"], summary: "Update club site settings (admin only)" },
+        get: {
+          tags: ["admin"],
+          summary: "Get full club site settings including contact recipients and Slack webhooks (admin only)",
+          security: AUTH_SECURITY,
+          responses: {
+            "200": jsonResponse("Full club settings", {
+              type: "object",
+              properties: { settings: ref("ClubSettings") },
+            }),
+            ...standardErrorResponses(true),
+          },
+        },
+        patch: {
+          tags: ["admin"],
+          summary: "Update club site settings (admin only)",
+          security: AUTH_SECURITY,
+          requestBody: jsonBody("ClubSettingsPatchRequest"),
+          responses: {
+            "200": jsonResponse("Updated club settings", {
+              type: "object",
+              properties: { ok: { type: "boolean" }, settings: ref("ClubSettings") },
+            }),
+            ...standardErrorResponses(true),
+          },
+        },
       },
       "/api/v1/admin/slack/test": {
-        post: { tags: ["admin"], summary: "Send a test message to a configured Slack Incoming Webhook (admin only)" },
-      },
-      "/api/v1/auth/magic-link": {
-        post: { tags: ["auth"], summary: "Request a passwordless magic link and 6-digit login code" },
-      },
-      "/api/v1/auth/verify": {
-        get: { tags: ["auth"], summary: "Verify magic link token and set 90-day session cookie" },
-      },
-      "/api/v1/auth/verify-code": {
-        post: { tags: ["auth"], summary: "Verify 6-digit login code and optionally issue Bearer JWT" },
-      },
-      "/api/v1/auth/me": {
-        get: { tags: ["auth"], summary: "Get current signed-in member, role, and membership status" },
-      },
-      "/api/v1/auth/logout": {
-        post: { tags: ["auth"], summary: "Sign out and revoke current browser session" },
-      },
-      "/api/v1/auth/passkeys": {
-        get: { tags: ["auth"], summary: "List registered passkeys (WebAuthn credentials) for the signed-in member" },
-      },
-      "/api/v1/auth/passkeys/{id}": {
-        delete: { tags: ["auth"], summary: "Delete a registered passkey owned by the signed-in member" },
-      },
-      "/api/v1/auth/passkeys/register/options": {
-        post: { tags: ["auth"], summary: "Generate WebAuthn registration options for adding a passkey (authenticated)" },
-      },
-      "/api/v1/auth/passkeys/register/verify": {
-        post: { tags: ["auth"], summary: "Verify WebAuthn registration attestation and save a new passkey (authenticated)" },
-      },
-      "/api/v1/auth/passkeys/login/options": {
-        post: { tags: ["auth"], summary: "Generate WebAuthn authentication options for passkey sign-in (usernameless or optional email)" },
-      },
-      "/api/v1/auth/passkeys/login/verify": {
-        post: { tags: ["auth"], summary: "Verify WebAuthn passkey assertion and issue 90-day session cookie (and optional Bearer JWT)" },
-      },
-      "/api/v1/auth/api-keys": {
-        get: { tags: ["auth"], summary: "List Admin API keys" },
-        post: { tags: ["auth"], summary: "Create an Admin API key" },
-      },
-      "/api/v1/auth/api-keys/{id}": {
-        delete: { tags: ["auth"], summary: "Revoke an Admin API key" },
-      },
-      "/api/v1/members/types": {
-        get: { tags: ["members"], summary: "List active membership tiers" },
-      },
-      "/api/v1/members/me": {
-        patch: { tags: ["members"], summary: "Update signed-in member profile and custom fields" },
-      },
-      "/api/v1/members/me/waiver": {
-        post: { tags: ["members"], summary: "Record signed club waiver acceptance" },
-      },
-      "/api/v1/members/me/calendar-token": {
-        get: { tags: ["members"], summary: "Get signed-in member's private tokenized iCal subscription URLs (all & registered)" },
-      },
-      "/api/v1/members/me/calendar-token/rotate": {
-        post: { tags: ["members"], summary: "Rotate/revoke the signed-in member's private iCal subscription token" },
-      },
-      "/api/v1/members/directory": {
-        get: { tags: ["members"], summary: "Members-only opt-in directory" },
-      },
-      "/api/v1/members/search": {
-        get: { tags: ["members"], summary: "Typeahead member search (coach/admin)" },
-      },
-      "/api/v1/admin/members": {
-        get: { tags: ["admin"], summary: "List members and summary counts" },
         post: {
           tags: ["admin"],
-          summary: "Idempotently create or update a member by email (great for LLM migrations)",
+          summary: "Send a test message to a configured Slack Incoming Webhook (admin only)",
+          security: AUTH_SECURITY,
+          requestBody: jsonBody("PostEventToSlackRequest", false),
+          responses: {
+            "200": jsonResponse("Slack test message sent", {
+              type: "object",
+              properties: { ok: { type: "boolean" }, channelLabel: { type: "string" } },
+            }),
+            ...standardErrorResponses(true),
+          },
+        },
+      },
+      "/api/v1/auth/magic-link": {
+        post: {
+          tags: ["auth"],
+          summary: "Request a passwordless magic link and 6-digit login code",
+          requestBody: jsonBody("MagicLinkRequest"),
+          responses: {
+            "200": jsonResponse("Magic link sent", {
+              type: "object",
+              properties: { ok: { type: "boolean" }, message: { type: "string" } },
+            }),
+            "400": jsonResponse("Invalid email", "ErrorResponse"),
+          },
+        },
+      },
+      "/api/v1/auth/verify": {
+        get: {
+          tags: ["auth"],
+          summary: "Verify magic link token and set 90-day session cookie",
+          parameters: [queryParam("token", "One-time magic link token")],
+          responses: { "302": { description: "Redirect to application with session cookie set" } },
+        },
+      },
+      "/api/v1/auth/verify-code": {
+        post: {
+          tags: ["auth"],
+          summary: "Verify 6-digit login code and optionally issue Bearer JWT",
+          requestBody: jsonBody("VerifyCodeRequest"),
+          responses: {
+            "200": jsonResponse("Authenticated user and optional bearerToken", {
+              type: "object",
+              properties: {
+                ok: { type: "boolean" },
+                user: { type: "object", additionalProperties: true },
+                bearerToken: { type: "string" },
+              },
+            }),
+            "400": jsonResponse("Invalid or expired code", "ErrorResponse"),
+          },
+        },
+      },
+      "/api/v1/auth/me": {
+        get: {
+          tags: ["auth"],
+          summary: "Get current signed-in member, role, and membership status",
+          responses: {
+            "200": jsonResponse("Authentication state", {
+              type: "object",
+              properties: {
+                authenticated: { type: "boolean" },
+                user: { anyOf: [{ type: "object", additionalProperties: true }, { type: "null" }] },
+              },
+            }),
+          },
+        },
+      },
+      "/api/v1/auth/logout": {
+        post: {
+          tags: ["auth"],
+          summary: "Sign out and revoke current browser session",
+          responses: { "200": jsonResponse("Signed out") },
+        },
+      },
+      "/api/v1/auth/passkeys": {
+        get: {
+          tags: ["auth"],
+          summary: "List registered passkeys (WebAuthn credentials) for the signed-in member",
+          security: AUTH_SECURITY,
+          responses: {
+            "200": jsonResponse("Passkey list", {
+              type: "object",
+              properties: { passkeys: { type: "array", items: { type: "object", additionalProperties: true } } },
+            }),
+            "401": jsonResponse("Authentication required", "ErrorResponse"),
+          },
+        },
+      },
+      "/api/v1/auth/passkeys/{id}": {
+        delete: {
+          tags: ["auth"],
+          summary: "Delete a registered passkey owned by the signed-in member",
+          security: AUTH_SECURITY,
+          parameters: [pathParam("id", "Passkey ID")],
+          responses: { "200": jsonResponse("Passkey deleted"), ...standardErrorResponses() },
+        },
+      },
+      "/api/v1/auth/passkeys/register/options": {
+        post: {
+          tags: ["auth"],
+          summary: "Generate WebAuthn registration options for adding a passkey (authenticated)",
+          security: AUTH_SECURITY,
+          responses: { "200": jsonResponse("WebAuthn PublicKeyCredentialCreationOptions", { type: "object", additionalProperties: true }) },
+        },
+      },
+      "/api/v1/auth/passkeys/register/verify": {
+        post: {
+          tags: ["auth"],
+          summary: "Verify WebAuthn registration attestation and save a new passkey (authenticated)",
+          security: AUTH_SECURITY,
+          requestBody: jsonBody({
+            type: "object",
+            properties: {
+              response: { type: "object", additionalProperties: true },
+              deviceName: { type: "string" },
+            },
+            required: ["response"],
+          }),
+          responses: { "201": jsonResponse("Passkey saved"), ...standardErrorResponses() },
+        },
+      },
+      "/api/v1/auth/passkeys/login/options": {
+        post: {
+          tags: ["auth"],
+          summary: "Generate WebAuthn authentication options for passkey sign-in (usernameless or optional email)",
+          requestBody: jsonBody({ type: "object", properties: { email: { type: "string", format: "email" } } }, false),
+          responses: { "200": jsonResponse("WebAuthn PublicKeyCredentialRequestOptions", { type: "object", additionalProperties: true }) },
+        },
+      },
+      "/api/v1/auth/passkeys/login/verify": {
+        post: {
+          tags: ["auth"],
+          summary: "Verify WebAuthn passkey assertion and issue 90-day session cookie (and optional Bearer JWT)",
+          requestBody: jsonBody({
+            type: "object",
+            properties: {
+              response: { type: "object", additionalProperties: true },
+              issueBearerToken: { type: "boolean" },
+            },
+            required: ["response"],
+          }),
+          responses: { "200": jsonResponse("Passkey login verified"), "400": jsonResponse("Verification failed", "ErrorResponse") },
+        },
+      },
+      "/api/v1/auth/api-keys": {
+        get: {
+          tags: ["auth"],
+          summary: "List Admin API keys (admin)",
+          security: AUTH_SECURITY,
+          responses: {
+            "200": jsonResponse("API keys", {
+              type: "object",
+              properties: { apiKeys: { type: "array", items: { type: "object", additionalProperties: true } } },
+            }),
+            ...standardErrorResponses(true),
+          },
+        },
+        post: {
+          tags: ["auth"],
+          summary: "Create an Admin API key (admin)",
+          security: AUTH_SECURITY,
+          requestBody: jsonBody("CreateApiKeyRequest"),
+          responses: {
+            "201": jsonResponse("Created API key (plaintext key shown once)", {
+              type: "object",
+              properties: {
+                apiKey: { type: "string" },
+                id: { type: "string" },
+                name: { type: "string" },
+                keyPrefix: { type: "string" },
+              },
+            }),
+            ...standardErrorResponses(true),
+          },
+        },
+      },
+      "/api/v1/auth/api-keys/{id}": {
+        delete: {
+          tags: ["auth"],
+          summary: "Revoke an Admin API key (admin)",
+          security: AUTH_SECURITY,
+          parameters: [pathParam("id", "API key ID")],
+          responses: { "200": jsonResponse("API key revoked"), ...standardErrorResponses(true) },
+        },
+      },
+      "/api/v1/members/types": {
+        get: {
+          tags: ["members"],
+          summary: "List active membership tiers",
+          responses: {
+            "200": jsonResponse("Active membership tiers", {
+              type: "object",
+              properties: { memberTypes: { type: "array", items: { type: "object", additionalProperties: true } } },
+            }),
+          },
+        },
+      },
+      "/api/v1/members/me": {
+        patch: {
+          tags: ["members"],
+          summary: "Update signed-in member profile and custom fields",
+          security: AUTH_SECURITY,
+          requestBody: jsonBody("UpdateProfileRequest"),
+          responses: { "200": jsonResponse("Updated user", { type: "object", properties: { user: { type: "object", additionalProperties: true } } }), ...standardErrorResponses() },
+        },
+      },
+      "/api/v1/members/me/waiver": {
+        post: {
+          tags: ["members"],
+          summary: "Record signed club waiver acceptance",
+          security: AUTH_SECURITY,
+          requestBody: jsonBody("AcceptWaiverRequest"),
+          responses: { "201": jsonResponse("Waiver accepted"), ...standardErrorResponses() },
+        },
+      },
+      "/api/v1/members/me/calendar-token": {
+        get: {
+          tags: ["members"],
+          summary: "Get signed-in member's private tokenized iCal subscription URLs (all & registered)",
+          security: AUTH_SECURITY,
+          responses: {
+            "200": jsonResponse("Member iCal URLs", {
+              type: "object",
+              properties: { token: { type: "string" }, allUrl: { type: "string", format: "uri" }, registeredUrl: { type: "string", format: "uri" } },
+            }),
+            "401": jsonResponse("Authentication required", "ErrorResponse"),
+          },
+        },
+      },
+      "/api/v1/members/me/calendar-token/rotate": {
+        post: {
+          tags: ["members"],
+          summary: "Rotate/revoke the signed-in member's private iCal subscription token",
+          security: AUTH_SECURITY,
+          responses: { "200": jsonResponse("Rotated iCal URLs"), "401": jsonResponse("Authentication required", "ErrorResponse") },
+        },
+      },
+      "/api/v1/members/directory": {
+        get: {
+          tags: ["members"],
+          summary: "Members-only opt-in directory",
+          security: AUTH_SECURITY,
+          parameters: [queryParam("q", "Optional name/email search filter")],
+          responses: {
+            "200": jsonResponse("Directory entries", {
+              type: "object",
+              properties: { members: { type: "array", items: { type: "object", additionalProperties: true } } },
+            }),
+            ...standardErrorResponses(true),
+          },
+        },
+      },
+      "/api/v1/members/search": {
+        get: {
+          tags: ["members"],
+          summary: "Typeahead member search (coach/admin)",
+          security: AUTH_SECURITY,
+          parameters: [queryParam("q", "Name or email query")],
+          responses: {
+            "200": jsonResponse("Matching members", {
+              type: "object",
+              properties: { members: { type: "array", items: { type: "object", additionalProperties: true } } },
+            }),
+            ...standardErrorResponses(true),
+          },
+        },
+      },
+      "/api/v1/admin/members": {
+        get: {
+          tags: ["admin"],
+          summary: "List members and summary counts (admin)",
+          security: AUTH_SECURITY,
+          parameters: [
+            queryParam("q", "Optional name or email search"),
+            queryParam("status", "Filter by membership status", { type: "string", enum: ["active", "pending", "expired", "canceled"] }),
+            queryParam("role", "Filter by user role", { type: "string", enum: ["member", "coach", "admin"] }),
+          ],
+          responses: {
+            "200": jsonResponse("Members list and status counts", {
+              type: "object",
+              properties: {
+                counts: { type: "object", additionalProperties: { type: "integer" } },
+                members: { type: "array", items: ref("AdminMemberItem") },
+              },
+            }),
+            ...standardErrorResponses(true),
+          },
+        },
+        post: {
+          tags: ["admin"],
+          summary: "Idempotently create or update a member by email (accepts camelCase or CSV snake_case)",
+          security: AUTH_SECURITY,
+          requestBody: jsonBody("AdminUpsertMemberRequest"),
+          responses: {
+            "200": jsonResponse("Existing member updated", "AdminUpsertMemberResponse"),
+            "201": jsonResponse("New member created", "AdminUpsertMemberResponse"),
+            ...standardErrorResponses(true),
+          },
+        },
+      },
+      "/api/v1/admin/members/bulk": {
+        post: {
+          tags: ["admin"],
+          summary: "Bulk upsert up to 500 members in one request (idempotent by email; accepts camelCase or CSV snake_case)",
+          security: AUTH_SECURITY,
+          requestBody: jsonBody("AdminBulkUpsertMembersRequest"),
+          responses: {
+            "200": jsonResponse("Bulk upsert summary with per-row errors", "AdminBulkUpsertMembersResponse"),
+            ...standardErrorResponses(true),
+          },
         },
       },
       "/api/v1/admin/members/{id}": {
-        patch: { tags: ["admin"], summary: "Update member role, status, expiry, or bounce flag" },
+        patch: {
+          tags: ["admin"],
+          summary: "Update member role, status, expiry, or bounce flag (admin)",
+          security: AUTH_SECURITY,
+          parameters: [pathParam("id", "Member user ID")],
+          requestBody: jsonBody("AdminPatchMemberRequest"),
+          responses: { "200": jsonResponse("Member updated"), ...standardErrorResponses(true) },
+        },
       },
       "/api/v1/admin/export/members": {
-        get: { tags: ["admin"], summary: "Export member roster as JSON or CSV" },
+        get: {
+          tags: ["admin"],
+          summary: "Export member roster as JSON or CSV (round-trips cleanly into POST /api/v1/admin/members/bulk)",
+          security: AUTH_SECURITY,
+          parameters: [queryParam("format", "Export format", { type: "string", enum: ["json", "csv"], default: "json" })],
+          responses: {
+            "200": {
+              description: "Exported roster (JSON or CSV)",
+              content: {
+                "application/json": { schema: { type: "object", properties: { exportedAt: { type: "string" }, count: { type: "integer" }, members: { type: "array", items: ref("AdminMemberItem") } } } },
+                "text/csv": { schema: { type: "string" } },
+              },
+            },
+            ...standardErrorResponses(true),
+          },
+        },
       },
       "/api/v1/admin/member-types": {
-        get: { tags: ["admin"], summary: "List all membership tiers including inactive (admin)" },
-        post: { tags: ["admin"], summary: "Create a membership tier with billing interval and optional fixed expiry (admin)" },
+        get: {
+          tags: ["admin"],
+          summary: "List all membership tiers including inactive (admin)",
+          security: AUTH_SECURITY,
+          responses: { "200": jsonResponse("All membership tiers", { type: "object", properties: { memberTypes: { type: "array", items: { type: "object", additionalProperties: true } } } }), ...standardErrorResponses(true) },
+        },
+        post: {
+          tags: ["admin"],
+          summary: "Create a membership tier with billing interval and optional fixed expiry (admin)",
+          security: AUTH_SECURITY,
+          requestBody: jsonBody("CreateMemberTypeRequest"),
+          responses: { "201": jsonResponse("Created membership tier"), ...standardErrorResponses(true) },
+        },
       },
       "/api/v1/admin/member-types/{id}": {
-        patch: { tags: ["admin"], summary: "Update a membership tier (admin)" },
-        delete: { tags: ["admin"], summary: "Delete a membership tier (admin)" },
+        patch: {
+          tags: ["admin"],
+          summary: "Update a membership tier (admin)",
+          security: AUTH_SECURITY,
+          parameters: [pathParam("id", "Membership tier ID")],
+          requestBody: jsonBody("UpdateMemberTypeRequest"),
+          responses: { "200": jsonResponse("Updated membership tier"), ...standardErrorResponses(true) },
+        },
+        delete: {
+          tags: ["admin"],
+          summary: "Delete a membership tier (admin)",
+          security: AUTH_SECURITY,
+          parameters: [pathParam("id", "Membership tier ID")],
+          responses: { "200": jsonResponse("Deleted membership tier"), ...standardErrorResponses(true) },
+        },
       },
       "/api/v1/admin/mailing-lists": {
-        post: { tags: ["admin"], summary: "Create a club mailing list (admin)" },
+        post: {
+          tags: ["admin"],
+          summary: "Create a club mailing list (admin)",
+          security: AUTH_SECURITY,
+          requestBody: jsonBody("CreateMailingListRequest"),
+          responses: { "201": jsonResponse("Created mailing list"), ...standardErrorResponses(true) },
+        },
       },
       "/api/v1/admin/mailing-lists/{id}": {
-        patch: { tags: ["admin"], summary: "Update a club mailing list (admin)" },
-        delete: { tags: ["admin"], summary: "Delete a club mailing list (admin)" },
+        patch: {
+          tags: ["admin"],
+          summary: "Update a club mailing list (admin)",
+          security: AUTH_SECURITY,
+          parameters: [pathParam("id", "Mailing list ID")],
+          requestBody: jsonBody("UpdateMailingListRequest"),
+          responses: { "200": jsonResponse("Updated mailing list"), ...standardErrorResponses(true) },
+        },
+        delete: {
+          tags: ["admin"],
+          summary: "Delete a club mailing list (admin)",
+          security: AUTH_SECURITY,
+          parameters: [pathParam("id", "Mailing list ID")],
+          responses: { "200": jsonResponse("Deleted mailing list"), ...standardErrorResponses(true) },
+        },
       },
       "/api/v1/roles": {
-        get: { tags: ["members"], summary: "List public club leadership / board roles and currently assigned member names" },
+        get: {
+          tags: ["members"],
+          summary: "List public club leadership / board roles and currently assigned member names",
+          responses: { "200": jsonResponse("Public club roles", { type: "object", properties: { roles: { type: "array", items: { type: "object", additionalProperties: true } } } }) },
+        },
       },
       "/api/v1/admin/roles": {
-        get: { tags: ["admin"], summary: "List all club roles / board positions with assigned members (admin)" },
-        post: { tags: ["admin"], summary: "Create a custom club role / board position and optionally assign members (admin)" },
+        get: {
+          tags: ["admin"],
+          summary: "List all club roles / board positions with assigned members (admin)",
+          security: AUTH_SECURITY,
+          responses: { "200": jsonResponse("All club roles"), ...standardErrorResponses(true) },
+        },
+        post: {
+          tags: ["admin"],
+          summary: "Create a custom club role / board position and optionally assign members (admin)",
+          security: AUTH_SECURITY,
+          requestBody: jsonBody("CreateClubRoleRequest"),
+          responses: { "201": jsonResponse("Created club role"), ...standardErrorResponses(true) },
+        },
       },
       "/api/v1/admin/roles/{id}": {
-        patch: { tags: ["admin"], summary: "Update a club role or modify which members hold that position (admin)" },
-        delete: { tags: ["admin"], summary: "Delete a club role / board position (admin)" },
+        patch: {
+          tags: ["admin"],
+          summary: "Update a club role or modify which members hold that position (admin)",
+          security: AUTH_SECURITY,
+          parameters: [pathParam("id", "Club role ID")],
+          requestBody: jsonBody("UpdateClubRoleRequest"),
+          responses: { "200": jsonResponse("Updated club role"), ...standardErrorResponses(true) },
+        },
+        delete: {
+          tags: ["admin"],
+          summary: "Delete a club role / board position (admin)",
+          security: AUTH_SECURITY,
+          parameters: [pathParam("id", "Club role ID")],
+          responses: { "200": jsonResponse("Deleted club role"), ...standardErrorResponses(true) },
+        },
       },
       "/api/v1/admin/audit-logs": {
-        get: { tags: ["admin"], summary: "List recent audit log entries" },
+        get: {
+          tags: ["admin"],
+          summary: "List recent audit log entries (admin)",
+          security: AUTH_SECURITY,
+          responses: { "200": jsonResponse("Audit logs", { type: "object", properties: { logs: { type: "array", items: { type: "object", additionalProperties: true } } } }), ...standardErrorResponses(true) },
+        },
       },
       "/api/v1/events": {
-        get: { tags: ["events"], summary: "List upcoming sessions with spot counts (redacted when signed out)" },
-        post: { tags: ["events"], summary: "Create a single session or recurring series (weekly/biweekly/monthly) (coach/admin)" },
+        get: {
+          tags: ["events"],
+          summary: "List upcoming sessions with spot counts (respects privacy settings when signed out)",
+          parameters: [
+            queryParam("category", "Filter by event category slug (e.g. swim, bike, run)"),
+            queryParam("includePast", "Include past events when set to 'true'", { type: "string", enum: ["true", "false"] }),
+            queryParam("todayOnly", "Return only today's events when set to 'true'", { type: "string", enum: ["true", "false"] }),
+          ],
+          responses: {
+            "200": jsonResponse("Events list", {
+              type: "object",
+              properties: { events: { type: "array", items: ref("EventItem") } },
+            }),
+          },
+        },
+        post: {
+          tags: ["events"],
+          summary: "Create a single session or recurring series (weekly/biweekly/monthly) (coach/admin)",
+          security: AUTH_SECURITY,
+          requestBody: jsonBody("CreateEventRequest"),
+          responses: {
+            "201": jsonResponse("Created event or recurring series", {
+              type: "object",
+              properties: {
+                event: ref("EventItem"),
+                events: { type: "array", items: ref("EventItem") },
+                seriesId: { type: ["string", "null"] },
+                slack: ref("SlackDeliverySummary"),
+              },
+            }),
+            ...standardErrorResponses(true),
+          },
+        },
       },
       "/api/v1/events/calendar.ics": {
-        get: { tags: ["events"], summary: "Privacy-aware iCalendar (.ics) feed supporting ?token=<memberToken>&scope=all|registered" },
+        get: {
+          tags: ["events"],
+          summary: "Privacy-aware iCalendar (.ics) feed supporting ?token=<memberToken>&scope=all|registered",
+          parameters: [
+            queryParam("token", "Member private iCal token"),
+            queryParam("scope", "Event scope", { type: "string", enum: ["all", "registered"] }),
+          ],
+          responses: {
+            "200": { description: "iCalendar feed", content: { "text/calendar": { schema: { type: "string" } } } },
+          },
+        },
       },
       "/api/v1/events/{id}": {
         patch: {
           tags: ["events"],
           summary: "Update session details or coach workout notes, with optional Slack posting (coach/admin)",
+          security: AUTH_SECURITY,
+          parameters: [pathParam("id", "Event ID")],
+          requestBody: jsonBody("UpdateEventRequest"),
+          responses: {
+            "200": jsonResponse("Updated event", {
+              type: "object",
+              properties: {
+                ok: { type: "boolean" },
+                event: ref("EventItem"),
+                slack: ref("SlackDeliverySummary"),
+              },
+            }),
+            ...standardErrorResponses(true),
+          },
         },
-        delete: { tags: ["events"], summary: "Cancel a single event or entire future series (?scope=series) (admin)" },
+        delete: {
+          tags: ["events"],
+          summary: "Cancel a single event or entire future series (?scope=series) (admin)",
+          security: AUTH_SECURITY,
+          parameters: [
+            pathParam("id", "Event ID"),
+            queryParam("scope", "Set to 'series' to cancel this and all future occurrences", { type: "string", enum: ["single", "series"] }),
+          ],
+          responses: {
+            "200": jsonResponse("Event canceled", {
+              type: "object",
+              properties: { ok: { type: "boolean" }, canceledCount: { type: "integer" } },
+            }),
+            ...standardErrorResponses(true),
+          },
+        },
       },
       "/api/v1/events/{id}/slack": {
-        post: { tags: ["events"], summary: "Post or re-post a session and its workout to configured Slack channel(s) (coach/admin)" },
+        post: {
+          tags: ["events"],
+          summary: "Post or re-post a session and its workout to configured Slack channel(s) (coach/admin)",
+          security: AUTH_SECURITY,
+          parameters: [pathParam("id", "Event ID")],
+          requestBody: jsonBody("PostEventToSlackRequest", false),
+          responses: {
+            "200": jsonResponse("Posted to Slack", {
+              type: "object",
+              properties: {
+                ok: { type: "boolean" },
+                event: ref("EventItem"),
+                slack: ref("SlackDeliverySummary"),
+              },
+            }),
+            ...standardErrorResponses(true),
+          },
+        },
       },
       "/api/v1/events/{id}/register": {
-        post: { tags: ["events"], summary: "Register for a session (instant free or Stripe/mock checkout)" },
-        delete: { tags: ["events"], summary: "Unregister and automatically promote waitlisted athlete" },
+        post: {
+          tags: ["events"],
+          summary: "Register for a session (instant free or Stripe/mock checkout)",
+          security: AUTH_SECURITY,
+          parameters: [pathParam("id", "Event ID")],
+          responses: { "201": jsonResponse("Registration created or checkoutUrl returned"), ...standardErrorResponses(true) },
+        },
+        delete: {
+          tags: ["events"],
+          summary: "Unregister and automatically promote waitlisted athlete",
+          security: AUTH_SECURITY,
+          parameters: [pathParam("id", "Event ID")],
+          responses: { "200": jsonResponse("Unregistered"), ...standardErrorResponses() },
+        },
       },
       "/api/v1/events/{id}/roster": {
-        get: { tags: ["coach"], summary: "Get live poolside session roster (coach/admin)" },
+        get: {
+          tags: ["coach"],
+          summary: "Get live poolside session roster and non-secret Slack channel targets (coach/admin)",
+          security: AUTH_SECURITY,
+          parameters: [pathParam("id", "Event ID")],
+          responses: { "200": jsonResponse("Session roster", { type: "object", additionalProperties: true }), ...standardErrorResponses(true) },
+        },
       },
       "/api/v1/events/{id}/roster/{regId}/checkin": {
-        patch: { tags: ["coach"], summary: "Toggle athlete check-in status (coach/admin)" },
+        patch: {
+          tags: ["coach"],
+          summary: "Toggle athlete check-in status (coach/admin)",
+          security: AUTH_SECURITY,
+          parameters: [pathParam("id", "Event ID"), pathParam("regId", "Registration ID")],
+          requestBody: jsonBody({ type: "object", properties: { checkedIn: { type: "boolean" } } }, false),
+          responses: { "200": jsonResponse("Check-in updated"), ...standardErrorResponses(true) },
+        },
       },
       "/api/v1/events/{id}/roster/walkup": {
-        post: { tags: ["coach"], summary: "Add existing member or walk-up guest to a session (coach/admin)" },
+        post: {
+          tags: ["coach"],
+          summary: "Add existing member or walk-up guest to a session (coach/admin)",
+          security: AUTH_SECURITY,
+          parameters: [pathParam("id", "Event ID")],
+          requestBody: jsonBody("CoachWalkupRequest"),
+          responses: { "201": jsonResponse("Walk-up athlete added"), ...standardErrorResponses(true) },
+        },
       },
       "/api/v1/billing/join": {
-        post: { tags: ["billing"], summary: "Join or renew club membership with waiver and Stripe Checkout" },
+        post: {
+          tags: ["billing"],
+          summary: "Join or renew club membership with waiver and Stripe Checkout",
+          requestBody: jsonBody("JoinCheckoutRequest"),
+          responses: { "201": jsonResponse("Checkout URL or activated membership"), "400": jsonResponse("Invalid join payload", "ErrorResponse") },
+        },
       },
       "/api/v1/billing/donate": {
-        post: { tags: ["billing"], summary: "Create a nonprofit club donation checkout session (Stripe or mock)" },
+        post: {
+          tags: ["billing"],
+          summary: "Create a nonprofit club donation checkout session (Stripe or mock)",
+          requestBody: jsonBody("DonateCheckoutRequest"),
+          responses: { "201": jsonResponse("Donation checkout URL"), "400": jsonResponse("Invalid donation payload", "ErrorResponse") },
+        },
       },
       "/api/v1/billing/portal": {
-        post: { tags: ["billing"], summary: "Create Stripe Customer Portal session" },
+        post: {
+          tags: ["billing"],
+          summary: "Create Stripe Customer Portal session",
+          security: AUTH_SECURITY,
+          responses: { "200": jsonResponse("Portal URL"), ...standardErrorResponses() },
+        },
       },
       "/api/v1/billing/webhook": {
-        post: { tags: ["billing"], summary: "Stripe webhook handler" },
+        post: {
+          tags: ["billing"],
+          summary: "Stripe webhook handler",
+          responses: { "200": jsonResponse("Webhook processed") },
+        },
       },
       "/api/v1/admin/transactions": {
-        get: { tags: ["admin"], summary: "List payment transactions (admin)" },
+        get: {
+          tags: ["admin"],
+          summary: "List payment transactions (admin)",
+          security: AUTH_SECURITY,
+          responses: { "200": jsonResponse("Transactions list", { type: "object", additionalProperties: true }), ...standardErrorResponses(true) },
+        },
       },
       "/api/v1/admin/usage": {
         get: {
           tags: ["admin"],
           summary:
             "Monthly email quota, email delivery health, D1 record counts, and optional Cloudflare account analytics (admin)",
+          security: AUTH_SECURITY,
+          responses: { "200": jsonResponse("Usage and quota metrics", { type: "object", additionalProperties: true }), ...standardErrorResponses(true) },
         },
       },
       "/api/v1/comms/lists": {
-        get: { tags: ["comms"], summary: "List club mailing lists" },
+        get: {
+          tags: ["comms"],
+          summary: "List club mailing lists",
+          responses: { "200": jsonResponse("Mailing lists", { type: "object", additionalProperties: true }) },
+        },
       },
       "/api/v1/comms/lists/{slug}": {
-        patch: { tags: ["comms"], summary: "Subscribe or unsubscribe from a mailing list" },
+        patch: {
+          tags: ["comms"],
+          summary: "Subscribe or unsubscribe from a mailing list",
+          security: AUTH_SECURITY,
+          parameters: [pathParam("slug", "Mailing list slug")],
+          requestBody: jsonBody({ type: "object", properties: { subscribed: { type: "boolean" } }, required: ["subscribed"] }),
+          responses: { "200": jsonResponse("Subscription updated"), ...standardErrorResponses() },
+        },
       },
       "/api/v1/comms/unsubscribe/{token}": {
-        get: { tags: ["comms"], summary: "1-click unsubscribe from a mailing list" },
+        get: {
+          tags: ["comms"],
+          summary: "1-click unsubscribe from a mailing list",
+          parameters: [pathParam("token", "Unsubscribe token")],
+          responses: { "200": { description: "Unsubscribed HTML confirmation" } },
+        },
       },
       "/api/v1/comms/announcements": {
-        get: { tags: ["comms"], summary: "List club announcements archive (respects board privacy settings when signed out)" },
-        post: { tags: ["comms"], summary: "Create and send a club email announcement (coach/admin)" },
+        get: {
+          tags: ["comms"],
+          summary: "List club announcements archive (respects board privacy settings when signed out)",
+          responses: { "200": jsonResponse("Announcements archive", { type: "object", additionalProperties: true }) },
+        },
+        post: {
+          tags: ["comms"],
+          summary: "Create and send a club email announcement (coach/admin)",
+          security: AUTH_SECURITY,
+          requestBody: jsonBody("CreateAnnouncementRequest"),
+          responses: { "201": jsonResponse("Announcement created/sent", { type: "object", additionalProperties: true }), ...standardErrorResponses(true) },
+        },
       },
       "/api/v1/comms/announcements/test": {
-        post: { tags: ["comms"], summary: "Send a test preview of a draft club email to the signed-in coach/admin" },
+        post: {
+          tags: ["comms"],
+          summary: "Send a test preview of a draft club email to the signed-in coach/admin",
+          security: AUTH_SECURITY,
+          requestBody: jsonBody("TestAnnouncementEmailRequest"),
+          responses: { "200": jsonResponse("Test email sent"), ...standardErrorResponses(true) },
+        },
       },
       "/api/v1/comms/contact": {
-        post: { tags: ["comms"], summary: "Submit Contact Us form to club board email" },
+        post: {
+          tags: ["comms"],
+          summary: "Submit Contact Us form to club board email",
+          requestBody: jsonBody("ContactFormRequest"),
+          responses: { "201": jsonResponse("Contact message delivered"), "400": jsonResponse("Invalid contact payload", "ErrorResponse") },
+        },
       },
       "/api/v1/comms/webhooks/bounce": {
-        post: { tags: ["comms"], summary: "Record bounced email address" },
+        post: {
+          tags: ["comms"],
+          summary: "Record bounced email address",
+          requestBody: jsonBody("BounceWebhookRequest"),
+          responses: { "200": jsonResponse("Bounce recorded") },
+        },
       },
     },
   };
 }
 
-export const OPENAPI_DOCS_HTML = `<!doctype html>
+function escapeHtmlAttr(val: string): string {
+  return val
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+export function buildOpenApiDocsHtml(config: AppConfig): string {
+  const baseUrl = config.APP_URL.replace(/\/$/, "");
+  const clubName = escapeHtmlAttr(config.CLUB_NAME);
+  const openApiUrl = escapeHtmlAttr(`${baseUrl}/api/openapi.json`);
+  const llmsUrl = escapeHtmlAttr(`${baseUrl}/llms.txt`);
+  const mcpUrl = escapeHtmlAttr(`${baseUrl}/mcp`);
+
+  return `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>ClubRoster API Docs</title>
+  <title>${clubName} — ClubRoster API Docs</title>
   <link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5/swagger-ui.css" />
+  <style>
+    .cr-ai-banner {
+      background: #0f172a;
+      color: #f8fafc;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      padding: 16px 24px;
+      border-bottom: 1px solid #1e293b;
+    }
+    .cr-ai-inner {
+      max-width: 1400px;
+      margin: 0 auto;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 16px;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .cr-ai-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      font-size: 13px;
+    }
+    .cr-ai-pill {
+      background: #1e293b;
+      border: 1px solid #334155;
+      color: #e2e8f0;
+      padding: 6px 10px;
+      border-radius: 8px;
+      text-decoration: none;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+    }
+    .cr-ai-pill:hover { border-color: #38bdf8; color: #fff; }
+  </style>
 </head>
 <body style="margin:0;">
+  <div class="cr-ai-banner">
+    <div class="cr-ai-inner">
+      <div>
+        <div style="font-weight:700;font-size:15px;">Connect an AI Assistant or Script — ${clubName}</div>
+        <div style="font-size:13px;color:#94a3b8;margin-top:3px;">
+          Generate an Admin API key in <a href="/admin" style="color:#38bdf8;">/admin &rarr; API Keys</a> and pass <code>X-API-Key: cr_live_...</code> (or <code>Authorization: Bearer cr_live_...</code>).
+        </div>
+      </div>
+      <div class="cr-ai-links">
+        <a class="cr-ai-pill" href="${llmsUrl}">llms.txt: ${llmsUrl}</a>
+        <a class="cr-ai-pill" href="${openApiUrl}">OpenAPI: ${openApiUrl}</a>
+        <span class="cr-ai-pill">MCP: ${mcpUrl}</span>
+      </div>
+    </div>
+  </div>
   <div id="swagger-ui"></div>
   <script src="https://unpkg.com/swagger-ui-dist@5/swagger-ui-bundle.js"></script>
   <script>
@@ -231,3 +1149,9 @@ export const OPENAPI_DOCS_HTML = `<!doctype html>
   </script>
 </body>
 </html>`;
+}
+
+export const OPENAPI_DOCS_HTML = buildOpenApiDocsHtml({
+  APP_URL: "",
+  CLUB_NAME: "ClubRoster",
+} as AppConfig);
