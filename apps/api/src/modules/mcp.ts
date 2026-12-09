@@ -142,6 +142,8 @@ export function registerMcpRoutes(
 ) {
   const { db, config, version } = deps;
   const tools = buildMcpTools();
+  const baseUrl = config.APP_URL.replace(/\/$/, "");
+  const wwwAuthenticateHeader = `Bearer resource_metadata="${baseUrl}/.well-known/oauth-protected-resource", scope="mcp:tools"`;
 
   app.use(
     "/mcp",
@@ -151,11 +153,11 @@ export function registerMcpRoutes(
       allowHeaders: [
         "Content-Type",
         "Accept",
-        "X-API-Key",
         "Authorization",
         "Mcp-Session-Id",
         "MCP-Protocol-Version",
       ],
+      exposeHeaders: ["WWW-Authenticate"],
       credentials: true,
     }),
   );
@@ -165,7 +167,7 @@ export function registerMcpRoutes(
     return c.json(
       {
         error:
-          "Use HTTP POST with JSON-RPC 2.0 (Streamable HTTP MCP) and X-API-Key: cr_live_... or Authorization: Bearer cr_live_...",
+          "Use HTTP POST with JSON-RPC 2.0 (Streamable HTTP MCP) authenticated via OAuth 2.1 Bearer token.",
       },
       405,
       { Allow: "POST, OPTIONS" },
@@ -179,9 +181,10 @@ export function registerMcpRoutes(
         rpcErr(
           null,
           -32001,
-          "Authentication required. Pass X-API-Key: cr_live_... or Authorization: Bearer cr_live_...",
+          "Authentication required. Authenticate with OAuth 2.1 (see WWW-Authenticate / /.well-known/oauth-protected-resource).",
         ),
         401,
+        { "WWW-Authenticate": wwwAuthenticateHeader },
       );
     }
     if (actor.role !== "admin" && actor.role !== "coach") {
@@ -200,10 +203,8 @@ export function registerMcpRoutes(
 
     // Forward caller auth headers into internal REST dispatch so RBAC & audit logging match 1:1
     const forwardHeaders: Record<string, string> = {};
-    const apiKey = c.req.header("x-api-key");
     const authHeader = c.req.header("authorization");
     const cookieHeader = c.req.header("cookie");
-    if (apiKey) forwardHeaders["x-api-key"] = apiKey;
     if (authHeader) forwardHeaders["authorization"] = authHeader;
     if (cookieHeader) forwardHeaders["cookie"] = cookieHeader;
 

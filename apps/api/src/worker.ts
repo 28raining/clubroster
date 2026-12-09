@@ -31,6 +31,7 @@ async function probeSchemaReady(d1: D1Database, requireSeededUser: boolean): Pro
       d1.prepare("SELECT calendar_token FROM users LIMIT 1"),
       d1.prepare("SELECT available_from FROM member_types LIMIT 1"),
       d1.prepare("SELECT id FROM club_roles LIMIT 1"),
+      d1.prepare("SELECT client_id FROM oauth_clients LIMIT 1"),
     ]);
     if (requireSeededUser) {
       return Array.isArray(uRes?.results) && uRes.results.length > 0;
@@ -108,6 +109,8 @@ export default {
       }
       if (
         !pathname.startsWith("/api/") &&
+        !pathname.startsWith("/oauth/") &&
+        !pathname.startsWith("/.well-known/") &&
         pathname !== "/dev-inbox" &&
         pathname !== "/mcp" &&
         pathname !== "/llms.txt" &&
@@ -131,8 +134,7 @@ export default {
       request.method === "GET" &&
       pathname === "/api/v1/auth/me" &&
       !request.headers.get("cookie")?.includes("cr_session=") &&
-      !request.headers.get("authorization") &&
-      !request.headers.get("x-api-key");
+      !request.headers.get("authorization");
 
     if (!isUnauthMeCheck) {
       await ensureBootstrapped(env, config.DEMO_MODE || config.AUTO_SEED);
@@ -140,8 +142,14 @@ export default {
 
     const db = createD1Db(env.DB);
 
-    // 3. Handle API routes, OpenAPI docs, /mcp, and /dev-inbox via Hono
-    if (pathname.startsWith("/api/") || pathname === "/dev-inbox" || pathname === "/mcp") {
+    // 3. Handle API routes, OpenAPI docs, OAuth 2.1, /mcp, and /dev-inbox via Hono
+    if (
+      pathname.startsWith("/api/") ||
+      pathname.startsWith("/oauth/") ||
+      pathname.startsWith("/.well-known/oauth-") ||
+      pathname === "/dev-inbox" ||
+      pathname === "/mcp"
+    ) {
       const { app } = createClubRosterApp({
         db,
         config,

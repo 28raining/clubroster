@@ -160,12 +160,17 @@ interface TransactionRecord {
   createdAt: string;
 }
 
-interface ApiKeyRecord {
+interface OAuthConnectionRecord {
   id: string;
-  name: string;
-  keyPrefix: string;
+  clientId: string;
+  clientName: string;
+  userEmail: string;
+  userName: string;
+  userRole: string;
+  scope: string;
   lastUsedAt: string | null;
   revokedAt: string | null;
+  expiresAt: string;
   createdAt: string;
 }
 
@@ -262,7 +267,7 @@ function BusySpinner() {
 
 export function AdminView() {
   const [tab, setTab] = useState<
-    "members" | "roles" | "events" | "comms" | "tiers" | "money" | "usage" | "apikeys" | "settings"
+    "members" | "roles" | "events" | "comms" | "tiers" | "money" | "usage" | "mcp" | "settings"
   >("members");
   const [initialLoading, setInitialLoading] = useState(true);
   const [busyKeys, setBusyKeys] = useState<Record<string, boolean>>({});
@@ -274,7 +279,7 @@ export function AdminView() {
   const [announcements, setAnnouncements] = useState<AnnouncementRecord[]>([]);
   const [expandedAnnIds, setExpandedAnnIds] = useState<Record<string, boolean>>({});
   const [transactions, setTransactions] = useState<TransactionRecord[]>([]);
-  const [apiKeys, setApiKeys] = useState<ApiKeyRecord[]>([]);
+  const [oauthConnections, setOauthConnections] = useState<OAuthConnectionRecord[]>([]);
   const [lists, setLists] = useState<MailingListRecord[]>([]);
   const [settings, setSettings] = useState<FullClubSettings>(DEFAULT_ADMIN_SETTINGS);
   const [usage, setUsage] = useState<UsageReport | null>(null);
@@ -363,10 +368,6 @@ export function AdminView() {
   const [newRulePath, setNewRulePath] = useState("");
   const [newRuleAccess, setNewRuleAccess] = useState<"public" | "signed_in" | "active_member">("active_member");
 
-  // API key creation state
-  const [newKeyName, setNewKeyName] = useState("");
-  const [createdKeySecret, setCreatedKeySecret] = useState("");
-
   // Settings form helpers (adding new category, custom field, contact recipient)
   const [newCatSlug, setNewCatSlug] = useState("");
   const [newCatLabel, setNewCatLabel] = useState("");
@@ -389,7 +390,9 @@ export function AdminView() {
         apiFetch<{ events: SessionEvent[] }>("/api/v1/events"),
         apiFetch<{ announcements: AnnouncementRecord[] }>("/api/v1/comms/announcements"),
         apiFetch<{ transactions: TransactionRecord[] }>("/api/v1/admin/transactions"),
-        apiFetch<{ apiKeys: ApiKeyRecord[] }>("/api/v1/auth/api-keys"),
+        apiFetch<{ connections: OAuthConnectionRecord[] }>("/api/v1/admin/oauth/connections").catch(() => ({
+          connections: [] as OAuthConnectionRecord[],
+        })),
         apiFetch<{ lists: MailingListRecord[] }>("/api/v1/comms/lists"),
         apiFetch<{ settings: FullClubSettings }>("/api/v1/admin/settings"),
         apiFetch<UsageReport>("/api/v1/admin/usage").catch(() => null),
@@ -401,7 +404,7 @@ export function AdminView() {
       setEvents(eData.events);
       setAnnouncements(aData.announcements);
       setTransactions(tData.transactions);
-      setApiKeys(kData.apiKeys);
+      setOauthConnections(kData.connections);
       setLists(lData.lists);
       if (lData.lists.length > 0 && !lData.lists.some((l) => l.slug === annListSlug)) {
         setAnnListSlug(lData.lists[0].slug);
@@ -825,16 +828,13 @@ export function AdminView() {
     });
   };
 
-  const handleCreateApiKey = async (e: React.FormEvent) => {
-    e.preventDefault();
-    await runAction("apikey:create", async () => {
+  const handleRevokeOAuthConnection = async (conn: OAuthConnectionRecord) => {
+    await runAction(`oauth:revoke:${conn.id}`, async () => {
       try {
-        const res = await apiFetch<{ apiKey: string }>("/api/v1/auth/api-keys", {
-          method: "POST",
-          body: JSON.stringify({ name: newKeyName }),
+        await apiFetch(`/api/v1/admin/oauth/connections/${conn.id}`, {
+          method: "DELETE",
         });
-        setCreatedKeySecret(res.apiKey);
-        setNewKeyName("");
+        setStatusMsg(`Revoked ${conn.clientName} (${conn.userEmail}).`);
         await loadAll();
       } catch (err) {
         setError((err as Error).message);
@@ -979,7 +979,7 @@ export function AdminView() {
             ["tiers", "Tiers & Lists"],
             ["money", "Money"],
             ["usage", "Usage & Quotas"],
-            ["apikeys", "API Keys"],
+            ["mcp", "AI & MCP"],
             ["settings", "Site Settings"],
           ] as const
         ).map(([id, label]) => (
@@ -1977,66 +1977,35 @@ export function AdminView() {
         </div>
       )}
 
-      {tab === "apikeys" && (
+      {tab === "mcp" && (
         <div className="grid">
-          <form className="card" onSubmit={(e) => void handleCreateApiKey(e)}>
-            <h3 style={{ marginTop: 0 }}>Admin API Keys</h3>
-            <p className="muted" style={{ marginTop: 0 }}>
-              Use an Admin API key with an LLM or script (e.g., migrating an exported member CSV into <code>POST /api/v1/admin/members</code>).
-            </p>
-            <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-              <input
-                className="input"
-                style={{ maxWidth: 320 }}
-                placeholder="Key name (e.g., Member Migration Script)"
-                value={newKeyName}
-                onChange={(e) => setNewKeyName(e.target.value)}
-                required
-              />
-              <button type="submit" className="btn" disabled={isBusy("apikey:create")}>
-                {isBusy("apikey:create") ? (<><BusySpinner /> Generating...</>) : "Generate API Key"}
-              </button>
-            </div>
-            {createdKeySecret && (
-              <div className="alert-ok" style={{ marginTop: 12 }}>
-                <strong>Copy this key now (shown once):</strong>{" "}
-                <code style={{ wordBreak: "break-all" }}>{createdKeySecret}</code>
-              </div>
-            )}
-          </form>
-
           <div className="card grid" style={{ background: "#f8fafc" }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
               <div>
-                <h3 style={{ margin: 0 }}>Connect an AI Assistant or Script</h3>
+                <h3 style={{ margin: 0 }}>Connect AI Assistants via OAuth 2.1 (MCP)</h3>
                 <div className="muted" style={{ fontSize: 13, marginTop: 2 }}>
-                  Hand these URLs and an Admin API key to Claude, ChatGPT, Codex, or Antigravity — no repo access or setup guide needed.
+                  Paste your club&rsquo;s MCP URL into Claude, ChatGPT, Cursor, or Antigravity and sign in with your own Coach or Admin club account (Passkey or 6-digit email code) — no static API keys to copy or leak.
                 </div>
               </div>
               <button
                 type="button"
-                className="btn btn-outline"
-                style={{ padding: "6px 12px", fontSize: 12 }}
+                className="btn"
+                style={{ padding: "8px 14px", fontSize: 13 }}
                 onClick={() => {
-                  const origin = window.location.origin;
-                  const keyVal = createdKeySecret || "cr_live_YOUR_API_KEY";
-                  const snippet = [
-                    `ClubRoster site: ${origin}`,
-                    `Agent guide: ${origin}/llms.txt`,
-                    `OpenAPI 3.1 spec: ${origin}/api/openapi.json`,
-                    `MCP endpoint (Streamable HTTP): ${origin}/mcp`,
-                    `Auth header: X-API-Key: ${keyVal}`,
-                    `(Also accepted as Authorization: Bearer ${keyVal})`,
-                  ].join("\n");
-                  void navigator.clipboard?.writeText(snippet).then(() => {
-                    setStatusMsg("Copied AI / script connection details to clipboard.");
+                  const mcpUrl = `${window.location.origin}/mcp`;
+                  void navigator.clipboard?.writeText(mcpUrl).then(() => {
+                    setStatusMsg(`Copied MCP URL: ${mcpUrl}`);
                   });
                 }}
               >
-                Copy Connection Info
+                Copy MCP URL
               </button>
             </div>
             <div style={{ display: "grid", gap: 8, gridTemplateColumns: "repeat(auto-fit,minmax(220px,1fr))", fontSize: 13 }}>
+              <div style={{ background: "#fff", border: "1px solid #e2e8f0", borderRadius: 8, padding: "10px 12px" }}>
+                <div className="muted" style={{ fontSize: 11, fontWeight: 700, textTransform: "uppercase" }}>MCP Endpoint (OAuth 2.1)</div>
+                <code style={{ fontSize: 12, wordBreak: "break-all" }}>{window.location.origin}/mcp</code>
+              </div>
               <div style={{ background: "#fff", border: "1px solid #e2e8f0", borderRadius: 8, padding: "10px 12px" }}>
                 <div className="muted" style={{ fontSize: 11, fontWeight: 700, textTransform: "uppercase" }}>Agent Quickstart (llms.txt)</div>
                 <a href="/llms.txt" target="_blank" rel="noopener noreferrer" style={{ fontFamily: "monospace", fontSize: 12, wordBreak: "break-all" }}>
@@ -2054,50 +2023,63 @@ export function AdminView() {
                   </a>
                 </div>
               </div>
-              <div style={{ background: "#fff", border: "1px solid #e2e8f0", borderRadius: 8, padding: "10px 12px" }}>
-                <div className="muted" style={{ fontSize: 11, fontWeight: 700, textTransform: "uppercase" }}>MCP Endpoint (Claude / ChatGPT)</div>
-                <code style={{ fontSize: 12, wordBreak: "break-all" }}>{window.location.origin}/mcp</code>
-              </div>
             </div>
-            <pre
-              style={{
-                margin: 0,
-                padding: "10px 12px",
-                background: "#0f172a",
-                color: "#e2e8f0",
-                borderRadius: 8,
-                fontSize: 12,
-                overflowX: "auto",
-                lineHeight: 1.5,
-              }}
-            >{`curl -H "X-API-Key: ${createdKeySecret || "cr_live_YOUR_API_KEY"}" \\
-  -H "User-Agent: ClubRoster-Client/1.0" \\
-  "${window.location.origin}/api/v1/admin/members"`}</pre>
+            <div className="muted" style={{ fontSize: 12 }}>
+              <strong>Per-user permissions:</strong> Admins get full member import, event, Slack, announcement, and usage tools. Coaches can also connect with their own account to update workouts and post to Slack without admin access.
+            </div>
           </div>
 
           <div className="card table-wrap">
+            <h3 style={{ marginTop: 0 }}>Connected AI Apps (OAuth 2.1 Sessions)</h3>
             <table>
               <thead>
                 <tr>
-                  <th>Name</th>
-                  <th>Prefix</th>
+                  <th>Client App</th>
+                  <th>Connected By</th>
+                  <th>Role</th>
                   <th>Last Used</th>
                   <th>Status</th>
+                  <th>Action</th>
                 </tr>
               </thead>
               <tbody>
-                {apiKeys.map((k) => (
-                  <tr key={k.id}>
-                    <td><strong>{k.name}</strong></td>
-                    <td><code>{k.keyPrefix}...</code></td>
-                    <td>{k.lastUsedAt ? new Date(k.lastUsedAt).toLocaleString() : "Never"}</td>
-                    <td>
-                      <span className={`badge ${k.revokedAt ? "badge-red" : "badge-green"}`}>
-                        {k.revokedAt ? "Revoked" : "Active"}
-                      </span>
+                {oauthConnections.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="muted">
+                      No AI assistants connected yet. Paste <code>{window.location.origin}/mcp</code> into Claude or ChatGPT to connect.
                     </td>
                   </tr>
-                ))}
+                ) : (
+                  oauthConnections.map((conn) => (
+                    <tr key={conn.id}>
+                      <td><strong>{conn.clientName}</strong></td>
+                      <td>
+                        <div>{conn.userName}</div>
+                        <div className="muted" style={{ fontSize: 12 }}>{conn.userEmail}</div>
+                      </td>
+                      <td><span className="badge badge-slate">{conn.userRole}</span></td>
+                      <td>{conn.lastUsedAt ? new Date(conn.lastUsedAt).toLocaleString() : "Never"}</td>
+                      <td>
+                        <span className={`badge ${conn.revokedAt ? "badge-red" : "badge-green"}`}>
+                          {conn.revokedAt ? "Revoked" : "Active"}
+                        </span>
+                      </td>
+                      <td>
+                        {!conn.revokedAt && (
+                          <button
+                            type="button"
+                            className="btn btn-outline"
+                            style={{ padding: "4px 10px", fontSize: 12, color: "#b91c1c" }}
+                            disabled={isBusy(`oauth:revoke:${conn.id}`)}
+                            onClick={() => void handleRevokeOAuthConnection(conn)}
+                          >
+                            {isBusy(`oauth:revoke:${conn.id}`) ? (<><BusySpinner /> Revoking...</>) : "Revoke"}
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>

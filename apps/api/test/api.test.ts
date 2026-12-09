@@ -5,7 +5,7 @@ import { runMigrationsOnDb } from "../src/db/migrate.js";
 import { seedDemoClubOnDb } from "../src/seed.js";
 import { createClubRosterApp, type BuiltApp } from "../src/app.js";
 import type { SlackSender, SlackWebhookPayload } from "../src/lib/slack.js";
-import { bytesToBase64Url } from "../src/lib/crypto.js";
+import { bytesToBase64Url, sha256Base64Url } from "../src/lib/crypto.js";
 import { createEmailSender, parseEmailAddress } from "../src/lib/email.js";
 import { computeMembershipExpiry } from "../src/modules/billing/routes.js";
 import { checkPageVisibility } from "../src/lib/page-visibility.js";
@@ -217,23 +217,23 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
     expect(meBearer.json().user.email).toBe("maya.chen@example.com");
   });
 
-  it("supports Admin API keys and idempotent member upsert for LLM-driven migrations", async () => {
-    const admin = await signInAs("admin@thedemoclub.org");
+  it("supports Bearer JWTs and idempotent member upsert for LLM-driven migrations (no static API keys)", async () => {
+    const admin = await signInAs("admin@thedemoclub.org", true);
+    expect(admin.bearerToken).toBeTruthy();
 
-    const keyRes = await inject({
+    // Static API keys are removed
+    const removedApiKeys = await inject({
       method: "POST",
       url: "/api/v1/auth/api-keys",
       headers: { cookie: admin.cookie },
-      payload: { name: "Member Migration Script" },
+      payload: { name: "Legacy Key" },
     });
-    expect(keyRes.statusCode).toBe(201);
-    const apiKey = keyRes.json().apiKey as string;
-    expect(apiKey.startsWith("cr_live_")).toBe(true);
+    expect(removedApiKeys.statusCode).toBe(404);
 
     const upsert1 = await inject({
       method: "POST",
       url: "/api/v1/admin/members",
-      headers: { "x-api-key": apiKey },
+      headers: { authorization: `Bearer ${admin.bearerToken}` },
       payload: {
         email: "migrated.athlete@example.com",
         firstName: "Sam",
@@ -248,7 +248,7 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
     const upsert2 = await inject({
       method: "POST",
       url: "/api/v1/admin/members",
-      headers: { "x-api-key": apiKey },
+      headers: { authorization: `Bearer ${admin.bearerToken}` },
       payload: {
         email: "migrated.athlete@example.com",
         firstName: "Samuel",
@@ -263,7 +263,7 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
     const csvRes = await inject({
       method: "GET",
       url: "/api/v1/admin/export/members?format=csv",
-      headers: { "x-api-key": apiKey },
+      headers: { authorization: `Bearer ${admin.bearerToken}` },
     });
     expect(csvRes.statusCode).toBe(200);
     expect(csvRes.body).toContain("migrated.athlete@example.com");
@@ -1793,28 +1793,21 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
     expect(usageOk.emailHealth.lastSuccessAt).toBeTruthy();
   });
 
-  it("serves full OpenAPI 3.1 schemas, /llms.txt, CSV round-trip & bulk member upsert, and Streamable HTTP /mcp", async () => {
-    const admin = await signInAs("admin@thedemoclub.org");
-    const coach = await signInAs("coach@thedemoclub.org");
+  it("serves full OpenAPI 3.1 schemas, /llms.txt, CSV round-trip & bulk member upsert, and OAuth 2.1 Streamable HTTP /mcp", async () => {
+    const admin = await signInAs("admin@thedemoclub.org", true);
+    const coach = await signInAs("coach@thedemoclub.org", true);
     const member = await signInAs("maya.chen@example.com");
 
-    // Create an Admin API key to test X-API-Key and Authorization: Bearer cr_live_...
-    const keyRes = await inject({
-      method: "POST",
-      url: "/api/v1/auth/api-keys",
-      headers: { cookie: admin.cookie },
-      payload: { name: "Round 3 External Agent" },
-    });
-    expect(keyRes.statusCode).toBe(201);
-    const apiKey = keyRes.json().apiKey as string;
-    expect(apiKey.startsWith("cr_live_")).toBe(true);
-
-    // 1. Full OpenAPI 3.1 schemas derived from Zod + updated version + /api/docs banner
+    // 1. Full OpenAPI 3.1 schemas derived from Zod + OAuth 2.1 security scheme + /api/docs banner
     const specRes = await inject({ method: "GET", url: "/api/openapi.json" });
     expect(specRes.statusCode).toBe(200);
     const spec = specRes.json();
     expect(spec.openapi).toBe("3.1.0");
     expect(spec.info.version).toBe("0.3.1");
+    expect(spec.components.securitySchemes.oauth2.type).toBe("oauth2");
+    expect(spec.components.securitySchemes.apiKeyAuth).toBeUndefined();
+    expect(spec.paths["/api/v1/auth/api-keys"]).toBeUndefined();
+    expect(spec.paths["/.well-known/oauth-protected-resource"]).toBeTruthy();
     expect(spec.components.schemas.AdminUpsertMemberRequest.properties.firstName.type).toBe("string");
     expect(spec.components.schemas.AdminUpsertMemberRequest.required).toEqual(
       expect.arrayContaining(["email", "firstName", "lastName"]),
@@ -1834,7 +1827,7 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
     expect(docsRes.statusCode).toBe(200);
     expect(docsRes.body).toContain("/llms.txt");
     expect(docsRes.body).toContain("/mcp");
-    expect(docsRes.body).toContain("X-API-Key");
+    expect(docsRes.body).toContain("OAuth 2.1");
 
     // 2. Self-documenting /llms.txt
     const llmsRes = await inject({ method: "GET", url: "/llms.txt" });
@@ -1842,24 +1835,186 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
     expect(llmsRes.headers.get("content-type")).toContain("text/plain");
     expect(llmsRes.body).toContain("/api/openapi.json");
     expect(llmsRes.body).toContain("/mcp");
-    expect(llmsRes.body).toContain("X-API-Key");
+    expect(llmsRes.body).toContain("OAuth 2.1");
     expect(llmsRes.body).toContain("User-Agent");
     expect(llmsRes.body).toContain("/api/v1/admin/members/bulk");
 
-    // 3. CSV export -> snake_case & empty-string round-trip into single and bulk upsert
+    // 3. OAuth 2.1 discovery, Dynamic Client Registration, PKCE S256, consent, token exchange & refresh rotation
+    const mcpUnauth = await inject({
+      method: "POST",
+      url: "/mcp",
+      payload: { jsonrpc: "2.0", id: 1, method: "initialize", params: {} },
+    });
+    expect(mcpUnauth.statusCode).toBe(401);
+    expect(mcpUnauth.headers.get("www-authenticate")).toContain(
+      'resource_metadata="http://localhost:3000/.well-known/oauth-protected-resource"',
+    );
+
+    const prmRes = await inject({ method: "GET", url: "/.well-known/oauth-protected-resource" });
+    expect(prmRes.statusCode).toBe(200);
+    expect(prmRes.json().resource).toBe("http://localhost:3000/mcp");
+    expect(prmRes.json().authorization_servers).toEqual(["http://localhost:3000"]);
+
+    const asRes = await inject({ method: "GET", url: "/.well-known/oauth-authorization-server" });
+    expect(asRes.statusCode).toBe(200);
+    expect(asRes.json().code_challenge_methods_supported).toEqual(["S256"]);
+    expect(asRes.json().registration_endpoint).toBe("http://localhost:3000/oauth/register");
+
+    // Reject non-https non-localhost redirect URIs
+    const badReg = await inject({
+      method: "POST",
+      url: "/oauth/register",
+      payload: { client_name: "Bad Client", redirect_uris: ["http://evil.example.com/cb"] },
+    });
+    expect(badReg.statusCode).toBe(400);
+
+    // Register a valid MCP client (e.g. Claude)
+    const redirectUri = "https://claude.ai/api/mcp/auth_callback";
+    const regRes = await inject({
+      method: "POST",
+      url: "/oauth/register",
+      payload: { client_name: "Claude", redirect_uris: [redirectUri] },
+    });
+    expect(regRes.statusCode).toBe(201);
+    const clientId = regRes.json().client_id as string;
+    expect(clientId.startsWith("cr_client_")).toBe(true);
+
+    const codeVerifier = "test-pkce-verifier-with-plenty-of-entropy-1234567890abcdef";
+    const codeChallenge = await sha256Base64Url(codeVerifier);
+    const authQs = new URLSearchParams({
+      response_type: "code",
+      client_id: clientId,
+      redirect_uri: redirectUri,
+      state: "xyz123",
+      scope: "mcp:tools",
+      resource: "http://localhost:3000/mcp",
+      code_challenge: codeChallenge,
+      code_challenge_method: "S256",
+    }).toString();
+
+    // Unauthenticated GET /oauth/authorize renders sign-in UI
+    const authAnon = await inject({ method: "GET", url: `/oauth/authorize?${authQs}` });
+    expect(authAnon.statusCode).toBe(200);
+    expect(authAnon.body).toContain("Sign in to connect Claude");
+
+    // Member role gets 403 on consent screen
+    const authMember = await inject({
+      method: "GET",
+      url: `/oauth/authorize?${authQs}`,
+      headers: { cookie: member.cookie },
+    });
+    expect(authMember.statusCode).toBe(403);
+
+    // Admin sees consent screen and approves
+    const authAdminView = await inject({
+      method: "GET",
+      url: `/oauth/authorize?${authQs}`,
+      headers: { cookie: admin.cookie },
+    });
+    expect(authAdminView.statusCode).toBe(200);
+    expect(authAdminView.body).toContain("Authorize Claude");
+
+    const approveRes = await inject({
+      method: "POST",
+      url: "/oauth/authorize",
+      headers: { cookie: admin.cookie },
+      payload: {
+        response_type: "code",
+        client_id: clientId,
+        redirect_uri: redirectUri,
+        state: "xyz123",
+        scope: "mcp:tools",
+        resource: "http://localhost:3000/mcp",
+        code_challenge: codeChallenge,
+        code_challenge_method: "S256",
+        decision: "approve",
+      },
+    });
+    expect(approveRes.statusCode).toBe(302);
+    const loc = new URL(approveRes.headers.get("location")!);
+    expect(loc.origin + loc.pathname).toBe(redirectUri);
+    expect(loc.searchParams.get("state")).toBe("xyz123");
+    const authCode = loc.searchParams.get("code")!;
+    expect(authCode).toBeTruthy();
+
+    // Wrong PKCE verifier fails and consumes the single-use code
+    const badPkce = await inject({
+      method: "POST",
+      url: "/oauth/token",
+      payload: {
+        grant_type: "authorization_code",
+        code: authCode,
+        redirect_uri: redirectUri,
+        client_id: clientId,
+        code_verifier: "wrong-verifier-value-that-does-not-match-at-all",
+      },
+    });
+    expect(badPkce.statusCode).toBe(400);
+
+    // Re-approve to get a fresh code and exchange with valid PKCE verifier
+    const approveRes2 = await inject({
+      method: "POST",
+      url: "/oauth/authorize",
+      headers: { cookie: admin.cookie },
+      payload: {
+        response_type: "code",
+        client_id: clientId,
+        redirect_uri: redirectUri,
+        state: "xyz456",
+        scope: "mcp:tools",
+        resource: "http://localhost:3000/mcp",
+        code_challenge: codeChallenge,
+        code_challenge_method: "S256",
+        decision: "approve",
+      },
+    });
+    const authCode2 = new URL(approveRes2.headers.get("location")!).searchParams.get("code")!;
+
+    const tokenRes = await inject({
+      method: "POST",
+      url: "/oauth/token",
+      payload: {
+        grant_type: "authorization_code",
+        code: authCode2,
+        redirect_uri: redirectUri,
+        client_id: clientId,
+        code_verifier: codeVerifier,
+      },
+    });
+    expect(tokenRes.statusCode).toBe(200);
+    expect(tokenRes.headers.get("cache-control")).toBe("no-store");
+    const oauthAccessToken = tokenRes.json().access_token as string;
+    const oauthRefreshToken = tokenRes.json().refresh_token as string;
+    expect(oauthAccessToken).toBeTruthy();
+    expect(oauthRefreshToken.startsWith("cr_rt_")).toBe(true);
+
+    // Code replay must fail
+    const replayRes = await inject({
+      method: "POST",
+      url: "/oauth/token",
+      payload: {
+        grant_type: "authorization_code",
+        code: authCode2,
+        redirect_uri: redirectUri,
+        client_id: clientId,
+        code_verifier: codeVerifier,
+      },
+    });
+    expect(replayRes.statusCode).toBe(400);
+
+    // 4. CSV export -> snake_case & empty-string round-trip into single and bulk upsert (using OAuth Bearer token)
     const csvRes = await inject({
       method: "GET",
       url: "/api/v1/admin/export/members?format=csv",
-      headers: { "x-api-key": apiKey },
+      headers: { authorization: `Bearer ${oauthAccessToken}` },
     });
     expect(csvRes.statusCode).toBe(200);
     expect(csvRes.body).toContain("first_name,last_name,phone,role,membership_status");
 
-    // Single upsert with snake_case aliases, empty strings "", string booleans, and JSON custom_fields_json
     const snakeSingle = await inject({
       method: "POST",
       url: "/api/v1/admin/members",
-      headers: { authorization: `Bearer ${apiKey}` },
+      headers: { authorization: `Bearer ${oauthAccessToken}` },
       payload: {
         email: "csv.roundtrip@example.com",
         first_name: "Casey",
@@ -1877,11 +2032,10 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
     expect(snakeSingle.statusCode).toBe(201);
     expect(snakeSingle.json().email).toBe("csv.roundtrip@example.com");
 
-    // Bulk upsert accepting mixed camelCase + snake_case + 1 invalid row reported in errors[]
     const bulkRes = await inject({
       method: "POST",
       url: "/api/v1/admin/members/bulk",
-      headers: { "x-api-key": apiKey },
+      headers: { authorization: `Bearer ${oauthAccessToken}` },
       payload: {
         members: [
           {
@@ -1919,16 +2073,9 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
     expect(bulkJson.errors).toHaveLength(1);
     expect(bulkJson.errors[0].index).toBe(2);
 
-    // 4. Streamable HTTP MCP endpoint (/mcp)
+    // 5. Streamable HTTP MCP endpoint (/mcp) with OAuth 2.1 Bearer access token
     const mcpGet = await inject({ method: "GET", url: "/mcp" });
     expect(mcpGet.statusCode).toBe(405);
-
-    const mcpUnauth = await inject({
-      method: "POST",
-      url: "/mcp",
-      payload: { jsonrpc: "2.0", id: 1, method: "initialize", params: {} },
-    });
-    expect(mcpUnauth.statusCode).toBe(401);
 
     const mcpMemberForbidden = await inject({
       method: "POST",
@@ -1941,7 +2088,7 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
     const mcpInit = await inject({
       method: "POST",
       url: "/mcp",
-      headers: { authorization: `Bearer ${apiKey}` },
+      headers: { authorization: `Bearer ${oauthAccessToken}` },
       payload: {
         jsonrpc: "2.0",
         id: 1,
@@ -1956,7 +2103,7 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
     const mcpNotif = await inject({
       method: "POST",
       url: "/mcp",
-      headers: { "x-api-key": apiKey },
+      headers: { authorization: `Bearer ${oauthAccessToken}` },
       payload: { jsonrpc: "2.0", method: "notifications/initialized" },
     });
     expect(mcpNotif.statusCode).toBe(202);
@@ -1964,7 +2111,7 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
     const mcpToolsList = await inject({
       method: "POST",
       url: "/mcp",
-      headers: { "x-api-key": apiKey },
+      headers: { authorization: `Bearer ${oauthAccessToken}` },
       payload: { jsonrpc: "2.0", id: 2, method: "tools/list" },
     });
     expect(mcpToolsList.statusCode).toBe(200);
@@ -1984,11 +2131,10 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
       ]),
     );
 
-    // MCP tools/call: upsert_members + list_members + create_event + update_event_workout + get_usage
     const mcpUpsert = await inject({
       method: "POST",
       url: "/mcp",
-      headers: { "x-api-key": apiKey },
+      headers: { authorization: `Bearer ${oauthAccessToken}` },
       payload: {
         jsonrpc: "2.0",
         id: 3,
@@ -2018,7 +2164,7 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
     const mcpCreateEv = await inject({
       method: "POST",
       url: "/mcp",
-      headers: { "x-api-key": apiKey },
+      headers: { authorization: `Bearer ${oauthAccessToken}` },
       payload: {
         jsonrpc: "2.0",
         id: 4,
@@ -2039,12 +2185,43 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
     const mcpEventId = mcpCreateEv.json().result.structuredContent.event.id as string;
     expect(mcpEventId).toBeTruthy();
 
-    // Coach can call update_event_workout via MCP, and gets isError: true for admin-only get_usage
+    // Coach OAuth flow: coach gets coach-scoped token (can update workout + post to Slack, blocked on admin get_usage)
+    const coachApprove = await inject({
+      method: "POST",
+      url: "/oauth/authorize",
+      headers: { cookie: coach.cookie },
+      payload: {
+        response_type: "code",
+        client_id: clientId,
+        redirect_uri: redirectUri,
+        state: "coach1",
+        scope: "mcp:tools",
+        resource: "http://localhost:3000/mcp",
+        code_challenge: codeChallenge,
+        code_challenge_method: "S256",
+        decision: "approve",
+      },
+    });
+    const coachCode = new URL(coachApprove.headers.get("location")!).searchParams.get("code")!;
+    const coachTokRes = await inject({
+      method: "POST",
+      url: "/oauth/token",
+      payload: {
+        grant_type: "authorization_code",
+        code: coachCode,
+        redirect_uri: redirectUri,
+        client_id: clientId,
+        code_verifier: codeVerifier,
+      },
+    });
+    expect(coachTokRes.statusCode).toBe(200);
+    const coachOAuthToken = coachTokRes.json().access_token as string;
+
     sentSlackMessages.length = 0;
     const mcpCoachWorkout = await inject({
       method: "POST",
       url: "/mcp",
-      headers: { cookie: coach.cookie },
+      headers: { authorization: `Bearer ${coachOAuthToken}` },
       payload: {
         jsonrpc: "2.0",
         id: 5,
@@ -2069,7 +2246,7 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
     const mcpCoachUsage = await inject({
       method: "POST",
       url: "/mcp",
-      headers: { cookie: coach.cookie },
+      headers: { authorization: `Bearer ${coachOAuthToken}` },
       payload: {
         jsonrpc: "2.0",
         id: 6,
@@ -2083,7 +2260,7 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
     const mcpAdminUsage = await inject({
       method: "POST",
       url: "/mcp",
-      headers: { "x-api-key": apiKey },
+      headers: { authorization: `Bearer ${oauthAccessToken}` },
       payload: {
         jsonrpc: "2.0",
         id: 7,
@@ -2094,5 +2271,61 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
     expect(mcpAdminUsage.statusCode).toBe(200);
     expect(mcpAdminUsage.json().result.isError).toBeUndefined();
     expect(mcpAdminUsage.json().result.structuredContent.database.members).toBeGreaterThan(0);
+
+    // 6. Refresh token rotation & admin revocation via /api/v1/admin/oauth/connections
+    const refreshRes = await inject({
+      method: "POST",
+      url: "/oauth/token",
+      payload: {
+        grant_type: "refresh_token",
+        refresh_token: oauthRefreshToken,
+        client_id: clientId,
+      },
+    });
+    expect(refreshRes.statusCode).toBe(200);
+    const rotatedRefreshToken = refreshRes.json().refresh_token as string;
+    expect(rotatedRefreshToken).not.toBe(oauthRefreshToken);
+
+    // Reusing old rotated refresh token fails
+    const reuseOldRefresh = await inject({
+      method: "POST",
+      url: "/oauth/token",
+      payload: {
+        grant_type: "refresh_token",
+        refresh_token: oauthRefreshToken,
+        client_id: clientId,
+      },
+    });
+    expect(reuseOldRefresh.statusCode).toBe(400);
+
+    // Admin lists connected apps and revokes active connection
+    const connList = await inject({
+      method: "GET",
+      url: "/api/v1/admin/oauth/connections",
+      headers: { cookie: admin.cookie },
+    });
+    expect(connList.statusCode).toBe(200);
+    const activeAdminConn = (
+      connList.json().connections as Array<{ id: string; userEmail: string; revokedAt: string | null }>
+    ).find((c) => c.userEmail === "admin@thedemoclub.org" && !c.revokedAt);
+    expect(activeAdminConn).toBeTruthy();
+
+    const revokeRes = await inject({
+      method: "DELETE",
+      url: `/api/v1/admin/oauth/connections/${activeAdminConn!.id}`,
+      headers: { cookie: admin.cookie },
+    });
+    expect(revokeRes.statusCode).toBe(200);
+
+    const refreshAfterRevoke = await inject({
+      method: "POST",
+      url: "/oauth/token",
+      payload: {
+        grant_type: "refresh_token",
+        refresh_token: rotatedRefreshToken,
+        client_id: clientId,
+      },
+    });
+    expect(refreshAfterRevoke.statusCode).toBe(400);
   });
 });

@@ -59,7 +59,7 @@ export function registerEventRoutes(
       endsAt: Date;
       coachId: string | null;
     };
-    actor: { userId: string; firstName: string; lastName: string; viaApiKey?: boolean };
+    actor: { userId: string; firstName: string; lastName: string };
     slackTargetId?: string;
   }): Promise<{ posted: boolean; channels: string[]; error?: string }> {
     const settings = await getClubSettings(db);
@@ -92,9 +92,7 @@ export function registerEventRoutes(
       appUrl: config.APP_URL,
       event: params.ev,
       coachName,
-      postedByName: params.actor.viaApiKey
-        ? null
-        : `${params.actor.firstName} ${params.actor.lastName}`,
+      postedByName: `${params.actor.firstName} ${params.actor.lastName}`,
     });
 
     const postedChannels: string[] = [];
@@ -116,7 +114,7 @@ export function registerEventRoutes(
         .where(eq(events.id, params.ev.id));
 
       await logAudit(db, {
-        actorUserId: params.actor.viaApiKey ? null : params.actor.userId,
+        actorUserId: params.actor.userId,
         action: "event.slack_posted",
         targetType: "event",
         targetId: params.ev.id,
@@ -407,7 +405,7 @@ export function registerEventRoutes(
     const durationMs = endsAt.getTime() - startsAt.getTime();
     const totalCount = data.recurrence ? data.recurrence.count : 1;
     const seriesId = data.recurrence ? crypto.randomUUID() : null;
-    const coachId = data.coachId ?? (actor.viaApiKey ? null : actor.userId);
+    const coachId = data.coachId ?? actor.userId;
 
     const rowsToInsert = [];
     for (let i = 0; i < totalCount; i += 1) {
@@ -440,7 +438,7 @@ export function registerEventRoutes(
     let created = createdRows[0];
 
     await logAudit(db, {
-      actorUserId: actor.viaApiKey ? null : actor.userId,
+      actorUserId: actor.userId,
       action: data.recurrence ? "event.series_created" : "event.created",
       targetType: "event",
       targetId: created.id,
@@ -547,7 +545,7 @@ export function registerEventRoutes(
       updated = row;
 
       await logAudit(db, {
-        actorUserId: actor.viaApiKey ? null : actor.userId,
+        actorUserId: actor.userId,
         action:
           Object.keys(patch).every((k) => k === "workoutNotes" || k === "description")
             ? "event.workout_updated"
@@ -648,7 +646,7 @@ export function registerEventRoutes(
     }
 
     await logAudit(db, {
-      actorUserId: actor.viaApiKey ? null : actor.userId,
+      actorUserId: actor.userId,
       action: scope === "series" ? "event.series_canceled" : "event.canceled",
       targetType: "event",
       targetId: id,
@@ -958,7 +956,7 @@ export function registerEventRoutes(
       .update(eventRegistrations)
       .set({
         checkedInAt: nextCheckedIn ? new Date() : null,
-        checkedInBy: nextCheckedIn && !actor.viaApiKey ? actor.userId : null,
+        checkedInBy: nextCheckedIn ? actor.userId : null,
         updatedAt: new Date(),
       })
       .where(eq(eventRegistrations.id, regId))
@@ -991,7 +989,7 @@ export function registerEventRoutes(
     const settings = await getClubSettings(db);
     const now = new Date();
     const autoCheckinAt = settings.enableCoachCheckin ? now : null;
-    const autoCheckinBy = settings.enableCoachCheckin && !actor.viaApiKey ? actor.userId : null;
+    const autoCheckinBy = settings.enableCoachCheckin ? actor.userId : null;
     const paymentStatus = ev.priceCents > 0 ? (data.compPayment ? "comped" : "pending") : "free";
 
     if (data.userId) {
@@ -1033,14 +1031,14 @@ export function registerEventRoutes(
           status: "confirmed",
           checkedInAt: autoCheckinAt,
           checkedInBy: autoCheckinBy,
-          addedByCoachId: actor.viaApiKey ? null : actor.userId,
+          addedByCoachId: actor.userId,
           paymentStatus,
           notes: data.notes ?? "Added poolside by coach",
         })
         .returning();
 
       await logAudit(db, {
-        actorUserId: actor.viaApiKey ? null : actor.userId,
+        actorUserId: actor.userId,
         action: "roster.coach_walkup_member",
         targetType: "event",
         targetId: eventId,
@@ -1060,7 +1058,7 @@ export function registerEventRoutes(
         status: "confirmed",
         checkedInAt: autoCheckinAt,
         checkedInBy: autoCheckinBy,
-        addedByCoachId: actor.viaApiKey ? null : actor.userId,
+        addedByCoachId: actor.userId,
         guestWaiverSigned: data.guestWaiverSigned,
         paymentStatus,
         notes: data.notes ?? "Walk-up guest added poolside",
@@ -1068,7 +1066,7 @@ export function registerEventRoutes(
       .returning();
 
     await logAudit(db, {
-      actorUserId: actor.viaApiKey ? null : actor.userId,
+      actorUserId: actor.userId,
       action: "roster.coach_walkup_guest",
       targetType: "event",
       targetId: eventId,

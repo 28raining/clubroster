@@ -454,7 +454,7 @@ function sanitizeRichEmailHtml(rawHtml: string): string {
         mailingListId,
         eventId: data.eventId ?? null,
         isPublicArchive: data.isPublicArchive,
-        sentBy: actor.viaApiKey ? null : actor.userId,
+        sentBy: actor.userId,
       })
       .returning();
 
@@ -463,7 +463,7 @@ function sanitizeRichEmailHtml(rawHtml: string): string {
     }
 
     await logAudit(db, {
-      actorUserId: actor.viaApiKey ? null : actor.userId,
+      actorUserId: actor.userId,
       action: "announcement.created",
       targetType: "announcement",
       targetId: created.id,
@@ -511,7 +511,7 @@ function sanitizeRichEmailHtml(rawHtml: string): string {
       .returning();
 
     await logAudit(db, {
-      actorUserId: actor.viaApiKey ? null : actor.userId,
+      actorUserId: actor.userId,
       action: "mailing_list.created",
       targetType: "mailing_list",
       targetId: created.id,
@@ -548,7 +548,7 @@ function sanitizeRichEmailHtml(rawHtml: string): string {
     if (!updated) return c.json({ error: "Mailing list not found" }, 404);
 
     await logAudit(db, {
-      actorUserId: actor.viaApiKey ? null : actor.userId,
+      actorUserId: actor.userId,
       action: "mailing_list.updated",
       targetType: "mailing_list",
       targetId: id,
@@ -568,7 +568,7 @@ function sanitizeRichEmailHtml(rawHtml: string): string {
     if (!deleted) return c.json({ error: "Mailing list not found" }, 404);
 
     await logAudit(db, {
-      actorUserId: actor.viaApiKey ? null : actor.userId,
+      actorUserId: actor.userId,
       action: "mailing_list.deleted",
       targetType: "mailing_list",
       targetId: id,

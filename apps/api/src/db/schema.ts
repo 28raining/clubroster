@@ -366,3 +366,69 @@ export const clubRoleAssignments = sqliteTable(
     index("club_role_assign_user_idx").on(t.userId),
   ],
 );
+
+export const oauthClients = sqliteTable("oauth_clients", {
+  clientId: text("client_id").primaryKey(),
+  clientName: text("client_name").notNull(),
+  redirectUris: text("redirect_uris", { mode: "json" })
+    .$type<string[]>()
+    .notNull()
+    .$defaultFn(() => []),
+  grantTypes: text("grant_types", { mode: "json" })
+    .$type<string[]>()
+    .notNull()
+    .$defaultFn(() => ["authorization_code", "refresh_token"]),
+  responseTypes: text("response_types", { mode: "json" })
+    .$type<string[]>()
+    .notNull()
+    .$defaultFn(() => ["code"]),
+  tokenEndpointAuthMethod: text("token_endpoint_auth_method").notNull().default("none"),
+  scope: text("scope").notNull().default("mcp:tools"),
+  createdAt: nowMs("created_at"),
+});
+
+export const oauthAuthCodes = sqliteTable(
+  "oauth_auth_codes",
+  {
+    codeHash: text("code_hash").primaryKey(),
+    clientId: text("client_id")
+      .notNull()
+      .references(() => oauthClients.clientId, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    redirectUri: text("redirect_uri").notNull(),
+    scope: text("scope").notNull().default("mcp:tools"),
+    resource: text("resource"),
+    codeChallenge: text("code_challenge").notNull(),
+    codeChallengeMethod: text("code_challenge_method").notNull().default("S256"),
+    expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+    consumedAt: integer("consumed_at", { mode: "timestamp_ms" }),
+    createdAt: nowMs("created_at"),
+  },
+  (t) => [index("oauth_auth_codes_exp_idx").on(t.expiresAt)],
+);
+
+export const oauthRefreshTokens = sqliteTable(
+  "oauth_refresh_tokens",
+  {
+    id: uuidPk(),
+    tokenHash: text("token_hash").notNull().unique(),
+    clientId: text("client_id")
+      .notNull()
+      .references(() => oauthClients.clientId, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    scope: text("scope").notNull().default("mcp:tools"),
+    resource: text("resource"),
+    expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+    lastUsedAt: integer("last_used_at", { mode: "timestamp_ms" }),
+    revokedAt: integer("revoked_at", { mode: "timestamp_ms" }),
+    createdAt: nowMs("created_at"),
+  },
+  (t) => [
+    index("oauth_refresh_tokens_user_idx").on(t.userId),
+    index("oauth_refresh_tokens_client_idx").on(t.clientId),
+  ],
+);

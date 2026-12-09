@@ -102,6 +102,6 @@ You do **not** need to build these pages in HTML — simply link to them:
 Every ClubRoster feature is exposed under `/api/v1/*` (browse interactively at https://clubroster-demo.28raining.workers.dev/api/docs):
 - **Browser pages** authenticate automatically via the 90-day HTTP-only `cr_session` cookie (`credentials: "include"`).
 - **Native iOS / Android apps** call `POST /api/v1/auth/magic-link`, then `POST /api/v1/auth/verify-code` with `{ "issueBearerToken": true }`, and send `Authorization: Bearer <jwt>`.
-- **Migration / automation scripts** send `X-API-Key: cr_live_...` generated from `/admin → API Keys`.
+- **AI assistants & remote MCP clients** authenticate via **OAuth 2.1 + PKCE** at `/mcp` (automatic discovery via `/.well-known/oauth-protected-resource`), and headless scripts can obtain a `Bearer` JWT from `POST /api/v1/auth/verify-code` (`issueBearerToken: true`).
 
 See `examples/demo-club/` for a complete working multi-page site.

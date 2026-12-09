@@ -141,10 +141,6 @@ export const VerifyCodeRequestSchema = z.object({
   issueBearerToken: z.boolean().optional(),
 });
 
-export const CreateApiKeySchema = z.object({
-  name: z.string().trim().min(2).max(100),
-});
-
 export const CustomFieldsSchema = z.record(z.union([z.string(), z.number(), z.boolean(), z.null()]));
 
 export const UpdateProfileSchema = z.object({

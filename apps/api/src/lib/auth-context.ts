@@ -1,8 +1,8 @@
 import type { Context } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
-import { and, eq, gt, isNull } from "drizzle-orm";
+import { and, eq, gt } from "drizzle-orm";
 import type { Database } from "../db/index.js";
-import { apiKeys, memberships, sessions, users } from "../db/schema.js";
+import { memberships, sessions, users } from "../db/schema.js";
 import { sha256, verifyBearerToken } from "./crypto.js";
 import type { AppConfig } from "../config.js";
 
@@ -16,7 +16,7 @@ export interface AuthActor {
   lastName: string;
   role: "member" | "coach" | "admin";
   membershipStatus: "active" | "pending" | "expired" | "canceled";
-  viaApiKey?: boolean;
+  oauthClientId?: string;
 }
 
 export type AppEnv = {
@@ -52,7 +52,7 @@ export async function readJsonBody<T = Record<string, unknown>>(c: AppContext): 
 async function loadActorByUserId(
   db: Database,
   userId: string,
-  viaApiKey = false,
+  oauthClientId?: string,
 ): Promise<AuthActor | null> {
   const [row] = await db
     .select({
@@ -83,7 +83,7 @@ async function loadActorByUserId(
     lastName: row.lastName,
     role: row.role as AuthActor["role"],
     membershipStatus: status,
-    viaApiKey,
+    ...(oauthClientId ? { oauthClientId } : {}),
   };
 }
 
@@ -94,54 +94,27 @@ export async function resolveAuthActor(
 ): Promise<AuthActor | null> {
   const authHeader = c.req.header("authorization");
 
-  // 1. Admin API key (X-API-Key, Authorization: ApiKey ..., or Authorization: Bearer cr_live_...)
-  const bearerValue = authHeader?.startsWith("Bearer ")
-    ? authHeader.slice("Bearer ".length).trim()
-    : null;
-  const rawApiKey =
-    c.req.header("x-api-key")?.trim() ??
-    (authHeader?.startsWith("ApiKey ") ? authHeader.slice("ApiKey ".length).trim() : null) ??
-    (bearerValue?.startsWith("cr_live_") ? bearerValue : null);
-
-  if (rawApiKey) {
-    const keyHash = await sha256(rawApiKey);
-    const [keyRow] = await db
-      .select()
-      .from(apiKeys)
-      .where(and(eq(apiKeys.keyHash, keyHash), isNull(apiKeys.revokedAt)))
-      .limit(1);
-
-    if (keyRow) {
-      await db.update(apiKeys).set({ lastUsedAt: new Date() }).where(eq(apiKeys.id, keyRow.id));
-
-      if (keyRow.createdBy) {
-        const actor = await loadActorByUserId(db, keyRow.createdBy, true);
-        if (actor) return { ...actor, role: "admin", viaApiKey: true };
-      }
-      return {
-        userId: keyRow.id,
-        email: `apikey+${keyRow.keyPrefix}@clubroster.local`,
-        firstName: "API",
-        lastName: keyRow.name,
-        role: "admin",
-        membershipStatus: "active",
-        viaApiKey: true,
-      };
-    }
-    return null;
-  }
-
-  // 2. Bearer token (for future iOS/Android apps and programmatic clients)
+  // 1. Bearer token (OAuth 2.1 access token or Bearer JWT from verify-code/passkey)
   if (authHeader?.startsWith("Bearer ")) {
     const token = authHeader.slice("Bearer ".length).trim();
     const payload = await verifyBearerToken(token, config.JWT_SECRET);
     if (payload) {
-      return loadActorByUserId(db, payload.sub);
+      if (payload.aud) {
+        const baseUrl = config.APP_URL.replace(/\/$/, "");
+        if (
+          payload.aud !== baseUrl &&
+          payload.aud !== `${baseUrl}/mcp` &&
+          !payload.aud.startsWith(`${baseUrl}/`)
+        ) {
+          return null;
+        }
+      }
+      return loadActorByUserId(db, payload.sub, payload.client_id);
     }
     return null;
   }
 
-  // 3. Long-lived sliding HTTP-only session cookie (single JOIN query to minimize D1 round-trips)
+  // 2. Long-lived sliding HTTP-only session cookie (single JOIN query to minimize D1 round-trips)
   const cookieToken = getCookie(c, SESSION_COOKIE_NAME);
   if (cookieToken) {
     const tokenHash = await sha256(cookieToken);

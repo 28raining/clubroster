@@ -1,26 +1,20 @@
 import type { Hono } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { and, desc, eq, gt, isNull } from "drizzle-orm";
-import {
-  CreateApiKeySchema,
-  MagicLinkRequestSchema,
-  VerifyCodeRequestSchema,
-} from "@clubroster/shared";
+import { MagicLinkRequestSchema, VerifyCodeRequestSchema } from "@clubroster/shared";
 import type { Database } from "../../db/index.js";
 import type { AppConfig } from "../../config.js";
 import type { EmailSender } from "../../lib/email.js";
 import { parseEmailAddress } from "../../lib/email.js";
-import { apiKeys, authTokens, memberships, sessions, users, waiverAcceptances } from "../../db/schema.js";
+import { authTokens, memberships, sessions, users, waiverAcceptances } from "../../db/schema.js";
 import { randomSixDigitCode, randomToken, sha256, signBearerToken } from "../../lib/crypto.js";
 import {
   isSecureCookie,
   readJsonBody,
-  requireRole,
   SESSION_COOKIE_NAME,
   SESSION_TTL_MS,
   type AppEnv,
 } from "../../lib/auth-context.js";
-import { logAudit } from "../../lib/audit.js";
 import { registerPasskeyRoutes } from "./passkeys.js";
 
 function sanitizeRedirect(redirectTo?: string | null): string {
@@ -325,94 +319,6 @@ export function registerAuthRoutes(
       await db.delete(sessions).where(eq(sessions.tokenHash, await sha256(cookieToken)));
     }
     deleteCookie(c, SESSION_COOKIE_NAME, { path: "/" });
-    return c.json({ ok: true });
-  });
-
-  // Admin API Keys
-  app.get("/api/v1/auth/api-keys", async (c) => {
-    const auth = requireRole(c, ["admin"]);
-    if ("error" in auth) return auth.error;
-
-    const keys = await db
-      .select({
-        id: apiKeys.id,
-        name: apiKeys.name,
-        keyPrefix: apiKeys.keyPrefix,
-        lastUsedAt: apiKeys.lastUsedAt,
-        revokedAt: apiKeys.revokedAt,
-        createdAt: apiKeys.createdAt,
-      })
-      .from(apiKeys)
-      .orderBy(desc(apiKeys.createdAt));
-
-    return c.json({ apiKeys: keys });
-  });
-
-  app.post("/api/v1/auth/api-keys", async (c) => {
-    const auth = requireRole(c, ["admin"]);
-    if ("error" in auth) return auth.error;
-    const { actor } = auth;
-
-    const body = await readJsonBody(c);
-    const parsed = CreateApiKeySchema.safeParse(body);
-    if (!parsed.success) {
-      return c.json({ error: "Invalid request", details: parsed.error.flatten() }, 400);
-    }
-
-    const rawKey = `cr_live_${randomToken(24)}`;
-    const keyPrefix = rawKey.slice(0, 14);
-    const [created] = await db
-      .insert(apiKeys)
-      .values({
-        name: parsed.data.name,
-        keyPrefix,
-        keyHash: await sha256(rawKey),
-        createdBy: actor.viaApiKey ? null : actor.userId,
-      })
-      .returning();
-
-    await logAudit(db, {
-      actorUserId: actor.viaApiKey ? null : actor.userId,
-      action: "api_key.created",
-      targetType: "api_key",
-      targetId: created.id,
-      metadata: { name: created.name },
-    });
-
-    return c.json(
-      {
-        id: created.id,
-        name: created.name,
-        keyPrefix: created.keyPrefix,
-        apiKey: rawKey,
-      },
-      201,
-    );
-  });
-
-  app.delete("/api/v1/auth/api-keys/:id", async (c) => {
-    const auth = requireRole(c, ["admin"]);
-    if ("error" in auth) return auth.error;
-    const { actor } = auth;
-    const id = c.req.param("id");
-
-    const [updated] = await db
-      .update(apiKeys)
-      .set({ revokedAt: new Date() })
-      .where(eq(apiKeys.id, id))
-      .returning();
-
-    if (!updated) {
-      return c.json({ error: "API key not found" }, 404);
-    }
-
-    await logAudit(db, {
-      actorUserId: actor.viaApiKey ? null : actor.userId,
-      action: "api_key.revoked",
-      targetType: "api_key",
-      targetId: id,
-    });
-
     return c.json({ ok: true });
   });
 

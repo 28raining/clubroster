@@ -32,6 +32,11 @@ export async function sha256(value: string): Promise<string> {
   return bytesToHex(new Uint8Array(digest));
 }
 
+export async function sha256Base64Url(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", encoder.encode(value));
+  return bytesToBase64Url(new Uint8Array(digest));
+}
+
 export function randomToken(bytes = 32): string {
   const buf = new Uint8Array(bytes);
   crypto.getRandomValues(buf);
@@ -54,6 +59,9 @@ export interface BearerPayload {
   sub: string;
   role: string;
   exp: number;
+  aud?: string;
+  scope?: string;
+  client_id?: string;
 }
 
 async function importHmacKey(secret: string): Promise<CryptoKey> {

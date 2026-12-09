@@ -475,7 +475,7 @@ export function registerMemberRoutes(app: Hono<AppEnv>, deps: { db: Database }) 
     const result = await upsertAdminMemberRecord(data);
 
     await logAudit(db, {
-      actorUserId: actor.viaApiKey ? null : actor.userId,
+      actorUserId: actor.userId,
       action: result.created ? "member.created" : "member.updated",
       targetType: "user",
       targetId: result.userId,
@@ -561,7 +561,7 @@ export function registerMemberRoutes(app: Hono<AppEnv>, deps: { db: Database }) 
     }
 
     await logAudit(db, {
-      actorUserId: actor.viaApiKey ? null : actor.userId,
+      actorUserId: actor.userId,
       action: "members.bulk_upserted",
       targetType: "user",
       targetId: null,
@@ -645,7 +645,7 @@ export function registerMemberRoutes(app: Hono<AppEnv>, deps: { db: Database }) 
     }
 
     await logAudit(db, {
-      actorUserId: actor.viaApiKey ? null : actor.userId,
+      actorUserId: actor.userId,
       action: "member.patched",
       targetType: "user",
       targetId: id,
@@ -773,7 +773,7 @@ export function registerMemberRoutes(app: Hono<AppEnv>, deps: { db: Database }) 
       .returning();
 
     await logAudit(db, {
-      actorUserId: actor.viaApiKey ? null : actor.userId,
+      actorUserId: actor.userId,
       action: "member_type.created",
       targetType: "member_type",
       targetId: created.id,
@@ -822,7 +822,7 @@ export function registerMemberRoutes(app: Hono<AppEnv>, deps: { db: Database }) 
     if (!updated) return c.json({ error: "Membership tier not found" }, 404);
 
     await logAudit(db, {
-      actorUserId: actor.viaApiKey ? null : actor.userId,
+      actorUserId: actor.userId,
       action: "member_type.updated",
       targetType: "member_type",
       targetId: id,
@@ -842,7 +842,7 @@ export function registerMemberRoutes(app: Hono<AppEnv>, deps: { db: Database }) 
     if (!deleted) return c.json({ error: "Membership tier not found" }, 404);
 
     await logAudit(db, {
-      actorUserId: actor.viaApiKey ? null : actor.userId,
+      actorUserId: actor.userId,
       action: "member_type.deleted",
       targetType: "member_type",
       targetId: id,
@@ -987,7 +987,7 @@ export function registerMemberRoutes(app: Hono<AppEnv>, deps: { db: Database }) 
     }
 
     await logAudit(db, {
-      actorUserId: actor.viaApiKey ? null : actor.userId,
+      actorUserId: actor.userId,
       action: "club_role.created",
       targetType: "club_role",
       targetId: created.id,
@@ -1049,7 +1049,7 @@ export function registerMemberRoutes(app: Hono<AppEnv>, deps: { db: Database }) 
     }
 
     await logAudit(db, {
-      actorUserId: actor.viaApiKey ? null : actor.userId,
+      actorUserId: actor.userId,
       action: "club_role.updated",
       targetType: "club_role",
       targetId: id,
@@ -1071,7 +1071,7 @@ export function registerMemberRoutes(app: Hono<AppEnv>, deps: { db: Database }) 
     if (!deleted) return c.json({ error: "Club role not found" }, 404);
 
     await logAudit(db, {
-      actorUserId: actor.viaApiKey ? null : actor.userId,
+      actorUserId: actor.userId,
       action: "club_role.deleted",
       targetType: "club_role",
       targetId: id,

@@ -142,7 +142,7 @@ export function registerPasskeyRoutes(
     }
 
     await logAudit(db, {
-      actorUserId: actor.viaApiKey ? null : actor.userId,
+      actorUserId: actor.userId,
       action: "passkey.deleted",
       targetType: "passkey",
       targetId: id,
@@ -258,7 +258,7 @@ export function registerPasskeyRoutes(
       .returning();
 
     await logAudit(db, {
-      actorUserId: actor.viaApiKey ? null : actor.userId,
+      actorUserId: actor.userId,
       action: "passkey.registered",
       targetType: "passkey",
       targetId: saved.id,

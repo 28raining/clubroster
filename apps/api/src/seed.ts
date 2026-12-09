@@ -496,6 +496,9 @@ export async function ensureDemoSeeded(db: Database): Promise<void> {
 export async function resetDemoClubOnDb(db: Database): Promise<void> {
   await runMigrationsOnDb(db);
   const tablesToClear = [
+    "oauth_refresh_tokens",
+    "oauth_auth_codes",
+    "oauth_clients",
     "club_role_assignments",
     "club_roles",
     "webauthn_challenges",

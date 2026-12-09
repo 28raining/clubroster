@@ -20,8 +20,8 @@
 
 ## Rules When Migrating Data from a Previous Platform
 1. Never add a one-off CSV importer to ClubRoster core.
-2. Generate an Admin API key in `/admin → API Keys`.
-3. Write a small script that reads the exported CSV and calls `POST /api/v1/admin/members` with `X-API-Key: cr_live_...`. That endpoint is idempotent by `email` and accepts `status`, `expiresAt`, `role`, `customFields` (JSONB/JSON), and `waiverAcceptedAt`.
+2. Connect your AI assistant via OAuth 2.1 MCP (`https://yourclub.org/mcp` — see `/admin → AI & MCP`), or obtain a Bearer JWT via `POST /api/v1/auth/magic-link` + `POST /api/v1/auth/verify-code` (`issueBearerToken: true`).
+3. Call `POST /api/v1/admin/members/bulk` (up to 500 members per call) or `POST /api/v1/admin/members` with `Authorization: Bearer <token>`. Both endpoints are idempotent by `email`, accept camelCase or snake_case CSV columns, coerce `""` to `null`, and accept `status`, `expiresAt`, `role`, `customFields` (JSONB/JSON), and `waiverAcceptedAt`.
 
 ## Rules for Keeping Documentation in Sync
 1. Keep `README.md` plain-English and accessible to a non-technical club president (avoid raw HTML tags like `<cr-auth>` and infrastructure jargon outside the bottom developer section).

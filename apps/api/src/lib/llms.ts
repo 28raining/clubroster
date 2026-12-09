@@ -8,29 +8,34 @@ export function buildLlmsTxt(config: AppConfig, version: string): string {
 
 ## Discovery URLs
 - Base URL: ${baseUrl}
+- Built-in Streamable HTTP MCP Endpoint (OAuth 2.1): ${baseUrl}/mcp
+- OAuth 2.1 Protected Resource Metadata: ${baseUrl}/.well-known/oauth-protected-resource
+- OAuth 2.1 Authorization Server Metadata: ${baseUrl}/.well-known/oauth-authorization-server
 - OpenAPI 3.1 Spec (full request/response schemas): ${baseUrl}/api/openapi.json
 - Interactive API Docs (Swagger UI): ${baseUrl}/api/docs
-- Built-in Streamable HTTP MCP Endpoint: ${baseUrl}/mcp
 
-## Authentication
-Generate an Admin API key in ${baseUrl}/admin → API Keys (format: \`cr_live_...\`).
-Pass it using either header:
-- \`X-API-Key: cr_live_...\`
-- \`Authorization: Bearer cr_live_...\`
+## Authentication (OAuth 2.1 — No Static API Keys)
+ClubRoster uses **OAuth 2.1 with PKCE (S256)** and Dynamic Client Registration (\`POST /oauth/register\`) for remote MCP clients and per-user role scoping (Coaches get coach tools; Admins get full admin tools).
 
-(Coaches and members can also authenticate with a Bearer JWT from \`POST /api/v1/auth/verify-code\` or browser session cookie \`cr_session\`.)
+1. **For AI Assistants (Claude, ChatGPT, Cursor, Antigravity):**
+   - Point the client to \`${baseUrl}/mcp\`.
+   - On unauthenticated requests, \`/mcp\` returns \`401\` with a \`WWW-Authenticate\` header pointing to \`${baseUrl}/.well-known/oauth-protected-resource\`.
+   - The client registers dynamically at \`POST /oauth/register\`, opens \`${baseUrl}/oauth/authorize\` so the coach or admin can sign in (Passkey or 6-digit email code) and click **Approve**, and exchanges the code + PKCE \`code_verifier\` at \`POST /oauth/token\` for a short-lived \`Authorization: Bearer <access_token>\` plus rotating \`refresh_token\`.
+   - Admins can inspect and revoke connected AI apps anytime in \`${baseUrl}/admin → AI & MCP\`.
+
+2. **For Headless Scripts / CLI Automation:**
+   - Request a 6-digit login code via \`POST ${baseUrl}/api/v1/auth/magic-link\` with \`{ "email": "admin@yourclub.org" }\`.
+   - Exchange the 6-digit code via \`POST ${baseUrl}/api/v1/auth/verify-code\` with \`{ "email": "admin@yourclub.org", "code": "123456", "issueBearerToken": true }\` to receive a \`bearerToken\`.
+   - Pass \`Authorization: Bearer <token>\` on subsequent REST requests.
 
 ## Important: HTTP User-Agent Note (Cloudflare Edge)
 If you call this API from a Python script on a Cloudflare-proxied domain or \`.workers.dev\`, Python's default \`urllib\` User-Agent (\`Python-urllib/...\`) can receive **HTTP 403** from Cloudflare's edge firewall.
 - Always set an explicit header such as \`User-Agent: ClubRoster-Client/1.0\` (or use \`curl\`, \`requests\`, \`httpx\`, Node \`fetch\`, or the built-in MCP endpoint at \`${baseUrl}/mcp\`).
 
-## Option A: Connect via Built-In MCP Server (No Scripts Needed)
-Connect any Streamable HTTP MCP client (Claude, ChatGPT, Antigravity, Cursor) to:
-- URL: \`${baseUrl}/mcp\`
-- Header: \`X-API-Key: cr_live_...\` (or \`Authorization: Bearer cr_live_...\`)
-- Protocol: JSON-RPC 2.0 over HTTP POST (\`initialize\`, \`tools/list\`, \`tools/call\`)
+## Option A: Connect via Built-In MCP Server (Recommended)
+Connect any Streamable HTTP MCP client to \`${baseUrl}/mcp\` (OAuth 2.1 automatic discovery).
 
-Available MCP tools:
+Available MCP tools (automatically scoped to the signed-in user's role):
 - \`list_members\` — List club members and membership status counts (admin)
 - \`upsert_members\` — Bulk idempotent upsert of up to 500 members by email; accepts camelCase or CSV snake_case (admin)
 - \`list_events\` — List upcoming (or past) club sessions and workouts (coach/admin)
@@ -53,7 +58,7 @@ Inspect \`${baseUrl}/api/openapi.json\` for exact field types, enums, and requir
 Example:
 \`\`\`bash
 curl -X POST "${baseUrl}/api/v1/admin/members/bulk" \\
-  -H "X-API-Key: cr_live_YOUR_KEY" \\
+  -H "Authorization: Bearer YOUR_BEARER_TOKEN" \\
   -H "Content-Type: application/json" \\
   -H "User-Agent: ClubRoster-Client/1.0" \\
   -d '{

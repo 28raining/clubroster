@@ -39,6 +39,7 @@ import { registerCommsRoutes } from "./modules/comms/routes.js";
 import { registerDevInboxRoutes } from "./modules/dev-inbox.js";
 import { registerUsageRoutes } from "./modules/usage.js";
 import { registerMcpRoutes } from "./modules/mcp.js";
+import { registerOAuthRoutes } from "./modules/oauth.js";
 
 export interface BuiltApp {
   app: Hono<AppEnv>;
@@ -155,7 +156,7 @@ export function createClubRosterApp(deps: {
 
     const settings = await updateClubSettings(db, parsed.data);
     await logAudit(db, {
-      actorUserId: actor.viaApiKey ? null : actor.userId,
+      actorUserId: actor.userId,
       action: "settings.updated",
       targetType: "settings",
       targetId: "site",
@@ -225,6 +226,7 @@ export function createClubRosterApp(deps: {
   registerCommsRoutes(app, { db, config, emailSender, queue });
   registerDevInboxRoutes(app, { db, config, emailSender });
   registerUsageRoutes(app, { db, config });
+  registerOAuthRoutes(app, { db, config });
   registerMcpRoutes(app, { db, config, version: CLUBROSTER_VERSION });
 
   return {

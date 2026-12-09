@@ -8,7 +8,6 @@ import {
   CoachWalkupSchema,
   ContactFormSchema,
   CreateAnnouncementSchema,
-  CreateApiKeySchema,
   CreateClubRoleSchema,
   CreateEventSchema,
   CreateMailingListSchema,
@@ -28,7 +27,7 @@ import {
 import type { AppConfig } from "../config.js";
 import { zodToJsonSchema, type JsonSchema } from "./zod-openapi.js";
 
-const AUTH_SECURITY = [{ apiKeyAuth: [] }, { bearerAuth: [] }, { cookieAuth: [] }];
+const AUTH_SECURITY = [{ oauth2: ["mcp:tools"] }, { bearerAuth: [] }, { cookieAuth: [] }];
 
 function ref(name: string): JsonSchema {
   return { $ref: `#/components/schemas/${name}` };
@@ -97,7 +96,6 @@ export function buildOpenApiSpec(config: AppConfig, version = "0.3.1") {
     // Shared Zod-derived request schemas
     MagicLinkRequest: zodToJsonSchema(MagicLinkRequestSchema),
     VerifyCodeRequest: zodToJsonSchema(VerifyCodeRequestSchema),
-    CreateApiKeyRequest: zodToJsonSchema(CreateApiKeySchema),
     UpdateProfileRequest: zodToJsonSchema(UpdateProfileSchema),
     AcceptWaiverRequest: zodToJsonSchema(AcceptWaiverSchema),
     AdminUpsertMemberRequest: adminUpsertSchema,
@@ -245,17 +243,25 @@ export function buildOpenApiSpec(config: AppConfig, version = "0.3.1") {
     servers: [{ url: config.APP_URL }],
     components: {
       securitySchemes: {
-        apiKeyAuth: {
-          type: "apiKey",
-          in: "header",
-          name: "X-API-Key",
-          description: "Admin API key generated in /admin → API Keys (format: cr_live_...). Also accepted as Authorization: Bearer cr_live_...",
+        oauth2: {
+          type: "oauth2",
+          description:
+            "OAuth 2.1 Authorization Code + PKCE (S256) with Dynamic Client Registration (/oauth/register) for remote MCP clients and AI assistants.",
+          flows: {
+            authorizationCode: {
+              authorizationUrl: `${config.APP_URL.replace(/\/$/, "")}/oauth/authorize`,
+              tokenUrl: `${config.APP_URL.replace(/\/$/, "")}/oauth/token`,
+              scopes: {
+                "mcp:tools": "Access ClubRoster tools matching the signed-in user's coach or admin role",
+              },
+            },
+          },
         },
         bearerAuth: {
           type: "http",
           scheme: "bearer",
           bearerFormat: "JWT",
-          description: "Member/Coach/Admin Bearer JWT (or Admin API key prefixed with cr_live_)",
+          description: "OAuth 2.1 access token or Bearer JWT from POST /api/v1/auth/verify-code (with issueBearerToken: true)",
         },
         cookieAuth: {
           type: "apiKey",
@@ -279,10 +285,81 @@ export function buildOpenApiSpec(config: AppConfig, version = "0.3.1") {
           },
         },
       },
+      "/.well-known/oauth-protected-resource": {
+        get: {
+          tags: ["oauth"],
+          summary: "OAuth 2.1 Protected Resource Metadata (RFC 9728) for MCP discovery",
+          responses: { "200": jsonResponse("Protected resource metadata", { type: "object", additionalProperties: true }) },
+        },
+      },
+      "/.well-known/oauth-authorization-server": {
+        get: {
+          tags: ["oauth"],
+          summary: "OAuth 2.1 Authorization Server Metadata (RFC 8414)",
+          responses: { "200": jsonResponse("Authorization server metadata", { type: "object", additionalProperties: true }) },
+        },
+      },
+      "/oauth/register": {
+        post: {
+          tags: ["oauth"],
+          summary: "OAuth 2.1 Dynamic Client Registration (RFC 7591) for public PKCE clients",
+          requestBody: jsonBody({
+            type: "object",
+            properties: {
+              client_name: { type: "string" },
+              redirect_uris: { type: "array", items: { type: "string", format: "uri" } },
+              scope: { type: "string" },
+            },
+            required: ["redirect_uris"],
+          }),
+          responses: {
+            "201": jsonResponse("Registered client metadata", { type: "object", additionalProperties: true }),
+            "400": jsonResponse("Invalid client metadata", { type: "object", additionalProperties: true }),
+          },
+        },
+      },
+      "/oauth/authorize": {
+        get: {
+          tags: ["oauth"],
+          summary: "OAuth 2.1 browser authorization & consent screen (PKCE S256 required; coach/admin)",
+          responses: { "200": { description: "HTML sign-in or consent screen" } },
+        },
+        post: {
+          tags: ["oauth"],
+          summary: "Approve or deny OAuth 2.1 consent and redirect with single-use authorization code",
+          responses: { "302": { description: "Redirect to registered redirect_uri with code or error" } },
+        },
+      },
+      "/oauth/token": {
+        post: {
+          tags: ["oauth"],
+          summary: "Exchange authorization_code (with PKCE code_verifier) or rotating refresh_token for Bearer access_token",
+          responses: {
+            "200": jsonResponse("OAuth 2.1 token response", {
+              type: "object",
+              properties: {
+                access_token: { type: "string" },
+                token_type: { type: "string", enum: ["Bearer"] },
+                expires_in: { type: "integer" },
+                refresh_token: { type: "string" },
+                scope: { type: "string" },
+              },
+            }),
+            "400": jsonResponse("Invalid grant or PKCE mismatch", { type: "object", additionalProperties: true }),
+          },
+        },
+      },
+      "/oauth/revoke": {
+        post: {
+          tags: ["oauth"],
+          summary: "Revoke an OAuth 2.1 refresh token (RFC 7009)",
+          responses: { "200": jsonResponse("Token revoked") },
+        },
+      },
       "/mcp": {
         post: {
           tags: ["system"],
-          summary: "Streamable HTTP Model Context Protocol (MCP) JSON-RPC 2.0 endpoint (coach/admin)",
+          summary: "Streamable HTTP Model Context Protocol (MCP) JSON-RPC 2.0 endpoint (OAuth 2.1 Bearer, coach/admin)",
           security: AUTH_SECURITY,
           requestBody: jsonBody({
             type: "object",
@@ -498,45 +575,27 @@ export function buildOpenApiSpec(config: AppConfig, version = "0.3.1") {
           responses: { "200": jsonResponse("Passkey login verified"), "400": jsonResponse("Verification failed", "ErrorResponse") },
         },
       },
-      "/api/v1/auth/api-keys": {
+      "/api/v1/admin/oauth/connections": {
         get: {
-          tags: ["auth"],
-          summary: "List Admin API keys (admin)",
+          tags: ["admin"],
+          summary: "List connected OAuth 2.1 AI apps / MCP sessions (admin)",
           security: AUTH_SECURITY,
           responses: {
-            "200": jsonResponse("API keys", {
+            "200": jsonResponse("OAuth connections", {
               type: "object",
-              properties: { apiKeys: { type: "array", items: { type: "object", additionalProperties: true } } },
-            }),
-            ...standardErrorResponses(true),
-          },
-        },
-        post: {
-          tags: ["auth"],
-          summary: "Create an Admin API key (admin)",
-          security: AUTH_SECURITY,
-          requestBody: jsonBody("CreateApiKeyRequest"),
-          responses: {
-            "201": jsonResponse("Created API key (plaintext key shown once)", {
-              type: "object",
-              properties: {
-                apiKey: { type: "string" },
-                id: { type: "string" },
-                name: { type: "string" },
-                keyPrefix: { type: "string" },
-              },
+              properties: { connections: { type: "array", items: { type: "object", additionalProperties: true } } },
             }),
             ...standardErrorResponses(true),
           },
         },
       },
-      "/api/v1/auth/api-keys/{id}": {
+      "/api/v1/admin/oauth/connections/{id}": {
         delete: {
-          tags: ["auth"],
-          summary: "Revoke an Admin API key (admin)",
+          tags: ["admin"],
+          summary: "Revoke a connected OAuth 2.1 AI app session (admin)",
           security: AUTH_SECURITY,
-          parameters: [pathParam("id", "API key ID")],
-          responses: { "200": jsonResponse("API key revoked"), ...standardErrorResponses(true) },
+          parameters: [pathParam("id", "OAuth connection ID")],
+          responses: { "200": jsonResponse("OAuth connection revoked"), ...standardErrorResponses(true) },
         },
       },
       "/api/v1/members/types": {
@@ -1129,7 +1188,7 @@ export function buildOpenApiDocsHtml(config: AppConfig): string {
       <div>
         <div style="font-weight:700;font-size:15px;">Connect an AI Assistant or Script — ${clubName}</div>
         <div style="font-size:13px;color:#94a3b8;margin-top:3px;">
-          Generate an Admin API key in <a href="/admin" style="color:#38bdf8;">/admin &rarr; API Keys</a> and pass <code>X-API-Key: cr_live_...</code> (or <code>Authorization: Bearer cr_live_...</code>).
+          Paste <code>${mcpUrl}</code> into Claude, ChatGPT, Cursor, or Antigravity to sign in with <strong>OAuth 2.1</strong> (Passkey or 6-digit email code) — or use a Bearer JWT from <code>POST /api/v1/auth/verify-code</code> for scripts. Manage connected apps in <a href="/admin" style="color:#38bdf8;">/admin &rarr; AI &amp; MCP</a>.
         </div>
       </div>
       <div class="cr-ai-links">

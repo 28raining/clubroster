@@ -56,7 +56,8 @@ In **Site Settings**, your board can customize:
 - **Usage & Quotas:** The **Usage & Quotas** tab tracks monthly emails sent (club announcements plus sign-in links/codes) against your club's configurable monthly warning threshold (default 3,000/month), displays live database record counts, alerts admins if external email delivery recently fell back to `/dev-inbox`, and optionally shows live Cloudflare Workers & D1 usage when `CF_ACCOUNT_ID` and a read-only `CF_API_TOKEN` are configured.
 - **Backups:** Your member database is backed up automatically (30-day point-in-time recovery on Cloudflare, or automated nightly encrypted backups when self-hosted), and you can download a fresh CSV export from `/admin` whenever you like.
 
-## 8. Migrating Members & Connecting AI Assistants (API Keys & MCP)
-In the **API Keys** tab, you can generate an Admin API key and click **Copy Connection Info** to connect:
-- **Claude / ChatGPT (No Scripts):** Connect directly to your club's built-in MCP server (`https://yourclub.org/mcp`) using the API key to manage members, schedule workouts, post to Slack, send announcements, or check usage.
-- **Migration Scripts / Coding Agents:** Share your club's `/llms.txt` and `/api/openapi.json` URLs plus a temporary API key so an assistant can bulk-import your member spreadsheet (`POST /api/v1/admin/members/bulk`, up to 500 members per request). Revoke temporary migration keys once verified.
+## 8. Connecting AI Assistants & Migrating Members (AI & MCP — OAuth 2.1)
+In the **AI & MCP** tab, copy your club's MCP URL (`https://yourclub.org/mcp`) and paste it into Claude, ChatGPT, Cursor, or Antigravity:
+- **Zero static API keys:** You (or a coach) sign in securely in your browser with your own Passkey or 6-digit email code via **OAuth 2.1** and click **Approve**. Permissions automatically match your club role (coaches get workout/Slack tools; admins get member import, usage, and full tools).
+- **Revoke anytime:** View all connected AI apps and revoke access in one click from `/admin → AI & MCP`.
+- **Migrating from a previous platform:** Connect your AI assistant via MCP (uses `upsert_members`, up to 500 members per call) or share your `/llms.txt` and `/api/openapi.json` URLs with a technical volunteer.

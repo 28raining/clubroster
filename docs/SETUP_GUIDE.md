@@ -224,16 +224,15 @@ ClubRoster can post session workouts straight into your club's Slack channels us
 
 ---
 
-## Migrating Existing Members & Connecting External AI Assistants (API & MCP)
+## Migrating Existing Members & Connecting External AI Assistants (OAuth 2.1 MCP & REST)
 
-Every ClubRoster deployment is self-documenting — an external admin or AI assistant only needs your club's URL and an Admin API key from `/admin → API Keys`:
+Every ClubRoster deployment is self-documenting — an external admin, coach, or AI assistant only needs your club's URL:
+- **Built-in Streamable HTTP MCP Server (OAuth 2.1):** `https://yourclub.org/mcp` — paste this single URL into Claude, ChatGPT, Cursor, or Antigravity, sign in with your own Coach or Admin account (Passkey or 6-digit email code), and click **Approve** (no static API keys to copy or leak). Connected apps can be inspected or revoked anytime in `/admin → AI & MCP`.
 - **Agent Quickstart:** `https://yourclub.org/llms.txt`
 - **Full OpenAPI 3.1 Spec & Swagger UI:** `https://yourclub.org/api/openapi.json` and `https://yourclub.org/api/docs`
-- **Built-in Streamable HTTP MCP Server:** `https://yourclub.org/mcp` (pass `X-API-Key: cr_live_...` or `Authorization: Bearer cr_live_...`) — lets non-technical admins connect Claude or ChatGPT directly with zero scripts or terminal setup.
 
 For CSV migrations from a previous platform:
 1. Export your existing members CSV from your current club platform.
-2. In ClubRoster `/admin → API Keys`, create a temporary key (e.g., `"Member Migration"`) and click **Copy Connection Info**.
-3. Use `POST /api/v1/admin/members/bulk` (up to **500 members per request**, idempotent by `email`) or `POST /api/v1/admin/members`. Both accept camelCase fields (`firstName`, `lastName`, `status`, `expiresAt`, `customFields`, `waiverAcceptedAt`) **and** snake_case CSV columns exported by `GET /api/v1/admin/export/members?format=csv` (`first_name`, `last_name`, `membership_status`, `expires_at`, `custom_fields_json`), automatically coercing empty strings (`""`) to `null`.
+2. Either connect your AI assistant via **OAuth 2.1 MCP** (`https://yourclub.org/mcp` → `upsert_members` tool) **or** grab a Bearer JWT for a script via `POST /api/v1/auth/magic-link` + `POST /api/v1/auth/verify-code` (`{ "email": "...", "code": "...", "issueBearerToken": true }`).
+3. Send rows to `POST /api/v1/admin/members/bulk` (up to **500 members per request**, idempotent by `email`) or `POST /api/v1/admin/members` with `Authorization: Bearer <token>`. Both accept camelCase fields (`firstName`, `lastName`, `status`, `expiresAt`, `customFields`, `waiverAcceptedAt`) **and** snake_case CSV columns exported by `GET /api/v1/admin/export/members?format=csv` (`first_name`, `last_name`, `membership_status`, `expires_at`, `custom_fields_json`), automatically coercing empty strings (`""`) to `null`.
 4. *(Cloudflare note)* If scripting in Python against a `.workers.dev` or Cloudflare-proxied domain, pass a custom `User-Agent` header (e.g. `User-Agent: ClubRoster-Client/1.0`) because Python's default `urllib` User-Agent can trigger an HTTP 403 at Cloudflare's edge.
-5. Revoke the temporary API key once migration is verified.
