@@ -416,7 +416,7 @@ export const McpScene: React.FC = () => {
                 <span style={{ width: 11, height: 11, borderRadius: 99, background: "#34d399" }} />
               </div>
               <span style={{ fontFamily: MONO_STACK, fontSize: 14, color: "#cbd5e1" }}>
-                {isExportBeat ? "expired-members-2026.csv (MCP Data Export)" : "https://yourclub.org/calendar.html"}
+                {isExportBeat ? "expired-members-2026.csv (MCP Data Export)" : "https://yourclub.org/calendar"}
               </span>
               <span
                 style={{

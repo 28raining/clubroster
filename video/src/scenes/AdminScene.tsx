@@ -385,7 +385,7 @@ export const AdminScene: React.FC = () => {
                       {[
                         { label: "Show upcoming activities list to visitors", on: true },
                         { label: "Hide session time & exact meeting spot until signed in", on: true },
-                        { label: "Gate /kit.html & /perks/* to Active Members Only", on: true },
+                        { label: "Gate /kit & /perks/* to Active Members Only", on: true },
                         { label: "Private per-member iCal feed tokens", on: true },
                       ].map((row) => (
                         <div

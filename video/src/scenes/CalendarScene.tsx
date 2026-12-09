@@ -103,8 +103,8 @@ export const CalendarScene: React.FC = () => {
                 : "Passwordless Sign-In with Passkeys or Magic Links"}
             </span>
           </div>
-          <div style={{ fontSize: 17, color: "#7dd3fc", fontWeight: 700 }}>
-            &lt;cr-auth&gt; &middot; &lt;cr-calendar&gt;
+          <div style={{ fontSize: 17, color: "#94a3b8", fontWeight: 600 }}>
+            Your Custom Club Website
           </div>
         </div>
 
@@ -114,7 +114,7 @@ export const CalendarScene: React.FC = () => {
             opacity: enter,
           }}
         >
-          <BrowserWindow url="https://yourclub.org/calendar.html" width={1560} height={740}>
+          <BrowserWindow url="https://yourclub.org/calendar" width={1560} height={740}>
             {/* Club Navbar */}
             <div
               style={{
