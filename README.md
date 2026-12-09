@@ -7,6 +7,8 @@ ClubRoster gives sports, triathlon, running, swimming, and cycling clubs everyth
 - **Try the Live Demo:** https://clubroster-demo.28raining.workers.dev
 - **Demo Email Inbox (for sign-in codes):** https://clubroster-demo.28raining.workers.dev/dev-inbox
 
+https://github.com/user-attachments/assets/8b031a84-3ecd-49e6-9bc9-15c60137e2c9
+
 ---
 
 ## What ClubRoster Does for Your Club
