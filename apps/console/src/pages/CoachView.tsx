@@ -349,7 +349,7 @@ export function CoachView() {
               </>
             ) : (
               <span className="muted" style={{ fontSize: 12 }}>
-                Connect a Slack webhook in <code>/admin &rarr; Site Settings</code> to post workouts to Slack.
+                Connect a Slack webhook in <code>/admin &rarr; Settings</code> to post workouts to Slack.
               </span>
             )}
           </div>

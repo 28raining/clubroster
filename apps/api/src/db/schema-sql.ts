@@ -27,10 +27,12 @@ export const SCHEMA_STATEMENTS: string[] = [
     custom_fields TEXT NOT NULL DEFAULT '{}',
     stripe_customer_id TEXT,
     calendar_token TEXT UNIQUE,
+    deleted_at INTEGER,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS users_role_idx ON users(role)`,
+  `CREATE INDEX IF NOT EXISTS users_deleted_at_idx ON users(deleted_at)`,
 
   `CREATE TABLE IF NOT EXISTS memberships (
     id TEXT PRIMARY KEY,
@@ -314,4 +316,6 @@ export const IDEMPOTENT_ALTER_STATEMENTS: string[] = [
   `CREATE INDEX IF NOT EXISTS events_series_idx ON events(series_id)`,
   `ALTER TABLE events ADD COLUMN workout_notes TEXT NOT NULL DEFAULT ''`,
   `ALTER TABLE events ADD COLUMN slack_posted_at INTEGER`,
+  `ALTER TABLE users ADD COLUMN deleted_at INTEGER`,
+  `CREATE INDEX IF NOT EXISTS users_deleted_at_idx ON users(deleted_at)`,
 ];

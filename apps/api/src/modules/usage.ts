@@ -1,5 +1,5 @@
 import type { Hono } from "hono";
-import { and, count, eq, gte } from "drizzle-orm";
+import { and, count, eq, gte, isNull } from "drizzle-orm";
 import type { AppConfig } from "../config.js";
 import type { Database } from "../db/index.js";
 import {
@@ -190,11 +190,12 @@ export function registerUsageRoutes(
         .select({ value: count() })
         .from(authTokens)
         .where(gte(authTokens.createdAt, monthStart)),
-      db.select({ value: count() }).from(users),
+      db.select({ value: count() }).from(users).where(isNull(users.deletedAt)),
       db
         .select({ value: count() })
         .from(memberships)
-        .where(eq(memberships.status, "active")),
+        .innerJoin(users, eq(users.id, memberships.userId))
+        .where(and(eq(memberships.status, "active"), isNull(users.deletedAt))),
       db.select({ value: count() }).from(events),
       db.select({ value: count() }).from(announcements),
       db.select({ value: count() }).from(transactions),

@@ -2,6 +2,8 @@ import {
   AcceptWaiverSchema,
   AdminBulkUpsertMembersBaseSchema,
   AdminPatchMemberSchema,
+  AdminRestoreMembersSchema,
+  AdminSoftDeleteMembersSchema,
   AdminUpsertMemberBaseSchema,
   BounceWebhookSchema,
   ClubSettingsSchema,
@@ -86,11 +88,11 @@ function standardErrorResponses(includeForbidden = false): Record<string, JsonSc
 export function buildOpenApiSpec(config: AppConfig, version = "0.3.1") {
   const adminUpsertSchema = zodToJsonSchema(AdminUpsertMemberBaseSchema);
   adminUpsertSchema.description =
-    "Idempotently create or update a member by email. Also accepts CSV snake_case aliases (first_name, last_name, membership_status, member_type_slug, expires_at, directory_opt_in, email_bounced, custom_fields_json, waiver_accepted_at, waiver_version) and coerces empty strings (\"\") to null/undefined.";
+    "Idempotently create or update a member by email (auto-restores if soft-deleted). Canonical camelCase fields are shown; REST requests also accept exported CSV snake_case aliases (first_name, last_name, membership_status, member_type_slug, starts_at, expires_at, directory_opt_in, email_bounced, club_roles, custom_fields_json, waiver_accepted_at, waiver_version) and coerce empty strings (\"\") to null/undefined.";
 
   const adminBulkUpsertSchema = zodToJsonSchema(AdminBulkUpsertMembersBaseSchema);
   adminBulkUpsertSchema.description =
-    "Upsert 1 to 500 members in a single request (idempotent by email). Accepts either { \"members\": [...] } or a top-level JSON array [...]. Each row supports both camelCase and CSV snake_case columns.";
+    "Upsert 1 to 500 members in a single request (idempotent by email). Accepts either { \"members\": [...], \"restoreDeleted\"?: boolean } or a top-level JSON array [...].";
 
   const schemas: Record<string, JsonSchema> = {
     // Shared Zod-derived request schemas
@@ -100,6 +102,8 @@ export function buildOpenApiSpec(config: AppConfig, version = "0.3.1") {
     AcceptWaiverRequest: zodToJsonSchema(AcceptWaiverSchema),
     AdminUpsertMemberRequest: adminUpsertSchema,
     AdminBulkUpsertMembersRequest: adminBulkUpsertSchema,
+    AdminSoftDeleteMembersRequest: zodToJsonSchema(AdminSoftDeleteMembersSchema),
+    AdminRestoreMembersRequest: zodToJsonSchema(AdminRestoreMembersSchema),
     AdminPatchMemberRequest: zodToJsonSchema(AdminPatchMemberSchema),
     CreateMemberTypeRequest: zodToJsonSchema(CreateMemberTypeSchema),
     UpdateMemberTypeRequest: zodToJsonSchema(UpdateMemberTypeSchema),
@@ -157,12 +161,26 @@ export function buildOpenApiSpec(config: AppConfig, version = "0.3.1") {
         lastName: { type: "string" },
         phone: { type: ["string", "null"] },
         role: { type: "string", enum: ["member", "coach", "admin"] },
+        status: { type: "string", enum: ["active", "pending", "expired", "canceled"] },
         membershipStatus: { type: "string", enum: ["active", "pending", "expired", "canceled"] },
+        memberTypeSlug: { type: ["string", "null"] },
+        startsAt: { type: ["string", "null"], format: "date-time" },
         expiresAt: { type: ["string", "null"], format: "date-time" },
+        deletedAt: { type: ["string", "null"], format: "date-time" },
         directoryOptIn: { type: "boolean" },
         emailBounced: { type: "boolean" },
         customFields: { type: "object", additionalProperties: true },
-        waiverAccepted: { type: "boolean" },
+        clubRoles: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              id: { type: "string" },
+              slug: { type: "string" },
+              title: { type: "string" },
+            },
+          },
+        },
       },
     },
     AdminUpsertMemberResponse: {
@@ -170,11 +188,12 @@ export function buildOpenApiSpec(config: AppConfig, version = "0.3.1") {
       properties: {
         ok: { type: "boolean" },
         created: { type: "boolean" },
+        restored: { type: "boolean" },
         userId: { type: "string" },
         email: { type: "string", format: "email" },
         status: { type: "string", enum: ["active", "pending", "expired", "canceled"] },
       },
-      required: ["ok", "created", "userId", "email", "status"],
+      required: ["ok", "created", "restored", "userId", "email", "status"],
     },
     AdminBulkUpsertMembersResponse: {
       type: "object",
@@ -183,6 +202,7 @@ export function buildOpenApiSpec(config: AppConfig, version = "0.3.1") {
         total: { type: "integer" },
         created: { type: "integer" },
         updated: { type: "integer" },
+        restored: { type: "integer" },
         failed: { type: "integer" },
         errors: {
           type: "array",
@@ -197,7 +217,43 @@ export function buildOpenApiSpec(config: AppConfig, version = "0.3.1") {
           },
         },
       },
-      required: ["ok", "total", "created", "updated", "failed", "errors"],
+      required: ["ok", "total", "created", "updated", "restored", "failed", "errors"],
+    },
+    AdminSoftDeleteMembersResponse: {
+      type: "object",
+      properties: {
+        ok: { type: "boolean" },
+        deleted: { type: "integer" },
+        failed: { type: "integer" },
+        deletedUserIds: { type: "array", items: { type: "string" } },
+        errors: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: { target: { type: "string" }, error: { type: "string" } },
+            required: ["target", "error"],
+          },
+        },
+      },
+      required: ["ok", "deleted", "failed", "deletedUserIds", "errors"],
+    },
+    AdminRestoreMembersResponse: {
+      type: "object",
+      properties: {
+        ok: { type: "boolean" },
+        restored: { type: "integer" },
+        failed: { type: "integer" },
+        restoredUserIds: { type: "array", items: { type: "string" } },
+        errors: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: { target: { type: "string" }, error: { type: "string" } },
+            required: ["target", "error"],
+          },
+        },
+      },
+      required: ["ok", "restored", "failed", "restoredUserIds", "errors"],
     },
     EventItem: {
       type: "object",
@@ -683,18 +739,31 @@ export function buildOpenApiSpec(config: AppConfig, version = "0.3.1") {
       "/api/v1/admin/members": {
         get: {
           tags: ["admin"],
-          summary: "List members and summary counts (admin)",
+          summary: "List members and summary counts with pagination (admin; excludes soft-deleted by default)",
           security: AUTH_SECURITY,
           parameters: [
             queryParam("q", "Optional name or email search"),
-            queryParam("status", "Filter by membership status", { type: "string", enum: ["active", "pending", "expired", "canceled"] }),
+            queryParam("status", "Filter by membership status (use 'deleted' for the Deleted section)", {
+              type: "string",
+              enum: ["active", "pending", "expired", "canceled", "deleted"],
+            }),
             queryParam("role", "Filter by user role", { type: "string", enum: ["member", "coach", "admin"] }),
+            queryParam("includeDeleted", "Set to 'true' to include soft-deleted members", {
+              type: "string",
+              enum: ["true", "false"],
+            }),
+            queryParam("limit", "Page size (1-500, default 200)", { type: "integer", minimum: 1, maximum: 500 }),
+            queryParam("offset", "Number of rows to skip (default 0)", { type: "integer", minimum: 0 }),
           ],
           responses: {
-            "200": jsonResponse("Members list and status counts", {
+            "200": jsonResponse("Paginated members list and status counts", {
               type: "object",
               properties: {
                 counts: { type: "object", additionalProperties: { type: "integer" } },
+                total: { type: "integer" },
+                limit: { type: "integer" },
+                offset: { type: "integer" },
+                hasMore: { type: "boolean" },
                 members: { type: "array", items: ref("AdminMemberItem") },
               },
             }),
@@ -716,11 +785,35 @@ export function buildOpenApiSpec(config: AppConfig, version = "0.3.1") {
       "/api/v1/admin/members/bulk": {
         post: {
           tags: ["admin"],
-          summary: "Bulk upsert up to 500 members in one request (idempotent by email; accepts camelCase or CSV snake_case)",
+          summary: "Bulk upsert up to 500 members in one request (idempotent by email; auto-restores soft-deleted by default)",
           security: AUTH_SECURITY,
           requestBody: jsonBody("AdminBulkUpsertMembersRequest"),
           responses: {
             "200": jsonResponse("Bulk upsert summary with per-row errors", "AdminBulkUpsertMembersResponse"),
+            ...standardErrorResponses(true),
+          },
+        },
+      },
+      "/api/v1/admin/members/delete": {
+        post: {
+          tags: ["admin"],
+          summary: "Soft-delete member(s) into the Deleted section by userIds and/or emails (admin; protects self & last admin)",
+          security: AUTH_SECURITY,
+          requestBody: jsonBody("AdminSoftDeleteMembersRequest"),
+          responses: {
+            "200": jsonResponse("Soft-delete summary", "AdminSoftDeleteMembersResponse"),
+            ...standardErrorResponses(true),
+          },
+        },
+      },
+      "/api/v1/admin/members/restore": {
+        post: {
+          tags: ["admin"],
+          summary: "Restore soft-deleted member(s) by userIds and/or emails (admin)",
+          security: AUTH_SECURITY,
+          requestBody: jsonBody("AdminRestoreMembersRequest"),
+          responses: {
+            "200": jsonResponse("Restore summary", "AdminRestoreMembersResponse"),
             ...standardErrorResponses(true),
           },
         },
@@ -740,7 +833,13 @@ export function buildOpenApiSpec(config: AppConfig, version = "0.3.1") {
           tags: ["admin"],
           summary: "Export member roster as JSON or CSV (round-trips cleanly into POST /api/v1/admin/members/bulk)",
           security: AUTH_SECURITY,
-          parameters: [queryParam("format", "Export format", { type: "string", enum: ["json", "csv"], default: "json" })],
+          parameters: [
+            queryParam("format", "Export format", { type: "string", enum: ["json", "csv"], default: "json" }),
+            queryParam("includeDeleted", "Include soft-deleted members when set to 'true'", {
+              type: "string",
+              enum: ["true", "false"],
+            }),
+          ],
           responses: {
             "200": {
               description: "Exported roster (JSON or CSV)",
@@ -1188,7 +1287,7 @@ export function buildOpenApiDocsHtml(config: AppConfig): string {
       <div>
         <div style="font-weight:700;font-size:15px;">Connect an AI Assistant or Script — ${clubName}</div>
         <div style="font-size:13px;color:#94a3b8;margin-top:3px;">
-          Paste <code>${mcpUrl}</code> into Claude, ChatGPT, Cursor, or Antigravity to sign in with <strong>OAuth 2.1</strong> (Passkey or 6-digit email code) — or use a Bearer JWT from <code>POST /api/v1/auth/verify-code</code> for scripts. Manage connected apps in <a href="/admin" style="color:#38bdf8;">/admin &rarr; AI &amp; MCP</a>.
+          Paste <code>${mcpUrl}</code> into Claude, ChatGPT, Cursor, or Antigravity to sign in with <strong>OAuth 2.1</strong> (Passkey or 6-digit email code) — or use a Bearer JWT from <code>POST /api/v1/auth/verify-code</code> for scripts. Manage connected apps in <a href="/admin" style="color:#38bdf8;">/admin &rarr; Settings &rarr; AI &amp; MCP</a>.
         </div>
       </div>
       <div class="cr-ai-links">

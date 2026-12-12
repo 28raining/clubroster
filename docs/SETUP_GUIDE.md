@@ -217,17 +217,17 @@ ClubRoster can post session workouts straight into your club's Slack channels us
 1. Visit [api.slack.com/apps](https://api.slack.com/apps) → **Create New App** → **From scratch**, name it (e.g. `ClubRoster`), and pick your club's Slack workspace.
 2. In the left sidebar, open **Incoming Webhooks** and toggle **Activate Incoming Webhooks** to **On**.
 3. Click **Add New Webhook to Workspace**, pick a channel (e.g. `#track-workouts`), and copy the `https://hooks.slack.com/services/...` URL. *(Repeat to add webhooks for additional channels under the same app.)*
-4. In ClubRoster `/admin → Site Settings → Slack Integration`, paste the channel label and webhook URL, optionally select which event categories route to that channel (leave unchecked for a default fallback channel), and click **Send Test** to verify.
+4. In ClubRoster `/admin → Settings → Slack Workout Posting`, paste the channel label and webhook URL, optionally select which event categories route to that channel (leave unchecked for a default fallback channel), and click **Send Test** to verify.
 5. *(Optional)* You can also set a default fallback webhook via the `SLACK_WEBHOOK_URL` environment variable or Cloudflare secret (`npx wrangler secret put SLACK_WEBHOOK_URL`).
 
-- **Optional Cloudflare Analytics in `/admin → Usage & Quotas`:** If you add `CF_ACCOUNT_ID` and a read-only `CF_API_TOKEN` (with `Account Analytics:Read`) to your Worker secrets or GitHub Actions Secrets, `/admin → Usage & Quotas` will also display live monthly Workers request counts and D1 read/write headroom alongside your email quota.
+- **Optional Cloudflare Analytics in `/admin → Settings → Usage & Quotas`:** If you add `CF_ACCOUNT_ID` and a read-only `CF_API_TOKEN` (with `Account Analytics:Read`) to your Worker secrets or GitHub Actions Secrets, `/admin → Settings → Usage & Quotas` will also display live monthly Workers request counts and D1 read/write headroom alongside your email quota.
 
 ---
 
 ## Migrating Existing Members & Connecting External AI Assistants (OAuth 2.1 MCP & REST)
 
 Every ClubRoster deployment is self-documenting — an external admin, coach, or AI assistant only needs your club's URL:
-- **Built-in Streamable HTTP MCP Server (OAuth 2.1):** `https://yourclub.org/mcp` — paste this single URL into Claude, ChatGPT, Cursor, or Antigravity, sign in with your own Coach or Admin account (Passkey or 6-digit email code), and click **Approve** (no static API keys to copy or leak). Connected apps can be inspected or revoked anytime in `/admin → AI & MCP`.
+- **Built-in Streamable HTTP MCP Server (OAuth 2.1):** `https://yourclub.org/mcp` — paste this single URL into Claude, ChatGPT, Cursor, or Antigravity, sign in with your own Coach or Admin account (Passkey or 6-digit email code), and click **Approve** (no static API keys to copy or leak). Connected apps can be inspected or revoked anytime in `/admin → Settings → AI & MCP`.
 - **Agent Quickstart:** `https://yourclub.org/llms.txt`
 - **Full OpenAPI 3.1 Spec & Swagger UI:** `https://yourclub.org/api/openapi.json` and `https://yourclub.org/api/docs`
 

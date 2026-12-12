@@ -55,6 +55,7 @@ interface AdminMember {
   role: "member" | "coach" | "admin";
   membershipStatus: string | null;
   expiresAt: string | null;
+  deletedAt?: string | null;
   emailBounced: boolean;
   clubRoles?: Array<{ id: string; slug: string; title: string }>;
 }
@@ -267,8 +268,12 @@ function BusySpinner() {
 
 export function AdminView() {
   const [tab, setTab] = useState<
-    "members" | "roles" | "events" | "comms" | "tiers" | "money" | "usage" | "mcp" | "settings"
+    "members" | "roles" | "events" | "comms" | "tiers" | "money" | "settings"
   >("members");
+  const [settingsSection, setSettingsSection] = useState<"general" | "mcp" | "usage">("general");
+  const [memberStatusFilter, setMemberStatusFilter] = useState<
+    "all" | "active" | "pending" | "expired" | "deleted"
+  >("all");
   const [initialLoading, setInitialLoading] = useState(true);
   const [busyKeys, setBusyKeys] = useState<Record<string, boolean>>({});
   const [counts, setCounts] = useState<Record<string, number>>({ active: 0, pending: 0, expired: 0 });
@@ -384,7 +389,9 @@ export function AdminView() {
   const loadAll = async () => {
     try {
       const [mData, rData, mtData, eData, aData, tData, kData, lData, sData, uData] = await Promise.all([
-        apiFetch<{ counts: Record<string, number>; members: AdminMember[] }>("/api/v1/admin/members"),
+        apiFetch<{ counts: Record<string, number>; members: AdminMember[] }>(
+          "/api/v1/admin/members?includeDeleted=true&limit=500",
+        ),
         apiFetch<{ roles: ClubRoleRecord[] }>("/api/v1/admin/roles"),
         apiFetch<{ memberTypes: MemberTypeRecord[] }>("/api/v1/admin/member-types"),
         apiFetch<{ events: SessionEvent[] }>("/api/v1/events"),
@@ -476,6 +483,38 @@ export function AdminView() {
           body: JSON.stringify({ role: nextRole }),
         });
         setStatusMsg(`Updated ${m.firstName} ${m.lastName} to ${nextRole}.`);
+        setError("");
+        await loadAll();
+      } catch (err) {
+        setError((err as Error).message);
+      }
+    });
+  };
+
+  const softDeleteMember = async (m: AdminMember) => {
+    await runAction(`member:delete:${m.id}`, async () => {
+      try {
+        await apiFetch("/api/v1/admin/members/delete", {
+          method: "POST",
+          body: JSON.stringify({ userIds: [m.id] }),
+        });
+        setStatusMsg(`Moved ${m.firstName} ${m.lastName} to Deleted. You can restore them anytime.`);
+        setError("");
+        await loadAll();
+      } catch (err) {
+        setError((err as Error).message);
+      }
+    });
+  };
+
+  const restoreMember = async (m: AdminMember) => {
+    await runAction(`member:restore:${m.id}`, async () => {
+      try {
+        await apiFetch("/api/v1/admin/members/restore", {
+          method: "POST",
+          body: JSON.stringify({ userIds: [m.id] }),
+        });
+        setStatusMsg(`Restored ${m.firstName} ${m.lastName} back to the club roster.`);
         setError("");
         await loadAll();
       } catch (err) {
@@ -906,44 +945,53 @@ export function AdminView() {
       </div>
 
       <div className="stats-grid" style={{ marginBottom: 18 }}>
-        <div className="stat-card">
+        <button
+          type="button"
+          className={`stat-card stat-card-btn ${tab === "members" && memberStatusFilter === "active" ? "active" : ""}`}
+          onClick={() => {
+            setTab("members");
+            setMemberStatusFilter("active");
+            setStatusMsg("");
+          }}
+        >
           <div className="stat-num" style={{ color: "#059669" }}>{counts.active ?? 0}</div>
           <div className="stat-label">Active Members</div>
-        </div>
-        <div className="stat-card">
+        </button>
+        <button
+          type="button"
+          className={`stat-card stat-card-btn ${tab === "members" && memberStatusFilter === "pending" ? "active" : ""}`}
+          onClick={() => {
+            setTab("members");
+            setMemberStatusFilter("pending");
+            setStatusMsg("");
+          }}
+        >
           <div className="stat-num" style={{ color: "#7c3aed" }}>{counts.pending ?? 0}</div>
           <div className="stat-label">Pending</div>
-        </div>
-        <div className="stat-card">
+        </button>
+        <button
+          type="button"
+          className={`stat-card stat-card-btn ${tab === "members" && memberStatusFilter === "expired" ? "active" : ""}`}
+          onClick={() => {
+            setTab("members");
+            setMemberStatusFilter("expired");
+            setStatusMsg("");
+          }}
+        >
           <div className="stat-num" style={{ color: "#475569" }}>{counts.expired ?? 0}</div>
           <div className="stat-label">Expired</div>
-        </div>
-        <div className="stat-card">
+        </button>
+        <button
+          type="button"
+          className={`stat-card stat-card-btn ${tab === "events" ? "active" : ""}`}
+          onClick={() => {
+            setTab("events");
+            setStatusMsg("");
+          }}
+        >
           <div className="stat-num" style={{ color: "#0284c7" }}>{events.length}</div>
           <div className="stat-label">Upcoming Sessions</div>
-        </div>
-        {usage && (
-          <div
-            className="stat-card"
-            style={{
-              cursor: "pointer",
-              borderColor: usage.email.warning || usage.emailHealth.hasRecentFallback ? "#f59e0b" : undefined,
-            }}
-            onClick={() => setTab("usage")}
-          >
-            <div
-              className="stat-num"
-              style={{
-                color: usage.email.percentUsed >= 95 ? "#dc2626" : usage.email.warning ? "#d97706" : "#0f172a",
-                fontSize: 22,
-                paddingTop: 4,
-              }}
-            >
-              {usage.email.sentThisMonth.toLocaleString()} / {usage.email.monthlyLimit.toLocaleString()}
-            </div>
-            <div className="stat-label">Emails This Month ({usage.email.percentUsed}%)</div>
-          </div>
-        )}
+        </button>
       </div>
 
       {usage?.emailHealth.hasRecentFallback && (
@@ -978,9 +1026,7 @@ export function AdminView() {
             ["comms", "Club Emails"],
             ["tiers", "Tiers & Lists"],
             ["money", "Money"],
-            ["usage", "Usage & Quotas"],
-            ["mcp", "AI & MCP"],
-            ["settings", "Site Settings"],
+            ["settings", "Settings"],
           ] as const
         ).map(([id, label]) => (
           <button
@@ -989,11 +1035,12 @@ export function AdminView() {
             className={`tab ${tab === id ? "active" : ""}`}
             onClick={() => {
               setTab(id);
+              if (id === "members") setMemberStatusFilter("all");
               setStatusMsg("");
             }}
           >
             {label}
-            {id === "usage" && (usage?.email.warning || usage?.emailHealth.hasRecentFallback) && (
+            {id === "settings" && (usage?.email.warning || usage?.emailHealth.hasRecentFallback) && (
               <span className="badge badge-amber" style={{ marginLeft: 6 }}>!</span>
             )}
           </button>
@@ -1025,6 +1072,33 @@ export function AdminView() {
           </form>
 
           <div className="card table-wrap">
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, marginBottom: 12, flexWrap: "wrap" }}>
+              <div className="subtabs">
+                {(
+                  [
+                    ["all", `All (${members.filter((m) => !m.deletedAt).length})`],
+                    ["active", `Active (${counts.active ?? 0})`],
+                    ["pending", `Pending (${counts.pending ?? 0})`],
+                    ["expired", `Expired (${counts.expired ?? 0})`],
+                    ["deleted", `Deleted (${counts.deleted ?? 0})`],
+                  ] as const
+                ).map(([statusKey, label]) => (
+                  <button
+                    key={statusKey}
+                    type="button"
+                    className={`subtab ${memberStatusFilter === statusKey ? "active" : ""}`}
+                    onClick={() => setMemberStatusFilter(statusKey)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              {memberStatusFilter === "deleted" && (
+                <div className="muted" style={{ fontSize: 12 }}>
+                  Deleted members cannot sign in or receive club emails, and can be restored anytime.
+                </div>
+              )}
+            </div>
             <table>
               <thead>
                 <tr>
@@ -1036,59 +1110,119 @@ export function AdminView() {
                 </tr>
               </thead>
               <tbody>
-                {members.map((m) => (
-                  <tr key={m.id}>
-                    <td>
-                      <strong>{m.firstName} {m.lastName}</strong>
-                      {m.clubRoles && m.clubRoles.length > 0 && (
-                        <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 4 }}>
-                          {m.clubRoles.map((cr) => (
-                            <span key={cr.id} className="badge badge-blue">{cr.title}</span>
-                          ))}
-                        </div>
-                      )}
-                    </td>
-                    <td>
-                      {m.email}
-                      {m.emailBounced && <span className="badge badge-red" style={{ marginLeft: 6 }}>Bounced</span>}
-                    </td>
-                    <td>
-                      <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                        <select
-                          className="select"
-                          style={{ padding: "4px 8px", fontSize: 12, width: "auto" }}
-                          value={m.role}
-                          disabled={isBusy(`member:role:${m.id}`)}
-                          aria-label={`Access level for ${m.firstName} ${m.lastName}`}
-                          onChange={(e) =>
-                            void changeMemberAccessRole(m, e.target.value as "member" | "coach" | "admin")
-                          }
-                        >
-                          <option value="member">Member</option>
-                          <option value="coach">Coach</option>
-                          <option value="admin">Admin</option>
-                        </select>
-                        {isBusy(`member:role:${m.id}`) && <BusySpinner />}
-                      </div>
-                    </td>
-                    <td>
-                      <span className={`badge ${m.membershipStatus === "active" ? "badge-green" : "badge-slate"}`}>
-                        {m.membershipStatus ?? "pending"}
-                      </span>
-                    </td>
-                    <td>
-                      <button
-                        type="button"
-                        className="btn btn-outline"
-                        style={{ padding: "5px 10px", fontSize: 12 }}
-                        disabled={isBusy(`member:status:${m.id}`)}
-                        onClick={() => void toggleMemberStatus(m)}
-                      >
-                        {isBusy(`member:status:${m.id}`) ? (<><BusySpinner /> Updating...</>) : "Toggle Active"}
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                {(() => {
+                  const visibleMembers =
+                    memberStatusFilter === "deleted"
+                      ? members.filter((m) => Boolean(m.deletedAt))
+                      : memberStatusFilter === "all"
+                        ? members.filter((m) => !m.deletedAt)
+                        : members.filter(
+                            (m) => !m.deletedAt && (m.membershipStatus ?? "pending") === memberStatusFilter,
+                          );
+                  if (visibleMembers.length === 0) {
+                    return (
+                      <tr>
+                        <td colSpan={5} className="muted">
+                          No {memberStatusFilter === "all" ? "" : `${memberStatusFilter} `}members found.
+                        </td>
+                      </tr>
+                    );
+                  }
+                  return visibleMembers.map((m) => {
+                    const isDeleted = Boolean(m.deletedAt);
+                    return (
+                      <tr key={m.id}>
+                        <td>
+                          <strong>{m.firstName} {m.lastName}</strong>
+                          {m.clubRoles && m.clubRoles.length > 0 && (
+                            <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 4 }}>
+                              {m.clubRoles.map((cr) => (
+                                <span key={cr.id} className="badge badge-blue">{cr.title}</span>
+                              ))}
+                            </div>
+                          )}
+                        </td>
+                        <td>
+                          {m.email}
+                          {m.emailBounced && <span className="badge badge-red" style={{ marginLeft: 6 }}>Bounced</span>}
+                        </td>
+                        <td>
+                          {isDeleted ? (
+                            <span className="badge badge-slate">{m.role}</span>
+                          ) : (
+                            <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                              <select
+                                className="select"
+                                style={{ padding: "4px 8px", fontSize: 12, width: "auto" }}
+                                value={m.role}
+                                disabled={isBusy(`member:role:${m.id}`)}
+                                aria-label={`Access level for ${m.firstName} ${m.lastName}`}
+                                onChange={(e) =>
+                                  void changeMemberAccessRole(m, e.target.value as "member" | "coach" | "admin")
+                                }
+                              >
+                                <option value="member">Member</option>
+                                <option value="coach">Coach</option>
+                                <option value="admin">Admin</option>
+                              </select>
+                              {isBusy(`member:role:${m.id}`) && <BusySpinner />}
+                            </div>
+                          )}
+                        </td>
+                        <td>
+                          {isDeleted ? (
+                            <div>
+                              <span className="badge badge-red">Deleted</span>
+                              {m.deletedAt && (
+                                <div className="muted" style={{ fontSize: 11, marginTop: 2 }}>
+                                  {new Date(m.deletedAt).toLocaleDateString()}
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            <span className={`badge ${m.membershipStatus === "active" ? "badge-green" : "badge-slate"}`}>
+                              {m.membershipStatus ?? "pending"}
+                            </span>
+                          )}
+                        </td>
+                        <td>
+                          {isDeleted ? (
+                            <button
+                              type="button"
+                              className="btn btn-outline"
+                              style={{ padding: "5px 10px", fontSize: 12, color: "#059669" }}
+                              disabled={isBusy(`member:restore:${m.id}`)}
+                              onClick={() => void restoreMember(m)}
+                            >
+                              {isBusy(`member:restore:${m.id}`) ? (<><BusySpinner /> Restoring...</>) : "Restore"}
+                            </button>
+                          ) : (
+                            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                              <button
+                                type="button"
+                                className="btn btn-outline"
+                                style={{ padding: "5px 10px", fontSize: 12 }}
+                                disabled={isBusy(`member:status:${m.id}`)}
+                                onClick={() => void toggleMemberStatus(m)}
+                              >
+                                {isBusy(`member:status:${m.id}`) ? (<><BusySpinner /> Updating...</>) : "Toggle Active"}
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-outline"
+                                style={{ padding: "5px 10px", fontSize: 12, color: "#b91c1c" }}
+                                disabled={isBusy(`member:delete:${m.id}`)}
+                                onClick={() => void softDeleteMember(m)}
+                              >
+                                {isBusy(`member:delete:${m.id}`) ? (<><BusySpinner /> Deleting...</>) : "Delete"}
+                              </button>
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  });
+                })()}
               </tbody>
             </table>
           </div>
@@ -1129,7 +1263,7 @@ export function AdminView() {
           <div className="grid">
             {clubRoles.map((role) => {
               const assignedIds = new Set(role.members.map((m) => m.id));
-              const unassignedMembers = members.filter((m) => !assignedIds.has(m.id));
+              const unassignedMembers = members.filter((m) => !m.deletedAt && !assignedIds.has(m.id));
               const pickedId = assignPickByRole[role.id] ?? "";
               return (
                 <div key={role.id} className="card grid" style={{ gap: 12 }}>
@@ -1791,303 +1925,327 @@ export function AdminView() {
         </div>
       )}
 
-      {tab === "usage" && (
-        <div className="grid" style={{ maxWidth: 820 }}>
-          <div className="card grid">
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-              <div>
-                <h3 style={{ margin: 0 }}>Monthly Email Quota ({usage?.billingMonth ?? "Current Month"})</h3>
-                <div className="muted" style={{ fontSize: 13 }}>
-                  Tracks club announcements plus member sign-in emails sent this UTC calendar month (both Resend Free and Cloudflare $5 Paid include 3,000 emails/mo).
-                </div>
-              </div>
+      {tab === "settings" && (
+        <div className="grid" style={{ maxWidth: 860 }}>
+          <div className="subtabs">
+            {(
+              [
+                ["general", "General"],
+                ["mcp", "AI & MCP"],
+                ["usage", "Usage & Quotas"],
+              ] as const
+            ).map(([secId, label]) => (
               <button
+                key={secId}
                 type="button"
-                className="btn btn-outline"
-                style={{ padding: "6px 12px", fontSize: 12 }}
-                disabled={isBusy("usage:refresh")}
-                onClick={() =>
-                  void runAction("usage:refresh", async () => {
-                    const uData = await apiFetch<UsageReport>("/api/v1/admin/usage");
-                    setUsage(uData);
-                    setStatusMsg("Usage stats refreshed.");
-                  })
-                }
+                className={`subtab ${settingsSection === secId ? "active" : ""}`}
+                onClick={() => setSettingsSection(secId)}
               >
-                {isBusy("usage:refresh") ? (<><BusySpinner /> Refreshing...</>) : "Refresh"}
-              </button>
-            </div>
-
-            {usage ? (
-              <>
-                {usage.email.warning && (
-                  <div className="alert-warn">
-                    <strong>Approaching monthly email threshold ({usage.email.percentUsed}%):</strong>{" "}
-                    You have sent {usage.email.sentThisMonth.toLocaleString()} of your{" "}
-                    {usage.email.monthlyLimit.toLocaleString()} monthly email threshold.
-                  </div>
+                {label}
+                {secId === "usage" && (usage?.email.warning || usage?.emailHealth.hasRecentFallback) && (
+                  <span className="badge badge-amber" style={{ marginLeft: 6 }}>!</span>
                 )}
+              </button>
+            ))}
+          </div>
 
-                <div>
-                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: 14, fontWeight: 700, marginBottom: 6 }}>
-                    <span>
-                      {usage.email.sentThisMonth.toLocaleString()} / {usage.email.monthlyLimit.toLocaleString()} emails sent
-                    </span>
-                    <span>{usage.email.percentUsed}%</span>
+          {settingsSection === "usage" && (
+            <div className="grid">
+              <div className="card grid">
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                  <div>
+                    <h3 style={{ margin: 0 }}>Monthly Email Quota ({usage?.billingMonth ?? "Current Month"})</h3>
+                    <div className="muted" style={{ fontSize: 13 }}>
+                      Tracks club announcements plus member sign-in emails sent this UTC calendar month (both Resend Free and Cloudflare $5 Paid include 3,000 emails/mo).
+                    </div>
                   </div>
-                  <div className="progress-track">
-                    <div
-                      className={`progress-fill ${usage.email.percentUsed >= 95 ? "danger" : usage.email.warning ? "warn" : ""}`}
-                      style={{ width: `${Math.min(100, Math.max(0, usage.email.percentUsed))}%` }}
-                    />
-                  </div>
-                </div>
-
-                <div className="stats-grid">
-                  <div className="stat-card">
-                    <div className="stat-num" style={{ fontSize: 22 }}>{usage.email.announcementEmailsThisMonth.toLocaleString()}</div>
-                    <div className="stat-label">Club Announcements</div>
-                  </div>
-                  <div className="stat-card">
-                    <div className="stat-num" style={{ fontSize: 22 }}>{usage.email.authEmailsThisMonth.toLocaleString()}</div>
-                    <div className="stat-label">Sign-In Links / Codes</div>
-                  </div>
-                  <div className="stat-card">
-                    <div className="stat-num" style={{ fontSize: 22 }}>{usage.emailHealth.provider}</div>
-                    <div className="stat-label">Email Provider</div>
-                  </div>
-                </div>
-
-                <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", paddingTop: 4 }}>
-                  <label className="muted" style={{ fontSize: 13 }}>Monthly warning threshold:</label>
-                  <input
-                    className="input"
-                    type="number"
-                    min={100}
-                    max={10000000}
-                    style={{ maxWidth: 140 }}
-                    value={monthlyLimitInput}
-                    onChange={(e) => setMonthlyLimitInput(e.target.value)}
-                  />
                   <button
                     type="button"
                     className="btn btn-outline"
-                    disabled={isBusy("settings:email-limit")}
-                    onClick={() => {
-                      const nextLimit = Math.floor(Number(monthlyLimitInput));
-                      if (!Number.isFinite(nextLimit) || nextLimit < 100) {
-                        setError("Monthly email threshold must be at least 100.");
-                        return;
-                      }
-                      void saveSettingsPatch(
-                        { monthlyEmailLimit: nextLimit },
-                        `Monthly email threshold updated to ${nextLimit.toLocaleString()}.`,
-                        "settings:email-limit",
-                      );
-                    }}
+                    style={{ padding: "6px 12px", fontSize: 12 }}
+                    disabled={isBusy("usage:refresh")}
+                    onClick={() =>
+                      void runAction("usage:refresh", async () => {
+                        const uData = await apiFetch<UsageReport>("/api/v1/admin/usage");
+                        setUsage(uData);
+                        setStatusMsg("Usage stats refreshed.");
+                      })
+                    }
                   >
-                    {isBusy("settings:email-limit") ? (<><BusySpinner /> Saving...</>) : "Save Limit"}
+                    {isBusy("usage:refresh") ? (<><BusySpinner /> Refreshing...</>) : "Refresh"}
                   </button>
                 </div>
 
-                <div className="muted" style={{ fontSize: 12 }}>
-                  Sending from <code>{usage.emailHealth.emailFrom}</code>
-                  {usage.emailHealth.lastSuccessAt
-                    ? ` · Last live send: ${new Date(usage.emailHealth.lastSuccessAt).toLocaleString()}`
-                    : ""}
-                  {usage.emailHealth.devInboxEnabled ? (
-                    <>
-                      {" · "}
-                      <a href="/dev-inbox" target="_blank" rel="noreferrer" style={{ color: "#0284c7", fontWeight: 600 }}>
-                        /dev-inbox enabled
-                      </a>
-                    </>
-                  ) : null}
-                </div>
-              </>
-            ) : (
-              <div className="muted">Usage stats are currently unavailable.</div>
-            )}
-          </div>
+                {usage ? (
+                  <>
+                    {usage.email.warning && (
+                      <div className="alert-warn">
+                        <strong>Approaching monthly email threshold ({usage.email.percentUsed}%):</strong>{" "}
+                        You have sent {usage.email.sentThisMonth.toLocaleString()} of your{" "}
+                        {usage.email.monthlyLimit.toLocaleString()} monthly email threshold.
+                      </div>
+                    )}
 
-          <div className="card grid">
-            <h3 style={{ margin: 0 }}>Database Records (D1 / SQLite)</h3>
-            {usage ? (
-              <div className="stats-grid">
-                <div className="stat-card">
-                  <div className="stat-num" style={{ fontSize: 22 }}>{usage.database.members.toLocaleString()}</div>
-                  <div className="stat-label">Total Members ({usage.database.activeMembers.toLocaleString()} active)</div>
-                </div>
-                <div className="stat-card">
-                  <div className="stat-num" style={{ fontSize: 22 }}>{usage.database.events.toLocaleString()}</div>
-                  <div className="stat-label">Events / Sessions</div>
-                </div>
-                <div className="stat-card">
-                  <div className="stat-num" style={{ fontSize: 22 }}>{usage.database.registrations.toLocaleString()}</div>
-                  <div className="stat-label">Event Registrations</div>
-                </div>
-                <div className="stat-card">
-                  <div className="stat-num" style={{ fontSize: 22 }}>{usage.database.announcements.toLocaleString()}</div>
-                  <div className="stat-label">Announcements</div>
-                </div>
-                <div className="stat-card">
-                  <div className="stat-num" style={{ fontSize: 22 }}>{usage.database.transactions.toLocaleString()}</div>
-                  <div className="stat-label">Transactions</div>
-                </div>
-              </div>
-            ) : (
-              <div className="muted">Database counts unavailable.</div>
-            )}
-          </div>
-
-          <div className="card grid">
-            <h3 style={{ margin: 0 }}>Cloudflare Account Headroom (Optional)</h3>
-            {usage?.cloudflare.configured ? (
-              usage.cloudflare.error ? (
-                <div className="alert-warn">{usage.cloudflare.error}</div>
-              ) : (
-                <div className="stats-grid">
-                  <div className="stat-card">
-                    <div className="stat-num" style={{ fontSize: 22 }}>
-                      {(usage.cloudflare.workersRequestsThisMonth ?? 0).toLocaleString()}
-                    </div>
-                    <div className="stat-label">Workers Requests This Month</div>
-                  </div>
-                  <div className="stat-card">
-                    <div className="stat-num" style={{ fontSize: 22 }}>
-                      {(usage.cloudflare.d1RowsReadThisMonth ?? 0).toLocaleString()}
-                    </div>
-                    <div className="stat-label">D1 Rows Read ({(usage.cloudflare.d1ReadQueriesThisMonth ?? 0).toLocaleString()} queries)</div>
-                  </div>
-                  <div className="stat-card">
-                    <div className="stat-num" style={{ fontSize: 22 }}>
-                      {(usage.cloudflare.d1RowsWrittenThisMonth ?? 0).toLocaleString()}
-                    </div>
-                    <div className="stat-label">D1 Rows Written ({(usage.cloudflare.d1WriteQueriesThisMonth ?? 0).toLocaleString()} queries)</div>
-                  </div>
-                </div>
-              )
-            ) : (
-              <div className="muted" style={{ fontSize: 13, lineHeight: 1.55 }}>
-                To see live Cloudflare Workers request counts and D1 read/write usage right here, set optional read-only{" "}
-                <code>CF_ACCOUNT_ID</code> and <code>CF_API_TOKEN</code> (with <strong>Account Analytics:Read</strong> permission) in your Worker secrets or GitHub Actions Secrets.
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {tab === "mcp" && (
-        <div className="grid">
-          <div className="card grid" style={{ background: "#f8fafc" }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-              <div>
-                <h3 style={{ margin: 0 }}>Connect AI Assistants via OAuth 2.1 (MCP)</h3>
-                <div className="muted" style={{ fontSize: 13, marginTop: 2 }}>
-                  Paste your club&rsquo;s MCP URL into Claude, ChatGPT, Cursor, or Antigravity and sign in with your own Coach or Admin club account (Passkey or 6-digit email code) — no static API keys to copy or leak.
-                </div>
-              </div>
-              <button
-                type="button"
-                className="btn"
-                style={{ padding: "8px 14px", fontSize: 13 }}
-                onClick={() => {
-                  const mcpUrl = `${window.location.origin}/mcp`;
-                  void navigator.clipboard?.writeText(mcpUrl).then(() => {
-                    setStatusMsg(`Copied MCP URL: ${mcpUrl}`);
-                  });
-                }}
-              >
-                Copy MCP URL
-              </button>
-            </div>
-            <div style={{ display: "grid", gap: 8, gridTemplateColumns: "repeat(auto-fit,minmax(220px,1fr))", fontSize: 13 }}>
-              <div style={{ background: "#fff", border: "1px solid #e2e8f0", borderRadius: 8, padding: "10px 12px" }}>
-                <div className="muted" style={{ fontSize: 11, fontWeight: 700, textTransform: "uppercase" }}>MCP Endpoint (OAuth 2.1)</div>
-                <code style={{ fontSize: 12, wordBreak: "break-all" }}>{window.location.origin}/mcp</code>
-              </div>
-              <div style={{ background: "#fff", border: "1px solid #e2e8f0", borderRadius: 8, padding: "10px 12px" }}>
-                <div className="muted" style={{ fontSize: 11, fontWeight: 700, textTransform: "uppercase" }}>Agent Quickstart (llms.txt)</div>
-                <a href="/llms.txt" target="_blank" rel="noopener noreferrer" style={{ fontFamily: "monospace", fontSize: 12, wordBreak: "break-all" }}>
-                  {window.location.origin}/llms.txt
-                </a>
-              </div>
-              <div style={{ background: "#fff", border: "1px solid #e2e8f0", borderRadius: 8, padding: "10px 12px" }}>
-                <div className="muted" style={{ fontSize: 11, fontWeight: 700, textTransform: "uppercase" }}>OpenAPI 3.1 Spec &amp; Docs</div>
-                <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-                  <a href="/api/openapi.json" target="_blank" rel="noopener noreferrer" style={{ fontFamily: "monospace", fontSize: 12 }}>
-                    /api/openapi.json
-                  </a>
-                  <a href="/api/docs" target="_blank" rel="noopener noreferrer" style={{ fontFamily: "monospace", fontSize: 12 }}>
-                    /api/docs
-                  </a>
-                </div>
-              </div>
-            </div>
-            <div className="muted" style={{ fontSize: 12 }}>
-              <strong>Per-user permissions:</strong> Admins get full member import, event, Slack, announcement, and usage tools. Coaches can also connect with their own account to update workouts and post to Slack without admin access.
-            </div>
-          </div>
-
-          <div className="card table-wrap">
-            <h3 style={{ marginTop: 0 }}>Connected AI Apps (OAuth 2.1 Sessions)</h3>
-            <table>
-              <thead>
-                <tr>
-                  <th>Client App</th>
-                  <th>Connected By</th>
-                  <th>Role</th>
-                  <th>Last Used</th>
-                  <th>Status</th>
-                  <th>Action</th>
-                </tr>
-              </thead>
-              <tbody>
-                {oauthConnections.length === 0 ? (
-                  <tr>
-                    <td colSpan={6} className="muted">
-                      No AI assistants connected yet. Paste <code>{window.location.origin}/mcp</code> into Claude or ChatGPT to connect.
-                    </td>
-                  </tr>
-                ) : (
-                  oauthConnections.map((conn) => (
-                    <tr key={conn.id}>
-                      <td><strong>{conn.clientName}</strong></td>
-                      <td>
-                        <div>{conn.userName}</div>
-                        <div className="muted" style={{ fontSize: 12 }}>{conn.userEmail}</div>
-                      </td>
-                      <td><span className="badge badge-slate">{conn.userRole}</span></td>
-                      <td>{conn.lastUsedAt ? new Date(conn.lastUsedAt).toLocaleString() : "Never"}</td>
-                      <td>
-                        <span className={`badge ${conn.revokedAt ? "badge-red" : "badge-green"}`}>
-                          {conn.revokedAt ? "Revoked" : "Active"}
+                    <div>
+                      <div style={{ display: "flex", justifyContent: "space-between", fontSize: 14, fontWeight: 700, marginBottom: 6 }}>
+                        <span>
+                          {usage.email.sentThisMonth.toLocaleString()} / {usage.email.monthlyLimit.toLocaleString()} emails sent
                         </span>
-                      </td>
-                      <td>
-                        {!conn.revokedAt && (
-                          <button
-                            type="button"
-                            className="btn btn-outline"
-                            style={{ padding: "4px 10px", fontSize: 12, color: "#b91c1c" }}
-                            disabled={isBusy(`oauth:revoke:${conn.id}`)}
-                            onClick={() => void handleRevokeOAuthConnection(conn)}
-                          >
-                            {isBusy(`oauth:revoke:${conn.id}`) ? (<><BusySpinner /> Revoking...</>) : "Revoke"}
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
+                        <span>{usage.email.percentUsed}%</span>
+                      </div>
+                      <div className="progress-track">
+                        <div
+                          className={`progress-fill ${usage.email.percentUsed >= 95 ? "danger" : usage.email.warning ? "warn" : ""}`}
+                          style={{ width: `${Math.min(100, Math.max(0, usage.email.percentUsed))}%` }}
+                        />
+                      </div>
+                    </div>
 
-      {tab === "settings" && (
-        <div className="grid" style={{ maxWidth: 780 }}>
+                    <div className="stats-grid">
+                      <div className="stat-card">
+                        <div className="stat-num" style={{ fontSize: 22 }}>{usage.email.announcementEmailsThisMonth.toLocaleString()}</div>
+                        <div className="stat-label">Club Announcements</div>
+                      </div>
+                      <div className="stat-card">
+                        <div className="stat-num" style={{ fontSize: 22 }}>{usage.email.authEmailsThisMonth.toLocaleString()}</div>
+                        <div className="stat-label">Sign-In Links / Codes</div>
+                      </div>
+                      <div className="stat-card">
+                        <div className="stat-num" style={{ fontSize: 22 }}>{usage.emailHealth.provider}</div>
+                        <div className="stat-label">Email Provider</div>
+                      </div>
+                    </div>
+
+                    <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", paddingTop: 4 }}>
+                      <label className="muted" style={{ fontSize: 13 }}>Monthly warning threshold:</label>
+                      <input
+                        className="input"
+                        type="number"
+                        min={100}
+                        max={10000000}
+                        style={{ maxWidth: 140 }}
+                        value={monthlyLimitInput}
+                        onChange={(e) => setMonthlyLimitInput(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-outline"
+                        disabled={isBusy("settings:email-limit")}
+                        onClick={() => {
+                          const nextLimit = Math.floor(Number(monthlyLimitInput));
+                          if (!Number.isFinite(nextLimit) || nextLimit < 100) {
+                            setError("Monthly email threshold must be at least 100.");
+                            return;
+                          }
+                          void saveSettingsPatch(
+                            { monthlyEmailLimit: nextLimit },
+                            `Monthly email threshold updated to ${nextLimit.toLocaleString()}.`,
+                            "settings:email-limit",
+                          );
+                        }}
+                      >
+                        {isBusy("settings:email-limit") ? (<><BusySpinner /> Saving...</>) : "Save Limit"}
+                      </button>
+                    </div>
+
+                    <div className="muted" style={{ fontSize: 12 }}>
+                      Sending from <code>{usage.emailHealth.emailFrom}</code>
+                      {usage.emailHealth.lastSuccessAt
+                        ? ` · Last live send: ${new Date(usage.emailHealth.lastSuccessAt).toLocaleString()}`
+                        : ""}
+                      {usage.emailHealth.devInboxEnabled ? (
+                        <>
+                          {" · "}
+                          <a href="/dev-inbox" target="_blank" rel="noreferrer" style={{ color: "#0284c7", fontWeight: 600 }}>
+                            /dev-inbox enabled
+                          </a>
+                        </>
+                      ) : null}
+                    </div>
+                  </>
+                ) : (
+                  <div className="muted">Usage stats are currently unavailable.</div>
+                )}
+              </div>
+
+              <div className="card grid">
+                <h3 style={{ margin: 0 }}>Database Records (D1 / SQLite)</h3>
+                {usage ? (
+                  <div className="stats-grid">
+                    <div className="stat-card">
+                      <div className="stat-num" style={{ fontSize: 22 }}>{usage.database.members.toLocaleString()}</div>
+                      <div className="stat-label">Total Members ({usage.database.activeMembers.toLocaleString()} active)</div>
+                    </div>
+                    <div className="stat-card">
+                      <div className="stat-num" style={{ fontSize: 22 }}>{usage.database.events.toLocaleString()}</div>
+                      <div className="stat-label">Events / Sessions</div>
+                    </div>
+                    <div className="stat-card">
+                      <div className="stat-num" style={{ fontSize: 22 }}>{usage.database.registrations.toLocaleString()}</div>
+                      <div className="stat-label">Event Registrations</div>
+                    </div>
+                    <div className="stat-card">
+                      <div className="stat-num" style={{ fontSize: 22 }}>{usage.database.announcements.toLocaleString()}</div>
+                      <div className="stat-label">Announcements</div>
+                    </div>
+                    <div className="stat-card">
+                      <div className="stat-num" style={{ fontSize: 22 }}>{usage.database.transactions.toLocaleString()}</div>
+                      <div className="stat-label">Transactions</div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="muted">Database counts unavailable.</div>
+                )}
+              </div>
+
+              <div className="card grid">
+                <h3 style={{ margin: 0 }}>Cloudflare Account Headroom (Optional)</h3>
+                {usage?.cloudflare.configured ? (
+                  usage.cloudflare.error ? (
+                    <div className="alert-warn">{usage.cloudflare.error}</div>
+                  ) : (
+                    <div className="stats-grid">
+                      <div className="stat-card">
+                        <div className="stat-num" style={{ fontSize: 22 }}>
+                          {(usage.cloudflare.workersRequestsThisMonth ?? 0).toLocaleString()}
+                        </div>
+                        <div className="stat-label">Workers Requests This Month</div>
+                      </div>
+                      <div className="stat-card">
+                        <div className="stat-num" style={{ fontSize: 22 }}>
+                          {(usage.cloudflare.d1RowsReadThisMonth ?? 0).toLocaleString()}
+                        </div>
+                        <div className="stat-label">D1 Rows Read ({(usage.cloudflare.d1ReadQueriesThisMonth ?? 0).toLocaleString()} queries)</div>
+                      </div>
+                      <div className="stat-card">
+                        <div className="stat-num" style={{ fontSize: 22 }}>
+                          {(usage.cloudflare.d1RowsWrittenThisMonth ?? 0).toLocaleString()}
+                        </div>
+                        <div className="stat-label">D1 Rows Written ({(usage.cloudflare.d1WriteQueriesThisMonth ?? 0).toLocaleString()} queries)</div>
+                      </div>
+                    </div>
+                  )
+                ) : (
+                  <div className="muted" style={{ fontSize: 13, lineHeight: 1.55 }}>
+                    To see live Cloudflare Workers request counts and D1 read/write usage right here, set optional read-only{" "}
+                    <code>CF_ACCOUNT_ID</code> and <code>CF_API_TOKEN</code> (with <strong>Account Analytics:Read</strong> permission) in your Worker secrets or GitHub Actions Secrets.
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {settingsSection === "mcp" && (
+            <div className="grid">
+              <div className="card grid" style={{ background: "#f8fafc" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                  <div>
+                    <h3 style={{ margin: 0 }}>Connect AI Assistants via OAuth 2.1 (MCP)</h3>
+                    <div className="muted" style={{ fontSize: 13, marginTop: 2 }}>
+                      Paste your club&rsquo;s MCP URL into Claude, ChatGPT, Cursor, or Antigravity and sign in with your own Coach or Admin club account (Passkey or 6-digit email code) — no static API keys to copy or leak.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ padding: "8px 14px", fontSize: 13 }}
+                    onClick={() => {
+                      const mcpUrl = `${window.location.origin}/mcp`;
+                      void navigator.clipboard?.writeText(mcpUrl).then(() => {
+                        setStatusMsg(`Copied MCP URL: ${mcpUrl}`);
+                      });
+                    }}
+                  >
+                    Copy MCP URL
+                  </button>
+                </div>
+                <div style={{ display: "grid", gap: 8, gridTemplateColumns: "repeat(auto-fit,minmax(220px,1fr))", fontSize: 13 }}>
+                  <div style={{ background: "#fff", border: "1px solid #e2e8f0", borderRadius: 8, padding: "10px 12px" }}>
+                    <div className="muted" style={{ fontSize: 11, fontWeight: 700, textTransform: "uppercase" }}>MCP Endpoint (OAuth 2.1)</div>
+                    <code style={{ fontSize: 12, wordBreak: "break-all" }}>{window.location.origin}/mcp</code>
+                  </div>
+                  <div style={{ background: "#fff", border: "1px solid #e2e8f0", borderRadius: 8, padding: "10px 12px" }}>
+                    <div className="muted" style={{ fontSize: 11, fontWeight: 700, textTransform: "uppercase" }}>Agent Quickstart (llms.txt)</div>
+                    <a href="/llms.txt" target="_blank" rel="noopener noreferrer" style={{ fontFamily: "monospace", fontSize: 12, wordBreak: "break-all" }}>
+                      {window.location.origin}/llms.txt
+                    </a>
+                  </div>
+                  <div style={{ background: "#fff", border: "1px solid #e2e8f0", borderRadius: 8, padding: "10px 12px" }}>
+                    <div className="muted" style={{ fontSize: 11, fontWeight: 700, textTransform: "uppercase" }}>OpenAPI 3.1 Spec &amp; Docs</div>
+                    <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                      <a href="/api/openapi.json" target="_blank" rel="noopener noreferrer" style={{ fontFamily: "monospace", fontSize: 12 }}>
+                        /api/openapi.json
+                      </a>
+                      <a href="/api/docs" target="_blank" rel="noopener noreferrer" style={{ fontFamily: "monospace", fontSize: 12 }}>
+                        /api/docs
+                      </a>
+                    </div>
+                  </div>
+                </div>
+                <div className="muted" style={{ fontSize: 12 }}>
+                  <strong>Per-user permissions:</strong> Admins get full member import, event, Slack, announcement, and usage tools. Coaches can also connect with their own account to update workouts and post to Slack without admin access.
+                </div>
+              </div>
+
+              <div className="card table-wrap">
+                <h3 style={{ marginTop: 0 }}>Connected AI Apps (OAuth 2.1 Sessions)</h3>
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Client App</th>
+                      <th>Connected By</th>
+                      <th>Role</th>
+                      <th>Last Used</th>
+                      <th>Status</th>
+                      <th>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {oauthConnections.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="muted">
+                          No AI assistants connected yet. Paste <code>{window.location.origin}/mcp</code> into Claude or ChatGPT to connect.
+                        </td>
+                      </tr>
+                    ) : (
+                      oauthConnections.map((conn) => (
+                        <tr key={conn.id}>
+                          <td><strong>{conn.clientName}</strong></td>
+                          <td>
+                            <div>{conn.userName}</div>
+                            <div className="muted" style={{ fontSize: 12 }}>{conn.userEmail}</div>
+                          </td>
+                          <td><span className="badge badge-slate">{conn.userRole}</span></td>
+                          <td>{conn.lastUsedAt ? new Date(conn.lastUsedAt).toLocaleString() : "Never"}</td>
+                          <td>
+                            <span className={`badge ${conn.revokedAt ? "badge-red" : "badge-green"}`}>
+                              {conn.revokedAt ? "Revoked" : "Active"}
+                            </span>
+                          </td>
+                          <td>
+                            {!conn.revokedAt && (
+                              <button
+                                type="button"
+                                className="btn btn-outline"
+                                style={{ padding: "4px 10px", fontSize: 12, color: "#b91c1c" }}
+                                disabled={isBusy(`oauth:revoke:${conn.id}`)}
+                                onClick={() => void handleRevokeOAuthConnection(conn)}
+                              >
+                                {isBusy(`oauth:revoke:${conn.id}`) ? (<><BusySpinner /> Revoking...</>) : "Revoke"}
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {settingsSection === "general" && (
+            <div className="grid">
           <div className="card grid">
             <h3 style={{ margin: 0 }}>Privacy Controls (Non-Member Visibility)</h3>
             <div className="muted" style={{ fontSize: 13 }}>
@@ -2784,6 +2942,8 @@ export function AdminView() {
               </div>
             </div>
           </div>
+            </div>
+          )}
         </div>
       )}
 

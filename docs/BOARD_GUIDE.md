@@ -10,9 +10,10 @@ This guide is for club presidents, treasurers, membership directors, and board v
 
 ## 2. Managing Members, Multiple Admins & Board Positions
 In the **People** tab, you can:
-- See live counts of **Active**, **Pending**, **Expired**, and **Canceled** members.
-- Change any member's access level right from the table (**Member**, **Coach**, or **Admin**) — clubs can have as many **Admins** and **Coaches** as needed (ClubRoster prevents accidentally removing the last remaining admin).
-- See each member's assigned board/leadership roles and click **Export CSV** anytime to download a complete backup spreadsheet of your roster.
+- See live counts of **Active**, **Pending**, **Expired**, and **Deleted** members (click any top summary card to jump straight to that view).
+- Change any member's access level right from the table (**Member**, **Coach**, or **Admin**) — clubs can have as many **Admins** and **Coaches** as needed (ClubRoster prevents accidentally removing or deleting yourself or the last remaining admin).
+- Soft-delete inactive or duplicate members into the **Deleted** section (deleted members cannot sign in or receive club emails, and can be restored anytime from **People → Deleted** — permanent deletion is never exposed in the UI or MCP).
+- See each member's assigned board/leadership roles and click **Export CSV** anytime to download a complete backup spreadsheet of your roster (including membership tier, start date, expiry date, and club roles for clean round-trip imports).
 
 In the **Board & Roles** tab, you can:
 - Create custom club roles and board positions (such as **President**, **Treasurer**, **Swim Director**, **Bike Coordinator**, or **Volunteer Lead**) and assign one or more members to each role.
@@ -38,8 +39,8 @@ In the **Club Emails** tab:
 - Click **Preview Email** on any item under **Recent Sent Announcements** to inspect the full rendered email body, formatting, images, and links right inside `/admin`.
 - ClubRoster delivers messages directly to members' inboxes, skips bounced email addresses, and respects one-click unsubscribes.
 
-## 6. Site Settings (Privacy Controls, Page Visibility, Check-Ins, Waiver, Custom Fields, Contact Departments & Donations)
-In **Site Settings**, your board can customize:
+## 6. Settings (General, AI & MCP, and Usage & Quotas)
+In **Settings**, your board can customize:
 - **Privacy Controls (Non-Member Visibility):** Independently toggle whether signed-out visitors can see the activities list, date/time, location, descriptions, roster counts, announcement titles, and announcement bodies (enforced across the calendar, iCal feed, and announcements).
 - **Page-Level Visibility Rules:** Restrict individual club pages (such as `/kit.html` or `/volunteers/*`) to **Signed-In Members Only** or **Active Members Only**.
 - **Coach Deck Check-In:** Turn check-in buttons on or off on `/coach`.
@@ -53,11 +54,11 @@ In **Site Settings**, your board can customize:
 
 ## 7. Payments, Usage & Quotas, and Backups
 - **Payments:** The **Money** tab lists membership dues, paid session charges, and club donations processed through Stripe. Refunds, receipts, and nonprofit billing settings are managed in your club's Stripe Dashboard.
-- **Usage & Quotas:** The **Usage & Quotas** tab tracks monthly emails sent (club announcements plus sign-in links/codes) against your club's configurable monthly warning threshold (default 3,000/month), displays live database record counts, alerts admins if external email delivery recently fell back to `/dev-inbox`, and optionally shows live Cloudflare Workers & D1 usage when `CF_ACCOUNT_ID` and a read-only `CF_API_TOKEN` are configured.
+- **Usage & Quotas:** Under **Settings → Usage & Quotas**, track monthly emails sent (club announcements plus sign-in links/codes) against your club's configurable monthly warning threshold (default 3,000/month), view live database record counts, check if external email delivery recently fell back to `/dev-inbox`, and optionally view live Cloudflare Workers & D1 usage when `CF_ACCOUNT_ID` and a read-only `CF_API_TOKEN` are configured.
 - **Backups:** Your member database is backed up automatically (30-day point-in-time recovery on Cloudflare, or automated nightly encrypted backups when self-hosted), and you can download a fresh CSV export from `/admin` whenever you like.
 
-## 8. Connecting AI Assistants & Migrating Members (AI & MCP — OAuth 2.1)
-In the **AI & MCP** tab, copy your club's MCP URL (`https://yourclub.org/mcp`) and paste it into Claude, ChatGPT, Cursor, or Antigravity:
+## 8. Connecting AI Assistants & Migrating Members (Settings → AI & MCP — OAuth 2.1)
+In **Settings → AI & MCP**, copy your club's MCP URL (`https://yourclub.org/mcp`) and paste it into Claude, ChatGPT, Cursor, or Antigravity:
 - **Zero static API keys:** You (or a coach) sign in securely in your browser with your own Passkey or 6-digit email code via **OAuth 2.1** and click **Approve**. Permissions automatically match your club role (coaches get workout/Slack tools; admins get member import, usage, and full tools).
-- **Revoke anytime:** View all connected AI apps and revoke access in one click from `/admin → AI & MCP`.
+- **Revoke anytime:** View all connected AI apps and revoke access in one click from `/admin → Settings → AI & MCP`.
 - **Migrating from a previous platform:** Connect your AI assistant via MCP (uses `upsert_members`, up to 500 members per call) or share your `/llms.txt` and `/api/openapi.json` URLs with a technical volunteer.

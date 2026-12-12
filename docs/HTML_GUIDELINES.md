@@ -90,7 +90,7 @@ Any button or link with `data-cr-login-email="user@example.com"` automatically o
 
 You do **not** need to build these pages in HTML — simply link to them:
 - `/coach` — Mobile-first Coach Deck (roster badges, optional check-in toggles, and 2-tap walk-up member/guest add)
-- `/admin` — Board Admin Panel (Members, Board & Roles, Events, Club Emails, Tiers & Lists, Transactions, Site Settings & Privacy, API Keys, CSV/JSON Export)
+- `/admin` — Board Admin Panel (People, Board & Roles, Sessions & Calendar, Club Emails, Tiers & Lists, Money, Settings [General, AI & MCP, Usage & Quotas], CSV/JSON Export)
 - `/api/v1/events/calendar.ics` — Live iCalendar (`.ics`) feed
 - `/api/docs` & `/api/openapi.json` — Interactive OpenAPI 3.1 API specification
 - `/dev-inbox` — Built-in email viewer (enabled in local dev and when `DEMO_MODE=true` or `ENABLE_DEV_INBOX=true`)

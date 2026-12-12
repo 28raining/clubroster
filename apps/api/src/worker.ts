@@ -28,7 +28,7 @@ let bootPromise: Promise<void> | null = null;
 async function probeSchemaReady(d1: D1Database, requireSeededUser: boolean): Promise<boolean> {
   try {
     const [uRes] = await d1.batch([
-      d1.prepare("SELECT calendar_token FROM users LIMIT 1"),
+      d1.prepare("SELECT calendar_token, deleted_at FROM users LIMIT 1"),
       d1.prepare("SELECT available_from FROM member_types LIMIT 1"),
       d1.prepare("SELECT id FROM club_roles LIMIT 1"),
       d1.prepare("SELECT client_id FROM oauth_clients LIMIT 1"),

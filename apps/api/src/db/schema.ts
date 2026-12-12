@@ -43,10 +43,14 @@ export const users = sqliteTable(
       .$defaultFn(() => ({})),
     stripeCustomerId: text("stripe_customer_id"),
     calendarToken: text("calendar_token").unique(),
+    deletedAt: integer("deleted_at", { mode: "timestamp_ms" }),
     createdAt: nowMs("created_at"),
     updatedAt: nowMs("updated_at"),
   },
-  (t) => [index("users_role_idx").on(t.role)],
+  (t) => [
+    index("users_role_idx").on(t.role),
+    index("users_deleted_at_idx").on(t.deletedAt),
+  ],
 );
 
 export const memberships = sqliteTable(

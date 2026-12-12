@@ -594,7 +594,7 @@ export function registerOAuthRoutes(
             </ul>
           </div>
           <p class="muted" style="font-size:12px;margin-top:0;">
-            You can revoke this connection anytime from <code>/admin &rarr; AI &amp; MCP</code>.
+            You can revoke this connection anytime from <code>/admin &rarr; Settings &rarr; AI &amp; MCP</code>.
           </p>
           <form method="POST" action="/oauth/authorize">
             ${hiddenInputs}
@@ -742,7 +742,7 @@ export function registerOAuthRoutes(
       const [user] = await db
         .select()
         .from(users)
-        .where(eq(users.id, codeRow.userId))
+        .where(and(eq(users.id, codeRow.userId), isNull(users.deletedAt)))
         .limit(1);
       if (!user || (user.role !== "admin" && user.role !== "coach")) {
         return c.json(
@@ -821,7 +821,11 @@ export function registerOAuthRoutes(
         .set({ revokedAt: now, lastUsedAt: now })
         .where(eq(oauthRefreshTokens.id, rtRow.id));
 
-      const [user] = await db.select().from(users).where(eq(users.id, rtRow.userId)).limit(1);
+      const [user] = await db
+        .select()
+        .from(users)
+        .where(and(eq(users.id, rtRow.userId), isNull(users.deletedAt)))
+        .limit(1);
       if (!user || (user.role !== "admin" && user.role !== "coach")) {
         return c.json(
           { error: "invalid_grant", error_description: "User no longer has coach or admin access" },

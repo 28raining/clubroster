@@ -2,6 +2,8 @@ import type { Hono } from "hono";
 import { cors } from "hono/cors";
 import {
   AdminBulkUpsertMembersBaseSchema,
+  AdminRestoreMembersSchema,
+  AdminSoftDeleteMembersSchema,
   CreateAnnouncementSchema,
   CreateEventSchema,
 } from "@clubroster/shared";
@@ -30,20 +32,37 @@ function buildMcpTools(): McpToolDef[] {
     {
       name: "list_members",
       description:
-        "List club members and membership status summary counts (admin only). Supports optional search, status, and role filters.",
+        "List club members and membership status summary counts (admin only). Excludes soft-deleted members by default; pass status='deleted' to inspect the Deleted section or includeDeleted=true to include them. Supports pagination via limit (1-500, default 200) and offset.",
       inputSchema: {
         type: "object",
         properties: {
           q: { type: "string", description: "Optional search string matching name or email" },
           status: {
             type: "string",
-            enum: ["active", "pending", "expired", "canceled"],
-            description: "Optional membership status filter",
+            enum: ["active", "pending", "expired", "canceled", "deleted"],
+            description: "Optional status filter (use 'deleted' to list soft-deleted members)",
           },
           role: {
             type: "string",
             enum: ["member", "coach", "admin"],
             description: "Optional role filter",
+          },
+          includeDeleted: {
+            type: "boolean",
+            description: "Set true to include soft-deleted members alongside active roster members",
+          },
+          limit: {
+            type: "integer",
+            minimum: 1,
+            maximum: 500,
+            default: 200,
+            description: "Maximum number of members to return per page (1-500)",
+          },
+          offset: {
+            type: "integer",
+            minimum: 0,
+            default: 0,
+            description: "Number of members to skip for pagination",
           },
         },
       },
@@ -51,8 +70,20 @@ function buildMcpTools(): McpToolDef[] {
     {
       name: "upsert_members",
       description:
-        "Bulk create or update up to 500 club members idempotently by email (admin only). Accepts camelCase fields or snake_case CSV columns (first_name, last_name, membership_status, expires_at, directory_opt_in, custom_fields_json).",
+        "Bulk create or update up to 500 club members idempotently by email (admin only). Use canonical camelCase fields defined in inputSchema (email, firstName, lastName, phone, role, status, memberTypeSlug, startsAt, expiresAt, directoryOptIn, emailBounced, customFields, clubRoles, waiverAcceptedAt, waiverVersion). Automatically restores soft-deleted members by default unless restoreDeleted=false.",
       inputSchema: zodToJsonSchema(AdminBulkUpsertMembersBaseSchema),
+    },
+    {
+      name: "delete_members",
+      description:
+        "Soft-delete one or more club members by userIds and/or emails into the Deleted section (admin only). Members are never permanently deleted and can be restored later via restore_members. Refuses to delete the currently authenticated admin or the last remaining active admin.",
+      inputSchema: zodToJsonSchema(AdminSoftDeleteMembersSchema),
+    },
+    {
+      name: "restore_members",
+      description:
+        "Restore one or more soft-deleted club members from the Deleted section back onto the club roster by userIds and/or emails (admin only).",
+      inputSchema: zodToJsonSchema(AdminRestoreMembersSchema),
     },
     {
       name: "list_events",
@@ -242,12 +273,27 @@ export function registerMcpRoutes(
           if (typeof args.q === "string" && args.q.trim()) qs.set("q", args.q.trim());
           if (typeof args.status === "string" && args.status.trim()) qs.set("status", args.status.trim());
           if (typeof args.role === "string" && args.role.trim()) qs.set("role", args.role.trim());
+          if (args.includeDeleted === true) qs.set("includeDeleted", "true");
+          if (typeof args.limit === "number" && Number.isFinite(args.limit)) {
+            qs.set("limit", String(Math.floor(args.limit)));
+          }
+          if (typeof args.offset === "number" && Number.isFinite(args.offset)) {
+            qs.set("offset", String(Math.floor(args.offset)));
+          }
           const suffix = qs.toString() ? `?${qs.toString()}` : "";
           result = await dispatchRest("GET", `/api/v1/admin/members${suffix}`);
           break;
         }
         case "upsert_members": {
           result = await dispatchRest("POST", "/api/v1/admin/members/bulk", args);
+          break;
+        }
+        case "delete_members": {
+          result = await dispatchRest("POST", "/api/v1/admin/members/delete", args);
+          break;
+        }
+        case "restore_members": {
+          result = await dispatchRest("POST", "/api/v1/admin/members/restore", args);
           break;
         }
         case "list_events": {

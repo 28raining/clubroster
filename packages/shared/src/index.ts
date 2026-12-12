@@ -194,6 +194,38 @@ function coerceOptionalCustomFields(val: unknown): unknown {
   return val;
 }
 
+function coerceOptionalClubRoles(val: unknown): unknown {
+  if (val === undefined || val === null) return undefined;
+  if (Array.isArray(val)) {
+    return val
+      .map((item) => {
+        if (typeof item === "string") return item.trim().toLowerCase();
+        if (item && typeof item === "object" && "slug" in item) {
+          return String((item as { slug?: unknown }).slug ?? "").trim().toLowerCase();
+        }
+        return "";
+      })
+      .filter(Boolean);
+  }
+  if (typeof val === "string") {
+    const trimmed = val.trim();
+    if (!trimmed) return [];
+    if (trimmed.startsWith("[")) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) return coerceOptionalClubRoles(parsed);
+      } catch {
+        // fall through to delimiter split
+      }
+    }
+    return trimmed
+      .split(/[,;]+/)
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+  }
+  return val;
+}
+
 export function normalizeAdminUpsertMemberInput(raw: unknown): unknown {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
   const r = raw as Record<string, unknown>;
@@ -205,6 +237,7 @@ export function normalizeAdminUpsertMemberInput(raw: unknown): unknown {
   if (out.memberTypeSlug === undefined && r.member_type_slug !== undefined) {
     out.memberTypeSlug = r.member_type_slug;
   }
+  if (out.startsAt === undefined && r.starts_at !== undefined) out.startsAt = r.starts_at;
   if (out.expiresAt === undefined && r.expires_at !== undefined) out.expiresAt = r.expires_at;
   if (out.directoryOptIn === undefined && r.directory_opt_in !== undefined) {
     out.directoryOptIn = r.directory_opt_in;
@@ -216,6 +249,7 @@ export function normalizeAdminUpsertMemberInput(raw: unknown): unknown {
     if (r.custom_fields !== undefined) out.customFields = r.custom_fields;
     else if (r.custom_fields_json !== undefined) out.customFields = r.custom_fields_json;
   }
+  if (out.clubRoles === undefined && r.club_roles !== undefined) out.clubRoles = r.club_roles;
   if (out.waiverAcceptedAt === undefined && r.waiver_accepted_at !== undefined) {
     out.waiverAcceptedAt = r.waiver_accepted_at;
   }
@@ -234,6 +268,9 @@ export function normalizeAdminUpsertMemberInput(raw: unknown): unknown {
   if (typeof out.role === "string" && out.role.trim() === "") out.role = undefined;
   if (typeof out.status === "string" && out.status.trim() === "") out.status = undefined;
 
+  if (out.startsAt !== undefined) {
+    out.startsAt = coerceOptionalNullableDatetime(out.startsAt);
+  }
   if (out.expiresAt !== undefined) {
     out.expiresAt = coerceOptionalNullableDatetime(out.expiresAt);
   }
@@ -249,6 +286,9 @@ export function normalizeAdminUpsertMemberInput(raw: unknown): unknown {
   if (out.customFields !== undefined) {
     out.customFields = coerceOptionalCustomFields(out.customFields);
   }
+  if (out.clubRoles !== undefined) {
+    out.clubRoles = coerceOptionalClubRoles(out.clubRoles);
+  }
 
   return out;
 }
@@ -261,10 +301,12 @@ export const AdminUpsertMemberBaseSchema = z.object({
   role: UserRoleSchema.default("member"),
   status: MembershipStatusSchema.default("active"),
   memberTypeSlug: z.string().trim().min(1).optional(),
+  startsAt: z.string().datetime().nullable().optional(),
   expiresAt: z.string().datetime().nullable().optional(),
   directoryOptIn: z.boolean().optional(),
   emailBounced: z.boolean().optional(),
   customFields: CustomFieldsSchema.optional(),
+  clubRoles: z.array(z.string().trim().toLowerCase().min(1).max(48)).max(20).optional(),
   waiverAcceptedAt: z.string().datetime().nullable().optional(),
   waiverVersion: z.string().max(40).optional(),
 });
@@ -276,14 +318,30 @@ export const AdminUpsertMemberSchema = z.preprocess(
 
 export const AdminBulkUpsertMembersBaseSchema = z.object({
   members: z.array(AdminUpsertMemberBaseSchema).min(1).max(500),
+  restoreDeleted: z
+    .boolean()
+    .default(true)
+    .describe("When true (default), upserting an email belonging to a soft-deleted member automatically restores them. Set false to skip soft-deleted emails."),
 });
 
 export const AdminBulkUpsertMembersSchema = z.preprocess(
   (raw) => (Array.isArray(raw) ? { members: raw } : raw),
   z.object({
     members: z.array(z.unknown()).min(1).max(500),
+    restoreDeleted: z.boolean().default(true),
   }),
 );
+
+export const AdminSoftDeleteMembersSchema = z
+  .object({
+    userIds: z.array(z.string().trim().min(1).max(120)).max(500).optional(),
+    emails: z.array(z.string().trim().toLowerCase().email()).max(500).optional(),
+  })
+  .refine((v) => (v.userIds?.length ?? 0) + (v.emails?.length ?? 0) > 0, {
+    message: "Provide at least one userId or email",
+  });
+
+export const AdminRestoreMembersSchema = AdminSoftDeleteMembersSchema;
 
 export const AdminPatchMemberSchema = z.object({
   role: UserRoleSchema.optional(),
@@ -312,7 +370,7 @@ export const CreateEventSchema = z.object({
   capacity: z.number().int().min(1).max(2000).nullable().optional(),
   priceCents: z.number().int().min(0).max(500000).default(0),
   membershipRequired: z.boolean().default(true),
-  coachId: z.string().uuid().nullable().optional(),
+  coachId: z.string().trim().min(1).max(120).nullable().optional(),
   recurrence: EventRecurrenceSchema.optional(),
   postToSlack: z.boolean().optional(),
   slackTargetId: z.string().trim().max(40).optional(),
@@ -329,7 +387,7 @@ export const UpdateEventSchema = z.object({
   capacity: z.number().int().min(1).max(2000).nullable().optional(),
   priceCents: z.number().int().min(0).max(500000).optional(),
   membershipRequired: z.boolean().optional(),
-  coachId: z.string().uuid().nullable().optional(),
+  coachId: z.string().trim().min(1).max(120).nullable().optional(),
   postToSlack: z.boolean().optional(),
   slackTargetId: z.string().trim().max(40).optional(),
 });
@@ -340,7 +398,7 @@ export const PostEventToSlackSchema = z.object({
 
 export const CoachWalkupSchema = z
   .object({
-    userId: z.string().uuid().optional(),
+    userId: z.string().trim().min(1).max(120).optional(),
     email: z
       .string()
       .trim()
@@ -402,7 +460,7 @@ export const CreateAnnouncementSchema = z.object({
   bodyHtml: z.string().max(100000).optional(),
   audienceType: AnnouncementAudienceSchema.default("all_active"),
   mailingListSlug: z.string().trim().optional(),
-  eventId: z.string().uuid().optional(),
+  eventId: z.string().trim().min(1).max(120).optional(),
   isPublicArchive: z.boolean().default(true),
   sendNow: z.boolean().default(true),
 });

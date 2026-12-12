@@ -2328,4 +2328,294 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
     });
     expect(refreshAfterRevoke.statusCode).toBe(400);
   });
+
+  it("supports member soft-delete/restore with admin safeguards, list_members pagination & status consistency, lossless CSV round-trip, and non-UUID coachId (Issue #4)", async () => {
+    const admin = await signInAs("admin@thedemoclub.org", true);
+    const coach = await signInAs("coach@thedemoclub.org");
+    const member = await signInAs("carlos.mendez@example.com");
+
+    // 1. Verify MCP tools/list exposes delete_members & restore_members, aligned upsert_members schema, and non-UUID coachId
+    const toolsRes = await inject({
+      method: "POST",
+      url: "/mcp",
+      headers: { authorization: `Bearer ${admin.bearerToken}` },
+      payload: { jsonrpc: "2.0", id: 1, method: "tools/list" },
+    });
+    expect(toolsRes.statusCode).toBe(200);
+    const tools = toolsRes.json().result.tools as Array<{
+      name: string;
+      description: string;
+      inputSchema: Record<string, unknown>;
+    }>;
+    const byName = new Map(tools.map((t) => [t.name, t]));
+    expect(byName.has("delete_members")).toBe(true);
+    expect(byName.has("restore_members")).toBe(true);
+
+    // upsert_members schema includes startsAt, clubRoles, emailBounced, restoreDeleted and matches description
+    const upsertProps = (
+      (byName.get("upsert_members")!.inputSchema.properties as Record<string, unknown>).members as {
+        items: { properties: Record<string, unknown> };
+      }
+    ).items.properties;
+    expect(upsertProps.startsAt).toBeTruthy();
+    expect(upsertProps.clubRoles).toBeTruthy();
+    expect(upsertProps.emailBounced).toBeTruthy();
+    expect(
+      (byName.get("upsert_members")!.inputSchema.properties as Record<string, unknown>).restoreDeleted,
+    ).toBeTruthy();
+
+    // create_event.coachId does NOT require format: "uuid"
+    const createEvCoachProp = (
+      byName.get("create_event")!.inputSchema.properties as Record<string, Record<string, unknown>>
+    ).coachId;
+    expect(createEvCoachProp.format).toBeUndefined();
+
+    // 2. Non-UUID coachId works in create_event (e.g. seeded coach IDs like demo-coach-1 / svtc-user-coach)
+    const listCoaches = await inject({
+      method: "POST",
+      url: "/mcp",
+      headers: { authorization: `Bearer ${admin.bearerToken}` },
+      payload: {
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name: "list_members", arguments: { role: "coach" } },
+      },
+    });
+    expect(listCoaches.statusCode).toBe(200);
+    const coachId = listCoaches.json().result.structuredContent.members[0].id as string;
+    const startsAt = new Date(Date.now() + 5 * 24 * 60 * 60 * 1000).toISOString();
+    const endsAt = new Date(Date.now() + 5 * 24 * 60 * 60 * 1000 + 3600_000).toISOString();
+    const evWithCoach = await inject({
+      method: "POST",
+      url: "/mcp",
+      headers: { authorization: `Bearer ${admin.bearerToken}` },
+      payload: {
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: {
+          name: "create_event",
+          arguments: {
+            title: "Track With Non-UUID Coach",
+            category: "run",
+            location: "Stanford Track",
+            startsAt,
+            endsAt,
+            coachId,
+          },
+        },
+      },
+    });
+    expect(evWithCoach.statusCode).toBe(200);
+    expect(evWithCoach.json().result.isError).toBeUndefined();
+    expect(evWithCoach.json().result.structuredContent.event.coachId).toBe(coachId);
+
+    // 3. Safeguard: Admin cannot soft-delete themselves via MCP delete_members
+    const selfDelete = await inject({
+      method: "POST",
+      url: "/mcp",
+      headers: { authorization: `Bearer ${admin.bearerToken}` },
+      payload: {
+        jsonrpc: "2.0",
+        id: 4,
+        method: "tools/call",
+        params: {
+          name: "delete_members",
+          arguments: { emails: ["admin@thedemoclub.org"] },
+        },
+      },
+    });
+    expect(selfDelete.statusCode).toBe(200);
+    expect(selfDelete.json().result.isError).toBe(true);
+    expect(selfDelete.json().result.structuredContent.error).toContain("currently authenticated admin");
+
+    // 4. Soft-delete a member via MCP delete_members (revokes session, hides from default list & CSV, shows in Deleted section)
+    const delMember = await inject({
+      method: "POST",
+      url: "/mcp",
+      headers: { authorization: `Bearer ${admin.bearerToken}` },
+      payload: {
+        jsonrpc: "2.0",
+        id: 5,
+        method: "tools/call",
+        params: {
+          name: "delete_members",
+          arguments: { emails: ["carlos.mendez@example.com"] },
+        },
+      },
+    });
+    expect(delMember.statusCode).toBe(200);
+    expect(delMember.json().result.isError).toBeUndefined();
+    expect(delMember.json().result.structuredContent.deleted).toBe(1);
+
+    // Soft-deleted member's existing session cookie is immediately invalidated
+    const deletedMe = await inject({
+      method: "GET",
+      url: "/api/v1/auth/me",
+      headers: { cookie: member.cookie },
+    });
+    expect(deletedMe.json().authenticated).toBe(false);
+
+    // Excluded from default list_members, included under status="deleted"
+    const defaultList = await inject({
+      method: "POST",
+      url: "/mcp",
+      headers: { authorization: `Bearer ${admin.bearerToken}` },
+      payload: {
+        jsonrpc: "2.0",
+        id: 6,
+        method: "tools/call",
+        params: { name: "list_members", arguments: { limit: 2, offset: 0 } },
+      },
+    });
+    const defaultBody = defaultList.json().result.structuredContent;
+    expect(defaultBody.limit).toBe(2);
+    expect(defaultBody.offset).toBe(0);
+    expect(defaultBody.total).toBeGreaterThan(2);
+    expect(defaultBody.hasMore).toBe(true);
+    expect(defaultBody.counts.deleted).toBeGreaterThanOrEqual(1);
+    expect(defaultBody.members[0].status).toBe(defaultBody.members[0].membershipStatus);
+
+    const deletedList = await inject({
+      method: "POST",
+      url: "/mcp",
+      headers: { authorization: `Bearer ${admin.bearerToken}` },
+      payload: {
+        jsonrpc: "2.0",
+        id: 7,
+        method: "tools/call",
+        params: { name: "list_members", arguments: { status: "deleted" } },
+      },
+    });
+    const deletedMembers = deletedList.json().result.structuredContent.members as Array<{
+      email: string;
+      deletedAt: string | null;
+    }>;
+    expect(deletedMembers.some((m) => m.email === "carlos.mendez@example.com" && Boolean(m.deletedAt))).toBe(true);
+
+    // 5. upsert_members with restoreDeleted: false skips soft-deleted member; restore_members restores them
+    const skipDeletedUpsert = await inject({
+      method: "POST",
+      url: "/mcp",
+      headers: { authorization: `Bearer ${admin.bearerToken}` },
+      payload: {
+        jsonrpc: "2.0",
+        id: 8,
+        method: "tools/call",
+        params: {
+          name: "upsert_members",
+          arguments: {
+            restoreDeleted: false,
+            members: [
+              {
+                email: "carlos.mendez@example.com",
+                firstName: "Carlos",
+                lastName: "Mendez",
+                status: "active",
+              },
+            ],
+          },
+        },
+      },
+    });
+    expect(skipDeletedUpsert.json().result.structuredContent.failed).toBe(1);
+
+    const restoreRes = await inject({
+      method: "POST",
+      url: "/mcp",
+      headers: { authorization: `Bearer ${admin.bearerToken}` },
+      payload: {
+        jsonrpc: "2.0",
+        id: 9,
+        method: "tools/call",
+        params: {
+          name: "restore_members",
+          arguments: { emails: ["carlos.mendez@example.com"] },
+        },
+      },
+    });
+    expect(restoreRes.statusCode).toBe(200);
+    expect(restoreRes.json().result.structuredContent.restored).toBe(1);
+
+    // 6. Lossless CSV export & upsert round-trip for startsAt, memberTypeSlug, and clubRoles
+    const roleUpsert = await inject({
+      method: "POST",
+      url: "/mcp",
+      headers: { authorization: `Bearer ${admin.bearerToken}` },
+      payload: {
+        jsonrpc: "2.0",
+        id: 10,
+        method: "tools/call",
+        params: {
+          name: "upsert_members",
+          arguments: {
+            members: [
+              {
+                email: "roundtrip.leader@example.com",
+                firstName: "Taylor",
+                lastName: "Leader",
+                status: "active",
+                memberTypeSlug: "annual",
+                startsAt: "2025-01-15T00:00:00.000Z",
+                expiresAt: "2027-01-15T00:00:00.000Z",
+                clubRoles: ["president"],
+              },
+            ],
+          },
+        },
+      },
+    });
+    expect(roleUpsert.statusCode).toBe(200);
+    expect(roleUpsert.json().result.structuredContent.created).toBe(1);
+
+    const csvExport = await inject({
+      method: "GET",
+      url: "/api/v1/admin/export/members?format=csv",
+      headers: { authorization: `Bearer ${admin.bearerToken}` },
+    });
+    expect(csvExport.statusCode).toBe(200);
+    expect(csvExport.body).toContain("member_type_slug,starts_at,expires_at");
+    expect(csvExport.body).toContain("club_roles,custom_fields_json");
+    expect(csvExport.body).toContain("roundtrip.leader@example.com");
+    expect(csvExport.body).toContain("2025-01-15T00:00:00.000Z");
+    expect(csvExport.body).toContain("president");
+
+    // Soft-delete & auto-restore via default upsert_members (restoreDeleted defaults to true)
+    await inject({
+      method: "POST",
+      url: "/api/v1/admin/members/delete",
+      headers: { cookie: admin.cookie },
+      payload: { emails: ["roundtrip.leader@example.com"] },
+    });
+    const autoRestoreRes = await inject({
+      method: "POST",
+      url: "/api/v1/admin/members/bulk",
+      headers: { cookie: admin.cookie },
+      payload: {
+        members: [
+          {
+            email: "roundtrip.leader@example.com",
+            first_name: "Taylor",
+            last_name: "Leader",
+            membership_status: "active",
+            member_type_slug: "annual",
+            starts_at: "2025-01-15T00:00:00.000Z",
+            expires_at: "2027-01-15T00:00:00.000Z",
+            club_roles: "president",
+          },
+        ],
+      },
+    });
+    expect(autoRestoreRes.statusCode).toBe(200);
+    expect(autoRestoreRes.json().restored).toBe(1);
+
+    // Coach search ignores deleted members
+    const searchActive = await inject({
+      method: "GET",
+      url: "/api/v1/members/search?q=roundtrip.leader",
+      headers: { cookie: coach.cookie },
+    });
+    expect(searchActive.json().members).toHaveLength(1);
+  });
 });

@@ -21,7 +21,7 @@ ClubRoster uses **OAuth 2.1 with PKCE (S256)** and Dynamic Client Registration (
    - Point the client to \`${baseUrl}/mcp\`.
    - On unauthenticated requests, \`/mcp\` returns \`401\` with a \`WWW-Authenticate\` header pointing to \`${baseUrl}/.well-known/oauth-protected-resource\`.
    - The client registers dynamically at \`POST /oauth/register\`, opens \`${baseUrl}/oauth/authorize\` so the coach or admin can sign in (Passkey or 6-digit email code) and click **Approve**, and exchanges the code + PKCE \`code_verifier\` at \`POST /oauth/token\` for a short-lived \`Authorization: Bearer <access_token>\` plus rotating \`refresh_token\`.
-   - Admins can inspect and revoke connected AI apps anytime in \`${baseUrl}/admin → AI & MCP\`.
+   - Admins can inspect and revoke connected AI apps anytime in \`${baseUrl}/admin → Settings → AI & MCP\`.
 
 2. **For Headless Scripts / CLI Automation:**
    - Request a 6-digit login code via \`POST ${baseUrl}/api/v1/auth/magic-link\` with \`{ "email": "admin@yourclub.org" }\`.
@@ -36,8 +36,10 @@ If you call this API from a Python script on a Cloudflare-proxied domain or \`.w
 Connect any Streamable HTTP MCP client to \`${baseUrl}/mcp\` (OAuth 2.1 automatic discovery).
 
 Available MCP tools (automatically scoped to the signed-in user's role):
-- \`list_members\` — List club members and membership status counts (admin)
-- \`upsert_members\` — Bulk idempotent upsert of up to 500 members by email; accepts camelCase or CSV snake_case (admin)
+- \`list_members\` — List club members and status counts with pagination (\`limit\`, \`offset\`, \`status\`, \`role\`, \`includeDeleted\`; use \`status: "deleted"\` to view the Deleted section) (admin)
+- \`upsert_members\` — Bulk idempotent upsert of up to 500 members by email using canonical camelCase fields (\`startsAt\`, \`clubRoles\`, etc.; auto-restores soft-deleted emails unless \`restoreDeleted: false\`) (admin)
+- \`delete_members\` — Soft-delete member(s) by \`userIds\` and/or \`emails\` into the Deleted section (protects active admin & last admin; never permanently deletes) (admin)
+- \`restore_members\` — Restore soft-deleted member(s) from the Deleted section by \`userIds\` and/or \`emails\` (admin)
 - \`list_events\` — List upcoming (or past) club sessions and workouts (coach/admin)
 - \`create_event\` — Create a single session or recurring weekly/biweekly/monthly series, with optional Slack post (coach/admin)
 - \`update_event_workout\` — Update workout notes or description on a session, with optional Slack post (coach/admin)
@@ -48,11 +50,12 @@ Available MCP tools (automatically scoped to the signed-in user's role):
 ## Option B: Key REST API Workflows
 Inspect \`${baseUrl}/api/openapi.json\` for exact field types, enums, and required flags.
 
-### 1. Bulk CSV Member Import (Recommended for Migrations)
+### 1. Bulk CSV Member Import & Soft-Delete/Restore (Recommended for Migrations)
 \`POST ${baseUrl}/api/v1/admin/members/bulk\` (up to 500 rows per request, idempotent by \`email\`)
-- Accepts \`{ "members": [...] }\` or a top-level JSON array \`[...]\`.
-- Accepts canonical camelCase (\`email\`, \`firstName\`, \`lastName\`, \`phone\`, \`role\`, \`status\`, \`memberTypeSlug\`, \`expiresAt\`, \`directoryOptIn\`, \`emailBounced\`, \`customFields\`, \`waiverAcceptedAt\`, \`waiverVersion\`) **and** snake_case columns exported by \`GET /api/v1/admin/export/members?format=csv\` (\`first_name\`, \`last_name\`, \`membership_status\`, \`expires_at\`, \`directory_opt_in\`, \`email_bounced\`, \`custom_fields_json\`).
+- Accepts \`{ "members": [...], "restoreDeleted"?: boolean }\` or a top-level JSON array \`[...]\`.
+- Accepts canonical camelCase (\`email\`, \`firstName\`, \`lastName\`, \`phone\`, \`role\`, \`status\`, \`memberTypeSlug\`, \`startsAt\`, \`expiresAt\`, \`directoryOptIn\`, \`emailBounced\`, \`customFields\`, \`clubRoles\`, \`waiverAcceptedAt\`, \`waiverVersion\`) **and** snake_case columns exported by \`GET /api/v1/admin/export/members?format=csv\` (\`first_name\`, \`last_name\`, \`membership_status\`, \`member_type_slug\`, \`starts_at\`, \`expires_at\`, \`directory_opt_in\`, \`email_bounced\`, \`club_roles\`, \`custom_fields_json\`).
 - Empty strings (\`""\`) for optional fields like \`phone\` or \`expiresAt\` are automatically coerced to \`null\`. \`YYYY-MM-DD\` dates are accepted.
+- Soft-delete members into the Deleted section via \`POST ${baseUrl}/api/v1/admin/members/delete\` and restore them via \`POST ${baseUrl}/api/v1/admin/members/restore\` (both accept \`{ "userIds": [...], "emails": [...] }\`).
 - Single-member idempotent upsert is also available at \`POST ${baseUrl}/api/v1/admin/members\`.
 
 Example:

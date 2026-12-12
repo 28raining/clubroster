@@ -104,7 +104,11 @@ export function registerAuthRoutes(
     const { email, redirectTo } = parsed.data;
     const safeRedirect = sanitizeRedirect(redirectTo);
 
-    const [user] = await db.select().from(users).where(eq(users.email, email)).limit(1);
+    const [user] = await db
+      .select()
+      .from(users)
+      .where(and(eq(users.email, email), isNull(users.deletedAt)))
+      .limit(1);
     if (!user) {
       return c.json({
         ok: true,
@@ -207,7 +211,11 @@ export function registerAuthRoutes(
       return c.json({ error: "Magic link is invalid or expired. Please request a new one." }, 400);
     }
 
-    const [user] = await db.select().from(users).where(eq(users.email, record.email)).limit(1);
+    const [user] = await db
+      .select()
+      .from(users)
+      .where(and(eq(users.email, record.email), isNull(users.deletedAt)))
+      .limit(1);
     if (!user) {
       return c.json({ error: "Account not found" }, 400);
     }
@@ -262,7 +270,11 @@ export function registerAuthRoutes(
       return c.json({ error: "Code is invalid or expired." }, 401);
     }
 
-    const [user] = await db.select().from(users).where(eq(users.email, email)).limit(1);
+    const [user] = await db
+      .select()
+      .from(users)
+      .where(and(eq(users.email, email), isNull(users.deletedAt)))
+      .limit(1);
     if (!user) {
       return c.json({ error: "Account not found." }, 401);
     }

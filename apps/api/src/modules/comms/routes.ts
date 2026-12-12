@@ -1,5 +1,5 @@
 import type { Hono } from "hono";
-import { and, asc, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, isNull } from "drizzle-orm";
 import {
   BounceWebhookSchema,
   ContactFormSchema,
@@ -54,14 +54,14 @@ export async function dispatchAnnouncement(
       .select({ email: users.email })
       .from(users)
       .innerJoin(memberships, eq(memberships.userId, users.id))
-      .where(and(eq(memberships.status, "active"), eq(users.emailBounced, false)));
+      .where(and(eq(memberships.status, "active"), eq(users.emailBounced, false), isNull(users.deletedAt)));
     for (const r of rows) recipientMap.set(r.email, { email: r.email });
   } else if (ann.audienceType === "expired") {
     const rows = await db
       .select({ email: users.email })
       .from(users)
       .innerJoin(memberships, eq(memberships.userId, users.id))
-      .where(and(eq(memberships.status, "expired"), eq(users.emailBounced, false)));
+      .where(and(eq(memberships.status, "expired"), eq(users.emailBounced, false), isNull(users.deletedAt)));
     for (const r of rows) recipientMap.set(r.email, { email: r.email });
   } else if (ann.audienceType === "mailing_list" && ann.mailingListId) {
     const rows = await db
@@ -76,6 +76,7 @@ export async function dispatchAnnouncement(
           eq(mailingListSubscriptions.mailingListId, ann.mailingListId),
           eq(mailingListSubscriptions.subscribed, true),
           eq(users.emailBounced, false),
+          isNull(users.deletedAt),
         ),
       );
     for (const r of rows) {
@@ -86,6 +87,7 @@ export async function dispatchAnnouncement(
       .select({
         userEmail: users.email,
         userBounced: users.emailBounced,
+        userDeletedAt: users.deletedAt,
         guestEmail: eventRegistrations.guestEmail,
       })
       .from(eventRegistrations)
@@ -97,7 +99,7 @@ export async function dispatchAnnouncement(
         ),
       );
     for (const r of rows) {
-      if (r.userEmail && !r.userBounced) {
+      if (r.userEmail && !r.userBounced && !r.userDeletedAt) {
         recipientMap.set(r.userEmail, { email: r.userEmail });
       } else if (r.guestEmail) {
         recipientMap.set(r.guestEmail, { email: r.guestEmail });
