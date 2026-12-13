@@ -273,6 +273,13 @@ function BusySpinner() {
   return <span className="spinner" aria-hidden="true" />;
 }
 
+function toLocalDateTimeInput(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 function MemberAssignPicker({
   candidates,
   roleTitle,
@@ -521,11 +528,20 @@ export function AdminView() {
   const [evRepeat, setEvRepeat] = useState<"none" | "weekly" | "biweekly" | "monthly">("none");
   const [evRepeatCount, setEvRepeatCount] = useState("4");
 
-  // Edit Workout modal state
+  // Edit Event modal state
   const [editingEvent, setEditingEvent] = useState<SessionEvent | null>(null);
+  const [editEvTitle, setEditEvTitle] = useState("");
+  const [editEvCategory, setEditEvCategory] = useState("swim");
+  const [editEvLocation, setEditEvLocation] = useState("");
+  const [editEvStarts, setEditEvStarts] = useState("");
+  const [editEvEnds, setEditEvEnds] = useState("");
+  const [editEvCap, setEditEvCap] = useState("");
+  const [editEvPrice, setEditEvPrice] = useState("0");
+  const [editEvMembershipRequired, setEditEvMembershipRequired] = useState(true);
   const [editWorkoutNotes, setEditWorkoutNotes] = useState("");
   const [editDescription, setEditDescription] = useState("");
   const [editSlackTargetId, setEditSlackTargetId] = useState("");
+  const [editEventError, setEditEventError] = useState("");
   const [savingEventEdit, setSavingEventEdit] = useState(false);
 
   // Membership Tier form state
@@ -902,23 +918,58 @@ export function AdminView() {
     });
   };
 
-  const openEditWorkout = (ev: SessionEvent) => {
+  const openEditEvent = (ev: SessionEvent) => {
     setEditingEvent(ev);
+    setEditEvTitle(ev.title);
+    setEditEvCategory(ev.category);
+    setEditEvLocation(ev.location);
+    setEditEvStarts(toLocalDateTimeInput(ev.startsAt));
+    setEditEvEnds(toLocalDateTimeInput(ev.endsAt));
+    setEditEvCap(ev.capacity != null ? String(ev.capacity) : "");
+    setEditEvPrice(ev.priceCents ? (ev.priceCents / 100).toFixed(2).replace(/\.00$/, "") : "0");
+    setEditEvMembershipRequired(Boolean(ev.membershipRequired));
     setEditDescription(ev.description ?? "");
     setEditWorkoutNotes(ev.workoutNotes ?? "");
     setEditSlackTargetId("");
+    setEditEventError("");
   };
 
-  const handleSaveWorkoutEdit = async (postToSlack: boolean) => {
-    if (!editingEvent) return;
+  const handleSaveEventEdit = async (postToSlack: boolean) => {
+    if (!editingEvent || savingEventEdit) return;
+    if (!editEvTitle.trim() || !editEvLocation.trim() || !editEvStarts || !editEvEnds) {
+      setEditEventError("Title, location, start time, and end time are required.");
+      return;
+    }
+    const startsDate = new Date(editEvStarts);
+    const endsDate = new Date(editEvEnds);
+    if (Number.isNaN(startsDate.getTime()) || Number.isNaN(endsDate.getTime())) {
+      setEditEventError("Please enter valid start and end times.");
+      return;
+    }
+    if (endsDate <= startsDate) {
+      setEditEventError("End time must be after start time.");
+      return;
+    }
     setSavingEventEdit(true);
+    setEditEventError("");
     try {
+      const capTrimmed = editEvCap.trim();
+      const parsedCap = capTrimmed === "" ? null : Number(capTrimmed);
+      const parsedPriceCents = Math.max(0, Math.round(Number(editEvPrice || 0) * 100));
       const res = await apiFetch<{
         ok: boolean;
         slack?: { posted: boolean; channels: string[]; error?: string };
       }>(`/api/v1/events/${editingEvent.id}`, {
         method: "PATCH",
         body: JSON.stringify({
+          title: editEvTitle.trim(),
+          category: editEvCategory,
+          location: editEvLocation.trim(),
+          startsAt: startsDate.toISOString(),
+          endsAt: endsDate.toISOString(),
+          capacity: parsedCap,
+          priceCents: parsedPriceCents,
+          membershipRequired: editEvMembershipRequired,
           description: editDescription,
           workoutNotes: editWorkoutNotes,
           ...(postToSlack ? { postToSlack: true } : {}),
@@ -927,17 +978,18 @@ export function AdminView() {
       });
       if (postToSlack) {
         if (res.slack?.posted) {
-          setStatusMsg(`Workout saved and posted to Slack (${res.slack.channels.join(", ")}).`);
+          setStatusMsg(`Event saved and posted to Slack (${res.slack.channels.join(", ")}).`);
         } else {
-          setError(res.slack?.error ?? "Saved workout, but Slack delivery failed.");
+          setError(res.slack?.error ?? "Saved event, but Slack delivery failed.");
         }
       } else {
-        setStatusMsg(`Updated "${editingEvent.title}".`);
+        setStatusMsg(`Updated "${editEvTitle.trim()}".`);
+        setError("");
       }
       setEditingEvent(null);
       await loadAll();
     } catch (err) {
-      setError((err as Error).message);
+      setEditEventError((err as Error).message);
     } finally {
       setSavingEventEdit(false);
     }
@@ -1730,9 +1782,9 @@ export function AdminView() {
       {tab === "events" && (
         <div className="grid">
           <form className="card grid" onSubmit={(e) => void handleCreateEvent(e)}>
-            <h3 style={{ margin: 0 }}>Create Membership-Gated Session</h3>
+            <h3 style={{ margin: 0 }}>Create Event</h3>
             <div style={{ display: "grid", gap: 10, gridTemplateColumns: "repeat(auto-fit,minmax(190px,1fr))" }}>
-              <input className="input" placeholder="Session title" value={evTitle} onChange={(e) => setEvTitle(e.target.value)} required />
+              <input className="input" placeholder="Event title" value={evTitle} onChange={(e) => setEvTitle(e.target.value)} required />
               <select className="select" value={evCategory} onChange={(e) => setEvCategory(e.target.value)}>
                 {settings.eventCategories.map((c) => (
                   <option key={c.slug} value={c.slug}>{c.label}</option>
@@ -1772,9 +1824,9 @@ export function AdminView() {
                 {isBusy("event:create") ? (
                   <><BusySpinner /> Creating...</>
                 ) : evRepeat === "none" ? (
-                  "Create Session"
+                  "Create Event"
                 ) : (
-                  `Create ${evRepeatCount} Recurring Sessions`
+                  `Create ${evRepeatCount} Recurring Events`
                 )}
               </button>
               {settings.slackWebhooks.length > 0 && (
@@ -1817,18 +1869,22 @@ export function AdminView() {
                     <td>{ev.priceCents === 0 ? "Free" : `$${(ev.priceCents / 100).toFixed(2)}`}</td>
                     <td>{ev.confirmedCount}{ev.capacity ? ` / ${ev.capacity}` : ""}</td>
                     <td>
-                      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                      <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                        <button
+                          type="button"
+                          className="btn btn-outline btn-icon"
+                          title={`Edit ${ev.title}`}
+                          aria-label={`Edit ${ev.title}`}
+                          onClick={() => openEditEvent(ev)}
+                        >
+                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="M12 20h9" />
+                            <path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4Z" />
+                          </svg>
+                        </button>
                         <a href={`/coach?eventId=${ev.id}`} className="btn btn-outline" style={{ padding: "5px 10px", fontSize: 12 }}>
                           Roster
                         </a>
-                        <button
-                          type="button"
-                          className="btn btn-outline"
-                          style={{ padding: "5px 10px", fontSize: 12 }}
-                          onClick={() => openEditWorkout(ev)}
-                        >
-                          Workout
-                        </button>
                         <button
                           type="button"
                           className="btn btn-outline"
@@ -3480,13 +3536,117 @@ export function AdminView() {
       )}
 
       {editingEvent && (
-        <div className="modal-bg" onClick={(e) => e.target === e.currentTarget && setEditingEvent(null)}>
-          <div className="modal-panel">
+        <div
+          className="modal-bg"
+          onClick={(e) => e.target === e.currentTarget && !savingEventEdit && setEditingEvent(null)}
+        >
+          <div className="modal-panel" style={{ maxWidth: 580 }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
-              <h3 style={{ margin: 0 }}>Edit Workout: {editingEvent.title}</h3>
-              <button type="button" className="btn btn-outline" onClick={() => setEditingEvent(null)}>Close</button>
+              <h3 style={{ margin: 0 }}>Edit Event: {editingEvent.title}</h3>
+              <button
+                type="button"
+                className="btn btn-outline"
+                disabled={savingEventEdit}
+                onClick={() => setEditingEvent(null)}
+              >
+                Close
+              </button>
             </div>
+            {editEventError && (
+              <div className="alert-err" style={{ marginBottom: 12 }}>{editEventError}</div>
+            )}
             <div className="grid">
+              <div style={{ display: "grid", gap: 10, gridTemplateColumns: "2fr 1fr" }}>
+                <div>
+                  <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Event Title</label>
+                  <input
+                    className="input"
+                    value={editEvTitle}
+                    onChange={(e) => setEditEvTitle(e.target.value)}
+                    required
+                  />
+                </div>
+                <div>
+                  <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Category</label>
+                  <select
+                    className="select"
+                    value={editEvCategory}
+                    onChange={(e) => setEditEvCategory(e.target.value)}
+                  >
+                    {settings.eventCategories.map((c) => (
+                      <option key={c.slug} value={c.slug}>{c.label}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Location</label>
+                <input
+                  className="input"
+                  value={editEvLocation}
+                  onChange={(e) => setEditEvLocation(e.target.value)}
+                  required
+                />
+              </div>
+
+              <div style={{ display: "grid", gap: 10, gridTemplateColumns: "1fr 1fr" }}>
+                <div>
+                  <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Starts</label>
+                  <input
+                    className="input"
+                    type="datetime-local"
+                    value={editEvStarts}
+                    onChange={(e) => setEditEvStarts(e.target.value)}
+                    required
+                  />
+                </div>
+                <div>
+                  <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Ends</label>
+                  <input
+                    className="input"
+                    type="datetime-local"
+                    value={editEvEnds}
+                    onChange={(e) => setEditEvEnds(e.target.value)}
+                    required
+                  />
+                </div>
+              </div>
+
+              <div style={{ display: "grid", gap: 10, gridTemplateColumns: "1fr 1fr" }}>
+                <div>
+                  <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Capacity (blank = unlimited)</label>
+                  <input
+                    className="input"
+                    type="number"
+                    min={1}
+                    placeholder="Unlimited"
+                    value={editEvCap}
+                    onChange={(e) => setEditEvCap(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Price USD (0 = free)</label>
+                  <input
+                    className="input"
+                    type="number"
+                    min={0}
+                    step="0.01"
+                    value={editEvPrice}
+                    onChange={(e) => setEditEvPrice(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              <label style={{ display: "inline-flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer" }}>
+                <input
+                  type="checkbox"
+                  checked={editEvMembershipRequired}
+                  onChange={(e) => setEditEvMembershipRequired(e.target.checked)}
+                />
+                Require active club membership to register
+              </label>
+
               <div>
                 <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Description</label>
                 <textarea
@@ -3500,20 +3660,28 @@ export function AdminView() {
                 <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Workout Notes</label>
                 <textarea
                   className="textarea"
-                  rows={5}
+                  rows={4}
                   placeholder="Warmup, Main Set, Cooldown..."
                   value={editWorkoutNotes}
                   onChange={(e) => setEditWorkoutNotes(e.target.value)}
                 />
               </div>
-              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", justifyContent: "flex-end" }}>
                 <button
                   type="button"
                   className="btn btn-outline"
                   disabled={savingEventEdit}
-                  onClick={() => void handleSaveWorkoutEdit(false)}
+                  onClick={() => setEditingEvent(null)}
                 >
-                  {savingEventEdit ? (<><BusySpinner /> Saving...</>) : "Save"}
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className={settings.slackWebhooks.length > 0 ? "btn btn-outline" : "btn"}
+                  disabled={savingEventEdit}
+                  onClick={() => void handleSaveEventEdit(false)}
+                >
+                  {savingEventEdit ? (<><BusySpinner /> Saving...</>) : "Save Changes"}
                 </button>
                 {settings.slackWebhooks.length > 0 && (
                   <>
@@ -3534,7 +3702,7 @@ export function AdminView() {
                       type="button"
                       className="btn"
                       disabled={savingEventEdit}
-                      onClick={() => void handleSaveWorkoutEdit(true)}
+                      onClick={() => void handleSaveEventEdit(true)}
                     >
                       {savingEventEdit ? (
                         <><BusySpinner /> Posting...</>

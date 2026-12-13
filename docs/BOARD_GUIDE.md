@@ -23,7 +23,7 @@ In the **Board & Roles** tab, you can:
 ## 3. Scheduling Workouts, Recurring Series & Paid Clinics
 In the **Sessions & Calendar** tab:
 - Create one-off events or **recurring weekly, biweekly, or monthly series** (up to 52 sessions at once) for regular swims, track nights, group rides, socials, races, or board meetings.
-- Click **Workout** on any session to add or update that week's workout notes and optionally post it straight to Slack (coaches can also do this from `/coach`).
+- Click the **Edit** icon on any event to update its title, category, location, date/time, capacity, price, membership requirement, description, or weekly workout notes (and optionally post it straight to Slack; coaches can also update workouts from `/coach`).
 - Cancel a single session or cancel all future sessions in a series in one click.
 - Set optional capacity limits — free sessions automatically open a waitlist when full and promote the next waitlisted athlete if someone unregisters.
 - All sessions are **membership-gated** by default so only active members can register, and session times, locations, and rosters stay hidden from visitors who aren't signed in.
