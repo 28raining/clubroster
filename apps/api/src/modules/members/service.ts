@@ -88,9 +88,20 @@ export interface ListAdminMembersParams {
   q?: string;
   status?: string;
   role?: string;
+  memberTypeSlug?: string;
   includeDeleted?: boolean;
   limit?: number;
   offset?: number;
+}
+
+export interface TierCountSummary {
+  slug: string | null;
+  name: string;
+  active: number;
+  pending: number;
+  expired: number;
+  canceled: number;
+  total: number;
 }
 
 export interface AdminMemberListItem {
@@ -117,6 +128,7 @@ export interface AdminMemberListItem {
 
 export interface ListAdminMembersResult {
   counts: Record<string, number>;
+  tierCounts: TierCountSummary[];
   total: number;
   limit: number | null;
   offset: number;
@@ -150,6 +162,13 @@ interface RawCountRow {
   count: number;
 }
 
+interface RawTierCountRow {
+  slug: string | null;
+  name: string | null;
+  status: string;
+  count: number;
+}
+
 interface RawRoleRow {
   user_id: string;
   role_id: string;
@@ -163,6 +182,7 @@ export async function listAdminMembers(
 ): Promise<ListAdminMembersResult> {
   const statusParam = params.status?.trim().toLowerCase() || undefined;
   const roleParam = params.role?.trim().toLowerCase() || undefined;
+  const memberTypeSlugParam = params.memberTypeSlug?.trim().toLowerCase() || undefined;
   const includeDeleted = Boolean(params.includeDeleted);
   const q = (params.q ?? "").trim().toLowerCase();
   const pattern = `%${q}%`;
@@ -193,6 +213,13 @@ export async function listAdminMembers(
   if (roleParam) {
     conditions.push(sql`u.role = ${roleParam}`);
   }
+  if (memberTypeSlugParam) {
+    if (memberTypeSlugParam === "none") {
+      conditions.push(sql`m.member_type_id IS NULL`);
+    } else {
+      conditions.push(sql`lower(mt.slug) = ${memberTypeSlugParam}`);
+    }
+  }
   if (q) {
     conditions.push(
       sql`(lower(u.first_name) LIKE ${pattern} OR lower(u.last_name) LIKE ${pattern} OR lower(u.email) LIKE ${pattern})`,
@@ -208,9 +235,9 @@ export async function listAdminMembers(
         ? sql`LIMIT -1 OFFSET ${offset}`
         : sql``;
 
-  const needsSeparateTotal = Boolean(q || roleParam);
+  const needsSeparateTotal = Boolean(q || roleParam || memberTypeSlugParam);
 
-  const [rows, countsRows, roleRows, totalRows] = await Promise.all([
+  const [rows, countsRows, tierCountRows, roleRows, totalRows] = await Promise.all([
     db.all<RawAdminMemberRow>(sql`
       SELECT
         u.id,
@@ -245,6 +272,19 @@ export async function listAdminMembers(
       LEFT JOIN memberships m ON m.user_id = u.id
       GROUP BY 1
     `),
+    db.all<RawTierCountRow>(sql`
+      SELECT
+        mt.slug AS slug,
+        mt.name AS name,
+        COALESCE(m.status, 'pending') AS status,
+        CAST(COUNT(*) AS INTEGER) AS count
+      FROM users u
+      LEFT JOIN memberships m ON m.user_id = u.id
+      LEFT JOIN member_types mt ON mt.id = m.member_type_id
+      WHERE u.deleted_at IS NULL
+      GROUP BY mt.slug, mt.name, COALESCE(m.status, 'pending')
+      ORDER BY CASE WHEN mt.slug IS NULL THEN 1 ELSE 0 END ASC, mt.name ASC
+    `),
     db.all<RawRoleRow>(sql`
       SELECT
         cra.user_id,
@@ -260,10 +300,37 @@ export async function listAdminMembers(
           SELECT CAST(COUNT(*) AS INTEGER) AS total
           FROM users u
           LEFT JOIN memberships m ON m.user_id = u.id
+          LEFT JOIN member_types mt ON mt.id = m.member_type_id
           ${whereSql}
         `)
       : Promise.resolve(null),
   ]);
+
+  const tierMap = new Map<string, TierCountSummary>();
+  for (let i = 0; i < tierCountRows.length; i += 1) {
+    const tr = tierCountRows[i];
+    const key = tr.slug ?? "__none__";
+    let entry = tierMap.get(key);
+    if (!entry) {
+      entry = {
+        slug: tr.slug ?? null,
+        name: tr.name ?? "No Tier",
+        active: 0,
+        pending: 0,
+        expired: 0,
+        canceled: 0,
+        total: 0,
+      };
+      tierMap.set(key, entry);
+    }
+    const n = Number(tr.count ?? 0);
+    if (tr.status === "active") entry.active += n;
+    else if (tr.status === "pending") entry.pending += n;
+    else if (tr.status === "expired") entry.expired += n;
+    else if (tr.status === "canceled") entry.canceled += n;
+    entry.total += n;
+  }
+  const tierCounts = Array.from(tierMap.values());
 
   const counts: Record<string, number> = {
     active: 0,
@@ -334,6 +401,7 @@ export async function listAdminMembers(
   const hasMore = offset + members.length < total;
   return {
     counts,
+    tierCounts,
     total,
     limit,
     offset,

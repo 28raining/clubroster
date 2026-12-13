@@ -36,7 +36,7 @@ If you call this API from a Python script on a Cloudflare-proxied domain or \`.w
 Connect any Streamable HTTP MCP client to \`${baseUrl}/mcp\` (OAuth 2.1 automatic discovery).
 
 Available MCP tools (automatically scoped to the signed-in user's role):
-- \`list_members\` — List club members and status counts; returns all matching members by default (no silent truncation) with optional \`limit\`/\`offset\` pagination, \`status\`, \`role\`, and \`includeDeleted\` (use \`status: "deleted"\` for the Deleted section). If a very large roster ever returns HTTP 503 on Cloudflare Workers Free, retry with smaller \`limit\`/\`offset\` pages (admin)
+- \`list_members\` — List club members, status counts, and per-tier counts (\`tierCounts\`); returns all matching members by default (no silent truncation) with optional \`status\`, \`role\`, \`memberTypeSlug\` (or \`"none"\`), \`includeDeleted\`, and \`limit\`/\`offset\` pagination (use \`status: "deleted"\` for the Deleted section). If a very large roster ever returns HTTP 503 on Cloudflare Workers Free, retry with smaller \`limit\`/\`offset\` pages (admin)
 - \`upsert_members\` — Atomically bulk upsert up to 500 members by email in a single transaction using canonical camelCase fields (\`startsAt\`, \`clubRoles\`, etc.; auto-restores soft-deleted emails unless \`restoreDeleted: false\`). Safe to retry in smaller batches (e.g. 50-100) if HTTP 503 ever occurs on Workers Free (admin)
 - \`delete_members\` — Soft-delete member(s) by \`userIds\` and/or \`emails\` into the Deleted section (protects active admin & last admin; never permanently deletes) (admin)
 - \`restore_members\` — Restore soft-deleted member(s) from the Deleted section by \`userIds\` and/or \`emails\` (admin)

@@ -47,7 +47,7 @@ function buildMcpTools(): McpToolDef[] {
     {
       name: "list_members",
       description:
-        "List club members and membership status summary counts (admin only). Returns all matching members by default (no silent truncation) and excludes soft-deleted members unless status='deleted' or includeDeleted=true. Optional limit and offset parameters are supported for pagination; if a very large roster ever returns HTTP 503 on Cloudflare Workers Free, retry with smaller limit/offset pages (e.g. limit: 100).",
+        "List club members, membership status summary counts, and per-tier breakdowns (tierCounts) (admin only). Returns all matching members by default (no silent truncation) and excludes soft-deleted members unless status='deleted' or includeDeleted=true. Supports optional filtering by q, status, role, and memberTypeSlug (or 'none' for unassigned tier), plus optional limit/offset pagination; if a very large roster ever returns HTTP 503 on Cloudflare Workers Free, retry with smaller limit/offset pages (e.g. limit: 100).",
       inputSchema: {
         type: "object",
         properties: {
@@ -61,6 +61,14 @@ function buildMcpTools(): McpToolDef[] {
             type: "string",
             enum: ["member", "coach", "admin"],
             description: "Optional role filter",
+          },
+          memberTypeSlug: {
+            type: "string",
+            description: "Optional membership tier slug filter (e.g. 'individual', 'one-month-trial', or 'none' for members with no tier)",
+          },
+          tier: {
+            type: "string",
+            description: "Alias for memberTypeSlug",
           },
           includeDeleted: {
             type: "boolean",
@@ -292,6 +300,12 @@ export function registerMcpRoutes(
             q: typeof args.q === "string" ? args.q : undefined,
             status: typeof args.status === "string" ? args.status : undefined,
             role: typeof args.role === "string" ? args.role : undefined,
+            memberTypeSlug:
+              typeof args.memberTypeSlug === "string"
+                ? args.memberTypeSlug
+                : typeof args.tier === "string"
+                  ? args.tier
+                  : undefined,
             includeDeleted: args.includeDeleted === true,
             limit:
               typeof args.limit === "number" && Number.isFinite(args.limit)

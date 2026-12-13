@@ -287,6 +287,7 @@ export function registerMemberRoutes(app: Hono<AppEnv>, deps: { db: Database }) 
     const result = await listAdminMembers(db, {
       status: c.req.query("status"),
       role: c.req.query("role"),
+      memberTypeSlug: c.req.query("memberTypeSlug") ?? c.req.query("tier"),
       includeDeleted: c.req.query("includeDeleted") === "true",
       q: c.req.query("q"),
       limit: limitQuery !== undefined && limitQuery.trim() !== "" ? Number(limitQuery) : undefined,

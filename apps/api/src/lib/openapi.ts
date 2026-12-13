@@ -756,6 +756,8 @@ export function buildOpenApiSpec(config: AppConfig, version = "0.3.1") {
               enum: ["active", "pending", "expired", "canceled", "deleted"],
             }),
             queryParam("role", "Filter by user role", { type: "string", enum: ["member", "coach", "admin"] }),
+            queryParam("memberTypeSlug", "Filter by membership tier slug (or 'none' for unassigned tier)"),
+            queryParam("tier", "Alias for memberTypeSlug"),
             queryParam("includeDeleted", "Set to 'true' to include soft-deleted members", {
               type: "string",
               enum: ["true", "false"],
@@ -770,10 +772,25 @@ export function buildOpenApiSpec(config: AppConfig, version = "0.3.1") {
             }),
           ],
           responses: {
-            "200": jsonResponse("Members list and status counts", {
+            "200": jsonResponse("Members list, status counts, and per-tier breakdowns", {
               type: "object",
               properties: {
                 counts: { type: "object", additionalProperties: { type: "integer" } },
+                tierCounts: {
+                  type: "array",
+                  items: {
+                    type: "object",
+                    properties: {
+                      slug: { type: ["string", "null"] },
+                      name: { type: "string" },
+                      active: { type: "integer" },
+                      pending: { type: "integer" },
+                      expired: { type: "integer" },
+                      canceled: { type: "integer" },
+                      total: { type: "integer" },
+                    },
+                  },
+                },
                 total: { type: "integer" },
                 limit: { type: ["integer", "null"] },
                 offset: { type: "integer" },

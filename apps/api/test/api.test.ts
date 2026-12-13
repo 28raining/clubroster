@@ -3177,4 +3177,141 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
     expect(mayaRow).toBeTruthy();
     expect(mayaRow!.hasWaiver).toBe(true);
   });
+
+  it("supports memberTypeSlug/tier filtering, canceled status filtering, and per-tier counts in REST and MCP (Issue #6)", async () => {
+    const admin = await signInAs("admin@thedemoclub.org", true);
+
+    // 1. Create a trial membership tier
+    const createTier = await inject({
+      method: "POST",
+      url: "/api/v1/admin/member-types",
+      headers: { cookie: admin.cookie },
+      payload: {
+        slug: "one-month-trial",
+        name: "One Month Trial",
+        priceCents: 0,
+        billingInterval: "month",
+      },
+    });
+    expect(createTier.statusCode).toBe(201);
+
+    // 2. Upsert active, expired, and canceled trial members
+    const upsertRes = await inject({
+      method: "POST",
+      url: "/api/v1/admin/members/bulk",
+      headers: { cookie: admin.cookie },
+      payload: {
+        members: [
+          {
+            email: "trial.active.1@example.com",
+            firstName: "Trial",
+            lastName: "One",
+            status: "active",
+            memberTypeSlug: "one-month-trial",
+          },
+          {
+            email: "trial.active.2@example.com",
+            firstName: "Trial",
+            lastName: "Two",
+            status: "active",
+            memberTypeSlug: "one-month-trial",
+          },
+          {
+            email: "trial.expired@example.com",
+            firstName: "Trial",
+            lastName: "Expired",
+            status: "expired",
+            memberTypeSlug: "one-month-trial",
+          },
+          {
+            email: "trial.canceled@example.com",
+            firstName: "Trial",
+            lastName: "Canceled",
+            status: "canceled",
+            memberTypeSlug: "one-month-trial",
+          },
+        ],
+      },
+    });
+    expect(upsertRes.statusCode).toBe(200);
+    expect(upsertRes.json().created).toBe(4);
+
+    // 3. REST: filter by memberTypeSlug + status and inspect tierCounts
+    const restTrialAll = await inject({
+      method: "GET",
+      url: "/api/v1/admin/members?memberTypeSlug=one-month-trial",
+      headers: { cookie: admin.cookie },
+    });
+    expect(restTrialAll.statusCode).toBe(200);
+    const allTrialBody = restTrialAll.json();
+    expect(allTrialBody.total).toBe(4);
+    expect(allTrialBody.members.length).toBe(4);
+    expect(allTrialBody.members.every((m: { memberTypeSlug: string }) => m.memberTypeSlug === "one-month-trial")).toBe(true);
+
+    const trialSummary = (allTrialBody.tierCounts as Array<{
+      slug: string | null;
+      name: string;
+      active: number;
+      expired: number;
+      canceled: number;
+      total: number;
+    }>).find((t) => t.slug === "one-month-trial");
+    expect(trialSummary).toBeTruthy();
+    expect(trialSummary!.name).toBe("One Month Trial");
+    expect(trialSummary!.active).toBe(2);
+    expect(trialSummary!.expired).toBe(1);
+    expect(trialSummary!.canceled).toBe(1);
+    expect(trialSummary!.total).toBe(4);
+
+    // tier alias + composable status filter
+    const restActiveTrial = await inject({
+      method: "GET",
+      url: "/api/v1/admin/members?tier=one-month-trial&status=active",
+      headers: { cookie: admin.cookie },
+    });
+    expect(restActiveTrial.statusCode).toBe(200);
+    expect(restActiveTrial.json().total).toBe(2);
+    expect(restActiveTrial.json().members.length).toBe(2);
+
+    // memberTypeSlug=none returns unassigned-tier members (e.g. orphan.member@example.com from earlier test)
+    const restNoTier = await inject({
+      method: "GET",
+      url: "/api/v1/admin/members?memberTypeSlug=none",
+      headers: { cookie: admin.cookie },
+    });
+    expect(restNoTier.statusCode).toBe(200);
+    expect(restNoTier.json().total).toBeGreaterThanOrEqual(1);
+    expect(
+      (restNoTier.json().members as Array<{ memberTypeSlug: string | null }>).every(
+        (m) => m.memberTypeSlug === null,
+      ),
+    ).toBe(true);
+
+    // 4. MCP list_members supports memberTypeSlug + status='canceled' and returns tierCounts
+    const mcpCanceledTrial = await inject({
+      method: "POST",
+      url: "/mcp",
+      headers: { authorization: `Bearer ${admin.bearerToken}` },
+      payload: {
+        jsonrpc: "2.0",
+        id: 201,
+        method: "tools/call",
+        params: {
+          name: "list_members",
+          arguments: { memberTypeSlug: "one-month-trial", status: "canceled" },
+        },
+      },
+    });
+    expect(mcpCanceledTrial.statusCode).toBe(200);
+    const mcpBody = mcpCanceledTrial.json().result.structuredContent;
+    expect(mcpBody.total).toBe(1);
+    expect(mcpBody.members[0].email).toBe("trial.canceled@example.com");
+    expect(mcpBody.members[0].memberTypeName).toBe("One Month Trial");
+    expect(Array.isArray(mcpBody.tierCounts)).toBe(true);
+    const mcpTrialSummary = (mcpBody.tierCounts as Array<{ slug: string | null; active: number; total: number }>).find(
+      (t) => t.slug === "one-month-trial",
+    );
+    expect(mcpTrialSummary?.active).toBe(2);
+    expect(mcpTrialSummary?.total).toBe(4);
+  });
 });

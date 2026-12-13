@@ -517,8 +517,9 @@ export function AdminView() {
   >("members");
   const [settingsSection, setSettingsSection] = useState<"general" | "mcp" | "usage">("general");
   const [memberStatusFilter, setMemberStatusFilter] = useState<
-    "all" | "active" | "pending" | "expired" | "deleted"
+    "all" | "active" | "pending" | "expired" | "canceled" | "deleted"
   >("all");
+  const [memberTierFilter, setMemberTierFilter] = useState<string>("");
   const [initialLoading, setInitialLoading] = useState(true);
   const [busyKeys, setBusyKeys] = useState<Record<string, boolean>>({});
   const [counts, setCounts] = useState<Record<string, number>>({ active: 0, pending: 0, expired: 0 });
@@ -1501,59 +1502,6 @@ export function AdminView() {
           </form>
 
           <div className="card table-wrap">
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, marginBottom: 12, flexWrap: "wrap" }}>
-              <div className="subtabs">
-                {(
-                  [
-                    ["all", `All (${members.filter((m) => !m.deletedAt).length})`],
-                    ["active", `Active (${counts.active ?? 0})`],
-                    ["pending", `Pending (${counts.pending ?? 0})`],
-                    ["expired", `Expired (${counts.expired ?? 0})`],
-                    ["deleted", `Deleted (${counts.deleted ?? 0})`],
-                  ] as const
-                ).map(([statusKey, label]) => (
-                  <button
-                    key={statusKey}
-                    type="button"
-                    className={`subtab ${memberStatusFilter === statusKey ? "active" : ""}`}
-                    onClick={() => setMemberStatusFilter(statusKey)}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-              <div className="search-box">
-                <span className="search-box-icon" aria-hidden="true">
-                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <circle cx="11" cy="11" r="8" />
-                    <path d="m21 21-4.3-4.3" />
-                  </svg>
-                </span>
-                <input
-                  type="search"
-                  className="input"
-                  placeholder="Search name, email, phone, or role..."
-                  aria-label="Search members"
-                  value={memberSearch}
-                  onChange={(e) => setMemberSearch(e.target.value)}
-                />
-                {memberSearch && (
-                  <button
-                    type="button"
-                    className="search-box-clear"
-                    aria-label="Clear search"
-                    onClick={() => setMemberSearch("")}
-                  >
-                    &times;
-                  </button>
-                )}
-              </div>
-            </div>
-            {memberStatusFilter === "deleted" && (
-              <div className="muted" style={{ fontSize: 12, marginBottom: 10 }}>
-                Deleted members cannot sign in or receive club emails, and can be restored anytime.
-              </div>
-            )}
             {(() => {
               const statusFiltered =
                 memberStatusFilter === "deleted"
@@ -1563,15 +1511,46 @@ export function AdminView() {
                     : members.filter(
                         (m) => !m.deletedAt && (m.membershipStatus ?? "pending") === memberStatusFilter,
                       );
+
+              // Compute per-tier counts within the currently selected status tab
+              const tierCountMap = new Map<string, { slug: string; name: string; count: number }>();
+              for (const mt of memberTypes) {
+                tierCountMap.set(mt.slug, { slug: mt.slug, name: mt.name, count: 0 });
+              }
+              let noTierCount = 0;
+              for (const m of statusFiltered) {
+                if (m.memberTypeSlug) {
+                  const entry = tierCountMap.get(m.memberTypeSlug) ?? {
+                    slug: m.memberTypeSlug,
+                    name: m.memberTypeName ?? m.memberTypeSlug,
+                    count: 0,
+                  };
+                  entry.count += 1;
+                  tierCountMap.set(m.memberTypeSlug, entry);
+                } else {
+                  noTierCount += 1;
+                }
+              }
+              const tierOptions = Array.from(tierCountMap.values()).sort((a, b) =>
+                a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
+              );
+
+              const tierFiltered = !memberTierFilter
+                ? statusFiltered
+                : memberTierFilter === "__none__"
+                  ? statusFiltered.filter((m) => !m.memberTypeSlug)
+                  : statusFiltered.filter((m) => m.memberTypeSlug === memberTierFilter);
+
               const q = memberSearch.trim().toLowerCase();
               const visibleMembers = q
-                ? statusFiltered.filter((m) => {
+                ? tierFiltered.filter((m) => {
                     const fullName = `${m.firstName} ${m.lastName}`.toLowerCase();
                     if (fullName.includes(q)) return true;
                     if (m.email.toLowerCase().includes(q)) return true;
                     if (m.phone && m.phone.toLowerCase().includes(q)) return true;
                     if (m.role.toLowerCase().includes(q)) return true;
                     if (m.memberTypeName && m.memberTypeName.toLowerCase().includes(q)) return true;
+                    if (m.memberTypeSlug && m.memberTypeSlug.toLowerCase().includes(q)) return true;
                     if (
                       m.clubRoles &&
                       m.clubRoles.some(
@@ -1582,13 +1561,106 @@ export function AdminView() {
                     }
                     return false;
                   })
-                : statusFiltered;
+                : tierFiltered;
+
+              const selectedTierLabel =
+                memberTierFilter === "__none__"
+                  ? "No Tier"
+                  : tierOptions.find((t) => t.slug === memberTierFilter)?.name ?? memberTierFilter;
+
               return (
                 <>
-                  {q && (
-                    <div className="muted" style={{ fontSize: 12, marginBottom: 8 }}>
-                      Showing {visibleMembers.length} of {statusFiltered.length}{" "}
-                      {memberStatusFilter === "all" ? "" : `${memberStatusFilter} `}members matching &ldquo;{memberSearch.trim()}&rdquo;
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, marginBottom: 12, flexWrap: "wrap" }}>
+                    <div className="subtabs">
+                      {(
+                        [
+                          ["all", `All (${members.filter((m) => !m.deletedAt).length})`],
+                          ["active", `Active (${counts.active ?? 0})`],
+                          ["pending", `Pending (${counts.pending ?? 0})`],
+                          ["expired", `Expired (${counts.expired ?? 0})`],
+                          ["canceled", `Canceled (${counts.canceled ?? 0})`],
+                          ["deleted", `Deleted (${counts.deleted ?? 0})`],
+                        ] as const
+                      ).map(([statusKey, label]) => (
+                        <button
+                          key={statusKey}
+                          type="button"
+                          className={`subtab ${memberStatusFilter === statusKey ? "active" : ""}`}
+                          onClick={() => setMemberStatusFilter(statusKey)}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                    <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", flex: "1 1 320px", justifyContent: "flex-end" }}>
+                      <select
+                        className="select"
+                        aria-label="Filter by membership tier"
+                        style={{ width: "auto", minWidth: 185, maxWidth: 260, paddingTop: 7, paddingBottom: 7, fontSize: 13 }}
+                        value={memberTierFilter}
+                        onChange={(e) => setMemberTierFilter(e.target.value)}
+                      >
+                        <option value="">All Tiers ({statusFiltered.length})</option>
+                        {tierOptions.map((t) => (
+                          <option key={t.slug} value={t.slug}>
+                            {t.name} ({t.count})
+                          </option>
+                        ))}
+                        {(noTierCount > 0 || memberTierFilter === "__none__") && (
+                          <option value="__none__">No Tier ({noTierCount})</option>
+                        )}
+                      </select>
+                      <div className="search-box" style={{ minWidth: 210, maxWidth: 300 }}>
+                        <span className="search-box-icon" aria-hidden="true">
+                          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                            <circle cx="11" cy="11" r="8" />
+                            <path d="m21 21-4.3-4.3" />
+                          </svg>
+                        </span>
+                        <input
+                          type="search"
+                          className="input"
+                          placeholder="Search name, email, tier..."
+                          aria-label="Search members"
+                          value={memberSearch}
+                          onChange={(e) => setMemberSearch(e.target.value)}
+                        />
+                        {memberSearch && (
+                          <button
+                            type="button"
+                            className="search-box-clear"
+                            aria-label="Clear search"
+                            onClick={() => setMemberSearch("")}
+                          >
+                            &times;
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                  {memberStatusFilter === "deleted" && (
+                    <div className="muted" style={{ fontSize: 12, marginBottom: 10 }}>
+                      Deleted members cannot sign in or receive club emails, and can be restored anytime.
+                    </div>
+                  )}
+                  {(q || memberTierFilter) && (
+                    <div className="muted" style={{ fontSize: 12, marginBottom: 8, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                      <span>
+                        Showing {visibleMembers.length} of {statusFiltered.length}{" "}
+                        {memberStatusFilter === "all" ? "" : `${memberStatusFilter} `}members
+                        {memberTierFilter ? ` in ${selectedTierLabel}` : ""}
+                        {q ? ` matching "${memberSearch.trim()}"` : ""}
+                      </span>
+                      <button
+                        type="button"
+                        style={{ border: "none", background: "none", padding: 0, color: "var(--accent)", fontWeight: 600, fontSize: 12, cursor: "pointer", textDecoration: "underline" }}
+                        onClick={() => {
+                          setMemberTierFilter("");
+                          setMemberSearch("");
+                        }}
+                      >
+                        Clear filters
+                      </button>
                     </div>
                   )}
                   <table>
@@ -1597,7 +1669,7 @@ export function AdminView() {
                         <th>Name &amp; Positions</th>
                         <th>Email</th>
                         <th style={{ whiteSpace: "nowrap" }}>Access Level</th>
-                        <th style={{ whiteSpace: "nowrap" }}>Status</th>
+                        <th style={{ whiteSpace: "nowrap" }}>Status &amp; Tier</th>
                         <th style={{ whiteSpace: "nowrap" }}>Action</th>
                       </tr>
                     </thead>
@@ -1605,8 +1677,8 @@ export function AdminView() {
                       {visibleMembers.length === 0 ? (
                         <tr>
                           <td colSpan={5} className="muted">
-                            {q
-                              ? `No ${memberStatusFilter === "all" ? "" : `${memberStatusFilter} `}members match "${memberSearch.trim()}".`
+                            {q || memberTierFilter
+                              ? `No ${memberStatusFilter === "all" ? "" : `${memberStatusFilter} `}members match your current filters.`
                               : `No ${memberStatusFilter === "all" ? "" : `${memberStatusFilter} `}members found.`}
                           </td>
                         </tr>
@@ -1662,9 +1734,24 @@ export function AdminView() {
                                     )}
                                   </div>
                                 ) : (
-                                  <span className={`badge ${m.membershipStatus === "active" ? "badge-green" : "badge-slate"}`}>
-                                    {m.membershipStatus ?? "pending"}
-                                  </span>
+                                  <div>
+                                    <span
+                                      className={`badge ${
+                                        m.membershipStatus === "active"
+                                          ? "badge-green"
+                                          : m.membershipStatus === "pending"
+                                            ? "badge-amber"
+                                            : "badge-slate"
+                                      }`}
+                                    >
+                                      {m.membershipStatus ?? "pending"}
+                                    </span>
+                                    {m.memberTypeName && (
+                                      <div className="muted" style={{ fontSize: 12, marginTop: 3 }}>
+                                        {m.memberTypeName}
+                                      </div>
+                                    )}
+                                  </div>
                                 )}
                               </td>
                               <td style={{ whiteSpace: "nowrap" }}>
