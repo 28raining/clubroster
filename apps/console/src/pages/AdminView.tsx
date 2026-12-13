@@ -1596,9 +1596,9 @@ export function AdminView() {
                       <tr>
                         <th>Name &amp; Positions</th>
                         <th>Email</th>
-                        <th>Access Level</th>
-                        <th>Status</th>
-                        <th>Action</th>
+                        <th style={{ whiteSpace: "nowrap" }}>Access Level</th>
+                        <th style={{ whiteSpace: "nowrap" }}>Status</th>
+                        <th style={{ whiteSpace: "nowrap" }}>Action</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -1667,7 +1667,7 @@ export function AdminView() {
                                   </span>
                                 )}
                               </td>
-                              <td>
+                              <td style={{ whiteSpace: "nowrap" }}>
                                 {isDeleted ? (
                                   <button
                                     type="button"
@@ -1679,7 +1679,7 @@ export function AdminView() {
                                     {isBusy(`member:restore:${m.id}`) ? (<><BusySpinner /> Restoring...</>) : "Restore"}
                                   </button>
                                 ) : (
-                                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                                  <div style={{ display: "inline-flex", gap: 6, flexWrap: "nowrap", alignItems: "center" }}>
                                     <button
                                       type="button"
                                       className="btn btn-outline btn-icon"
@@ -1696,19 +1696,38 @@ export function AdminView() {
                                       type="button"
                                       className="btn btn-outline"
                                       style={{ padding: "5px 10px", fontSize: 12 }}
+                                      title={m.membershipStatus === "active" ? "Mark membership expired" : "Activate membership"}
                                       disabled={isBusy(`member:status:${m.id}`)}
                                       onClick={() => void toggleMemberStatus(m)}
                                     >
-                                      {isBusy(`member:status:${m.id}`) ? (<><BusySpinner /> Updating...</>) : "Toggle Active"}
+                                      {isBusy(`member:status:${m.id}`) ? (
+                                        <><BusySpinner /> Saving...</>
+                                      ) : m.membershipStatus === "active" ? (
+                                        "Expire"
+                                      ) : (
+                                        "Activate"
+                                      )}
                                     </button>
                                     <button
                                       type="button"
-                                      className="btn btn-outline"
-                                      style={{ padding: "5px 10px", fontSize: 12, color: "#b91c1c" }}
+                                      className="btn btn-outline btn-icon"
+                                      style={{ color: "#b91c1c" }}
+                                      title={`Delete ${m.firstName} ${m.lastName}`}
+                                      aria-label={`Delete ${m.firstName} ${m.lastName}`}
                                       disabled={isBusy(`member:delete:${m.id}`)}
                                       onClick={() => void softDeleteMember(m)}
                                     >
-                                      {isBusy(`member:delete:${m.id}`) ? (<><BusySpinner /> Deleting...</>) : "Delete"}
+                                      {isBusy(`member:delete:${m.id}`) ? (
+                                        <BusySpinner />
+                                      ) : (
+                                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                          <path d="M3 6h18" />
+                                          <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
+                                          <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
+                                          <line x1="10" x2="10" y1="11" y2="17" />
+                                          <line x1="14" x2="14" y1="11" y2="17" />
+                                        </svg>
+                                      )}
                                     </button>
                                   </div>
                                 )}
