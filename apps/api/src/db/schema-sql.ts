@@ -100,6 +100,7 @@ export const SCHEMA_STATEMENTS: string[] = [
     capacity INTEGER,
     price_cents INTEGER NOT NULL DEFAULT 0,
     membership_required INTEGER NOT NULL DEFAULT 1,
+    require_event_waiver INTEGER NOT NULL DEFAULT 0,
     guest_waiver_text TEXT,
     guest_waiver_file_name TEXT,
     guest_waiver_file_data TEXT,
@@ -326,6 +327,7 @@ export const IDEMPOTENT_ALTER_STATEMENTS: string[] = [
   `ALTER TABLE events ADD COLUMN guest_waiver_text TEXT`,
   `ALTER TABLE events ADD COLUMN guest_waiver_file_name TEXT`,
   `ALTER TABLE events ADD COLUMN guest_waiver_file_data TEXT`,
+  `ALTER TABLE events ADD COLUMN require_event_waiver INTEGER NOT NULL DEFAULT 0`,
   `ALTER TABLE event_registrations ADD COLUMN guest_waiver_accepted_at INTEGER`,
   `ALTER TABLE event_registrations ADD COLUMN guest_waiver_ip TEXT`,
 ];

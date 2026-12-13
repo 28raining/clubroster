@@ -638,10 +638,13 @@ function openGuestRegisterModal(
               ${
                 ev.guestWaiverFileUrl
                   ? `
-                <div style="margin-bottom:${waiverTextToShow ? "8px" : "0"};">
-                  <a href="${escapeHtml(ev.guestWaiverFileUrl)}" target="_blank" rel="noopener noreferrer" class="cr-btn cr-btn-outline" style="padding:6px 12px;font-size:13px;">
-                    View Waiver PDF (${escapeHtml(ev.guestWaiverFileName || "event-waiver.pdf")}) &#8599;
-                  </a>
+                <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:${waiverTextToShow ? "8px" : "0"};">
+                  <div>
+                    <a href="${escapeHtml(ev.guestWaiverFileUrl)}" target="_blank" rel="noopener noreferrer" class="cr-btn cr-btn-outline" style="padding:6px 12px;font-size:13px;">
+                      Open Waiver PDF (${escapeHtml(ev.guestWaiverFileName || "event-waiver.pdf")}) &#8599;
+                    </a>
+                  </div>
+                  <iframe src="${escapeHtml(ev.guestWaiverFileUrl)}" title="Event Waiver PDF" style="width:100%;height:220px;border:1px solid #cbd5e1;border-radius:8px;background:#fff;"></iframe>
                 </div>
               `
                   : ""
@@ -719,6 +722,126 @@ function openGuestRegisterModal(
         completedStatus = res.registration?.status ?? "confirmed";
         opts.onRegistered?.();
         render();
+      } catch (err) {
+        busy = false;
+        error = (err as Error).message;
+        render();
+      }
+    });
+  };
+
+  render();
+  document.body.appendChild(backdrop);
+}
+
+function openMemberWaiverModal(
+  ev: ClubEvent,
+  defaultWaiverText: string,
+  onAccept: () => Promise<void>,
+) {
+  injectGlobalStylesOnce();
+  const existing = document.getElementById("cr-member-waiver-modal");
+  if (existing) existing.remove();
+
+  const backdrop = document.createElement("div");
+  backdrop.id = "cr-member-waiver-modal";
+  backdrop.className = "cr-modal-backdrop";
+
+  let waiverAccepted = false;
+  let busy = false;
+  let error = "";
+
+  const closeModal = () => backdrop.remove();
+  backdrop.addEventListener("click", (e) => {
+    if (e.target === backdrop && !busy) closeModal();
+  });
+
+  const waiverTextToShow =
+    ev.guestWaiverText?.trim() ||
+    (!ev.guestWaiverFileUrl ? defaultWaiverText : "");
+
+  const render = () => {
+    const submitLabel =
+      ev.priceCents > 0
+        ? `Agree & Pay (${formatPrice(ev.priceCents)})`
+        : ev.spotsRemaining === 0
+          ? "Agree & Join Waitlist"
+          : "Agree & Register";
+
+    backdrop.innerHTML = `
+      <div class="cr-modal" style="max-width:520px;max-height:90vh;overflow-y:auto;">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:10px;">
+          <div>
+            <h3 style="margin:0;font-size:19px;">Event Waiver Required</h3>
+            <div class="cr-muted" style="font-size:13px;margin-top:3px;">
+              ${escapeHtml(ev.title)}${ev.startsAt ? ` &middot; ${escapeHtml(formatDateTime(ev.startsAt))}` : ""}
+            </div>
+          </div>
+          <button type="button" data-close style="background:none;border:none;font-size:20px;cursor:pointer;color:#64748b;">&times;</button>
+        </div>
+
+        <form data-member-waiver-form style="display:flex;flex-direction:column;gap:12px;">
+          <div style="padding:12px;border-radius:10px;border:1px solid var(--cr-border,#e2e8f0);background:#f8fafc;">
+            ${
+              ev.guestWaiverFileUrl
+                ? `
+              <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:${waiverTextToShow ? "8px" : "0"};">
+                <div>
+                  <a href="${escapeHtml(ev.guestWaiverFileUrl)}" target="_blank" rel="noopener noreferrer" class="cr-btn cr-btn-outline" style="padding:6px 12px;font-size:13px;">
+                    Open Waiver PDF (${escapeHtml(ev.guestWaiverFileName || "event-waiver.pdf")}) &#8599;
+                  </a>
+                </div>
+                <iframe src="${escapeHtml(ev.guestWaiverFileUrl)}" title="Event Waiver PDF" style="width:100%;height:240px;border:1px solid #cbd5e1;border-radius:8px;background:#fff;"></iframe>
+              </div>
+            `
+                : ""
+            }
+            ${
+              waiverTextToShow
+                ? `
+              <div style="max-height:180px;overflow-y:auto;padding:10px;background:#fff;border:1px solid #e2e8f0;border-radius:8px;font-size:13px;line-height:1.5;color:#334155;white-space:pre-line;">${escapeHtml(waiverTextToShow)}</div>
+            `
+                : ""
+            }
+            <label style="display:flex;align-items:flex-start;gap:8px;margin-top:10px;font-size:13px;cursor:pointer;">
+              <input type="checkbox" name="waiverAccepted" ${waiverAccepted ? "checked" : ""} required style="margin-top:2px;" />
+              <span>I have read and agree to the event waiver for <strong>${escapeHtml(ev.title)}</strong>.</span>
+            </label>
+          </div>
+
+          ${error ? `<div style="color:#b91c1c;font-size:13px;padding:8px 10px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;">${escapeHtml(error)}</div>` : ""}
+
+          <div style="display:flex;gap:8px;justify-content:flex-end;">
+            <button type="button" class="cr-btn cr-btn-outline" data-close ${busy ? "disabled" : ""}>Cancel</button>
+            <button type="submit" class="cr-btn" ${busy ? "disabled" : ""}>
+              ${busy ? "Registering..." : submitLabel}
+            </button>
+          </div>
+        </form>
+      </div>
+    `;
+
+    backdrop.querySelectorAll("[data-close]").forEach((el) => {
+      el.addEventListener("click", () => {
+        if (!busy) closeModal();
+      });
+    });
+
+    backdrop.querySelector<HTMLFormElement>("[data-member-waiver-form]")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.currentTarget as HTMLFormElement);
+      waiverAccepted = fd.get("waiverAccepted") === "on";
+      if (!waiverAccepted) {
+        error = "Please agree to the event waiver before registering.";
+        render();
+        return;
+      }
+      busy = true;
+      error = "";
+      render();
+      try {
+        await onAccept();
+        closeModal();
       } catch (err) {
         busy = false;
         error = (err as Error).message;
@@ -1359,6 +1482,23 @@ class CrCalendarElement extends HTMLElement {
   }
 
   private async handleRegister(eventId: string, btn: HTMLButtonElement) {
+    const targetEv = this.allEvents.find((e) => e.id === eventId);
+    if (targetEv?.requireEventWaiver) {
+      const settings = await defaultClient.getSettings().catch(() => null);
+      const fallbackWaiver =
+        settings?.waiverText ??
+        "I accept the club liability waiver and release of claims for this event.";
+      openMemberWaiverModal(targetEv, fallbackWaiver, async () => {
+        const res = await defaultClient.registerEvent(eventId, { waiverAccepted: true });
+        if (res.requiresPayment && res.checkoutUrl) {
+          window.location.href = toSafeCheckoutTarget(res.checkoutUrl);
+          return;
+        }
+        await this.loadData();
+      });
+      return;
+    }
+
     btn.disabled = true;
     btn.textContent = "Registering...";
     try {
@@ -1446,6 +1586,7 @@ class CrCalendarElement extends HTMLElement {
               <span class="cr-badge ${categoryClass(ev.category)}" ${this.getCategoryBadgeStyle(ev.category)}>${escapeHtml(ev.category)}</span>
               <span class="cr-badge ${ev.priceCents > 0 ? "cr-badge-paid" : "cr-badge-active"}">${formatPrice(ev.priceCents)}</span>
               ${!ev.membershipRequired ? `<span class="cr-badge" style="background:#e0f2fe;color:#0369a1;">Open to Guests</span>` : ""}
+              ${ev.requireEventWaiver ? `<span class="cr-badge" style="background:#fef3c7;color:#92400e;">Waiver Required</span>` : ""}
             </div>
             <h3 style="margin:0;font-size:18px;">${escapeHtml(ev.title)}</h3>
           </div>

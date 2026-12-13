@@ -3122,5 +3122,59 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
     expect(samRow!.status).toBe("confirmed");
     expect(samRow!.paymentStatus).toBe("paid");
     expect(samRow!.hasWaiver).toBe(true);
+
+    // 8. Special members-only event with requireEventWaiver: true requires member waiver acceptance
+    const member = await signInAs("maya.chen@example.com");
+    const specialEvRes = await inject({
+      method: "POST",
+      url: "/api/v1/events",
+      headers: { cookie: admin.cookie },
+      payload: {
+        title: "Bay Open-Water Swim Clinic",
+        category: "swim",
+        location: "Aquatic Park Cove",
+        startsAt,
+        endsAt,
+        capacity: 15,
+        priceCents: 0,
+        membershipRequired: true,
+        requireEventWaiver: true,
+        guestWaiverText: "I acknowledge cold open-water swim risks and agree to wear a bright swim cap.",
+      },
+    });
+    expect(specialEvRes.statusCode).toBe(201);
+    const specialEv = specialEvRes.json().event;
+    expect(specialEv.requireEventWaiver).toBe(true);
+
+    // Member registration rejected without waiverAccepted: true
+    const missingMemberWaiver = await inject({
+      method: "POST",
+      url: `/api/v1/events/${specialEv.id}/register`,
+      headers: { cookie: member.cookie },
+      payload: {},
+    });
+    expect(missingMemberWaiver.statusCode).toBe(400);
+    expect(missingMemberWaiver.json().code).toBe("EVENT_WAIVER_REQUIRED");
+
+    // Member registration succeeds with waiverAccepted: true and shows hasWaiver: true on Coach Deck
+    const acceptedMemberWaiver = await inject({
+      method: "POST",
+      url: `/api/v1/events/${specialEv.id}/register`,
+      headers: { cookie: member.cookie },
+      payload: { waiverAccepted: true },
+    });
+    expect(acceptedMemberWaiver.statusCode).toBe(201);
+    expect(acceptedMemberWaiver.json().registration.guestWaiverSigned).toBe(true);
+
+    const specialRoster = await inject({
+      method: "GET",
+      url: `/api/v1/events/${specialEv.id}/roster`,
+      headers: { cookie: coach.cookie },
+    });
+    const mayaRow = (specialRoster.json().roster as Array<{ email: string; hasWaiver: boolean }>).find(
+      (r) => r.email === "maya.chen@example.com",
+    );
+    expect(mayaRow).toBeTruthy();
+    expect(mayaRow!.hasWaiver).toBe(true);
   });
 });

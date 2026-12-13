@@ -36,6 +36,7 @@ export interface SessionEvent {
   capacity: number | null;
   priceCents: number;
   membershipRequired: boolean;
+  requireEventWaiver?: boolean;
   guestsAllowed?: boolean;
   hasCustomWaiver?: boolean;
   guestWaiverText?: string | null;

@@ -271,6 +271,7 @@ export function buildOpenApiSpec(config: AppConfig, version = "0.3.1") {
         capacity: { type: ["integer", "null"] },
         priceCents: { type: "integer" },
         membershipRequired: { type: "boolean" },
+        requireEventWaiver: { type: "boolean" },
         guestsAllowed: { type: "boolean" },
         hasCustomWaiver: { type: "boolean" },
         guestWaiverText: { type: ["string", "null"] },
@@ -1107,9 +1108,20 @@ export function buildOpenApiSpec(config: AppConfig, version = "0.3.1") {
       "/api/v1/events/{id}/register": {
         post: {
           tags: ["events"],
-          summary: "Register for a session (instant free or Stripe/mock checkout)",
+          summary: "Register for a session (instant free or Stripe/mock checkout; requires waiverAccepted: true when requireEventWaiver is enabled)",
           security: AUTH_SECURITY,
           parameters: [pathParam("id", "Event ID")],
+          requestBody: jsonBody(
+            {
+              type: "object",
+              properties: {
+                waiverAccepted: { type: "boolean" },
+                successUrl: { type: "string", format: "uri" },
+                cancelUrl: { type: "string", format: "uri" },
+              },
+            },
+            false,
+          ),
           responses: { "201": jsonResponse("Registration created or checkoutUrl returned"), ...standardErrorResponses(true) },
         },
         delete: {

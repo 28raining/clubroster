@@ -142,6 +142,7 @@ export const events = sqliteTable(
     capacity: integer("capacity"),
     priceCents: integer("price_cents").notNull().default(0),
     membershipRequired: integer("membership_required", { mode: "boolean" }).notNull().default(true),
+    requireEventWaiver: integer("require_event_waiver", { mode: "boolean" }).notNull().default(false),
     guestWaiverText: text("guest_waiver_text"),
     guestWaiverFileName: text("guest_waiver_file_name"),
     guestWaiverFileData: text("guest_waiver_file_data"),

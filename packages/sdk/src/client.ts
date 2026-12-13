@@ -34,6 +34,7 @@ export interface ClubEvent {
   capacity: number | null;
   priceCents: number;
   membershipRequired: boolean;
+  requireEventWaiver?: boolean;
   guestsAllowed?: boolean;
   hasCustomWaiver?: boolean;
   guestWaiverText?: string | null;
@@ -387,7 +388,7 @@ export class ClubRosterClient {
     });
   }
 
-  async registerEvent(eventId: string) {
+  async registerEvent(eventId: string, opts?: { waiverAccepted?: boolean }) {
     return this.request<{
       ok: boolean;
       requiresPayment?: boolean;
@@ -396,6 +397,7 @@ export class ClubRosterClient {
     }>(`/api/v1/events/${eventId}/register`, {
       method: "POST",
       body: JSON.stringify({
+        ...(opts?.waiverAccepted ? { waiverAccepted: true } : {}),
         successUrl: `${window.location.origin}${window.location.pathname}?registered=${eventId}`,
         cancelUrl: `${window.location.origin}${window.location.pathname}`,
       }),

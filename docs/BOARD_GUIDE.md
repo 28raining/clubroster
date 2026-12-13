@@ -26,7 +26,7 @@ In the **Sessions & Calendar** tab:
 - Click the **Edit** icon on any event to update its title, category, location, date/time, capacity, price, membership requirement, description, or weekly workout notes (and optionally post it straight to Slack; coaches can also update workouts from `/coach`).
 - Cancel a single session or cancel all future sessions in a series in one click.
 - Set optional capacity limits — free sessions automatically open a waitlist when full and promote the next waitlisted athlete if someone unregisters.
-- All events are **members-only** by default (hiding times, locations, and rosters from signed-out visitors), or check **Allow non-member guests to register & sign a waiver** when creating/editing an event and optionally upload a custom PDF/text waiver so non-members can self-register, sign the waiver, and appear right on the Coach Deck roster with a **Waiver** badge.
+- All events are **members-only** by default (hiding times, locations, and rosters from signed-out visitors), or check **Allow non-member guests to register & sign a waiver** for open events and/or **Require all attendees (including club members) to sign an event-specific waiver** for special events. You can upload a PDF or text waiver (displayed inline right on the website) so attendees sign digitally before registering and appear on `/coach` with a **Waiver** badge.
 
 ## 4. Managing Membership Tiers & Mailing Lists
 In the **Tiers & Lists** tab:

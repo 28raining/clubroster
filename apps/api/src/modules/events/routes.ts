@@ -221,6 +221,7 @@ export function registerEventRoutes(
         capacity: events.capacity,
         priceCents: events.priceCents,
         membershipRequired: events.membershipRequired,
+        requireEventWaiver: events.requireEventWaiver,
         guestWaiverText: events.guestWaiverText,
         guestWaiverFileName: events.guestWaiverFileName,
         hasGuestWaiverFile: sql<number>`case when ${events.guestWaiverFileData} is not null and length(${events.guestWaiverFileData}) > 0 then 1 else 0 end`,
@@ -297,6 +298,7 @@ export function registerEventRoutes(
           capacity: showRoster ? ev.capacity : null,
           priceCents: ev.priceCents,
           membershipRequired: ev.membershipRequired,
+          requireEventWaiver: Boolean(ev.requireEventWaiver),
           guestsAllowed,
           hasCustomWaiver,
           guestWaiverText: null,
@@ -326,6 +328,7 @@ export function registerEventRoutes(
         capacity: ev.capacity,
         priceCents: ev.priceCents,
         membershipRequired: ev.membershipRequired,
+        requireEventWaiver: Boolean(ev.requireEventWaiver),
         guestsAllowed,
         hasCustomWaiver,
         guestWaiverText: ev.guestWaiverText ?? null,
@@ -546,6 +549,7 @@ export function registerEventRoutes(
         capacity: data.capacity ?? null,
         priceCents: data.priceCents,
         membershipRequired: data.membershipRequired,
+        requireEventWaiver: data.requireEventWaiver,
         guestWaiverText,
         guestWaiverFileName,
         guestWaiverFileData,
@@ -566,6 +570,7 @@ export function registerEventRoutes(
         title: created.title,
         priceCents: created.priceCents,
         membershipRequired: created.membershipRequired,
+        requireEventWaiver: created.requireEventWaiver,
         hasCustomWaiver: Boolean(guestWaiverText || guestWaiverFileData),
         count: createdRows.length,
         seriesId,
@@ -626,6 +631,7 @@ export function registerEventRoutes(
       "capacity",
       "priceCents",
       "membershipRequired",
+      "requireEventWaiver",
       "guestWaiverText",
       "guestWaiverFileName",
       "guestWaiverFileData",
@@ -658,6 +664,7 @@ export function registerEventRoutes(
     if (data.capacity !== undefined) patch.capacity = data.capacity;
     if (data.priceCents !== undefined) patch.priceCents = data.priceCents;
     if (data.membershipRequired !== undefined) patch.membershipRequired = data.membershipRequired;
+    if (data.requireEventWaiver !== undefined) patch.requireEventWaiver = data.requireEventWaiver;
     if (data.guestWaiverText !== undefined) {
       patch.guestWaiverText = data.guestWaiverText?.trim() || null;
     }
@@ -821,6 +828,22 @@ export function registerEventRoutes(
       );
     }
 
+    const body = await readJsonBody<{
+      successUrl?: string;
+      cancelUrl?: string;
+      waiverAccepted?: boolean;
+    }>(c);
+
+    if (ev.requireEventWaiver && body.waiverAccepted !== true) {
+      return c.json(
+        {
+          error: "You must read and accept this event's waiver before registering.",
+          code: "EVENT_WAIVER_REQUIRED",
+        },
+        400,
+      );
+    }
+
     const [existing] = await db
       .select()
       .from(eventRegistrations)
@@ -845,6 +868,14 @@ export function registerEventRoutes(
       );
     const confirmedCount = Number(countRow?.count ?? 0);
     const isFull = ev.capacity != null && confirmedCount >= ev.capacity;
+    const now = new Date();
+    const waiverFields = ev.requireEventWaiver
+      ? {
+          guestWaiverSigned: true,
+          guestWaiverAcceptedAt: now,
+          guestWaiverIp: getClientIp(c),
+        }
+      : {};
 
     if (ev.priceCents > 0) {
       if (isFull) {
@@ -852,7 +883,6 @@ export function registerEventRoutes(
       }
 
       const [userRow] = await db.select().from(users).where(eq(users.id, actor.userId)).limit(1);
-      const body = await readJsonBody<{ successUrl?: string; cancelUrl?: string }>(c);
       const successUrl = body.successUrl ?? `${config.APP_URL}/calendar.html?registered=${ev.id}`;
       const cancelUrl = body.cancelUrl ?? `${config.APP_URL}/calendar.html`;
 
@@ -866,6 +896,7 @@ export function registerEventRoutes(
               userId: actor.userId,
               status: "pending_payment",
               paymentStatus: "pending",
+              ...waiverFields,
             })
             .returning()
         )[0];
@@ -887,7 +918,11 @@ export function registerEventRoutes(
 
       await db
         .update(eventRegistrations)
-        .set({ stripeCheckoutSessionId: checkout.sessionId, updatedAt: new Date() })
+        .set({
+          stripeCheckoutSessionId: checkout.sessionId,
+          ...waiverFields,
+          updatedAt: now,
+        })
         .where(eq(eventRegistrations.id, reg.id));
 
       await db.insert(transactions).values({
@@ -906,7 +941,7 @@ export function registerEventRoutes(
           requiresPayment: true,
           checkoutUrl: checkout.checkoutUrl,
           checkoutMode: checkout.mode,
-          registration: { ...reg, stripeCheckoutSessionId: checkout.sessionId },
+          registration: { ...reg, ...waiverFields, stripeCheckoutSessionId: checkout.sessionId },
         },
         202,
       );
@@ -920,6 +955,7 @@ export function registerEventRoutes(
         userId: actor.userId,
         status: nextStatus,
         paymentStatus: "free",
+        ...waiverFields,
       })
       .returning();
 
@@ -1223,7 +1259,7 @@ export function registerEventRoutes(
         email: isGuest ? r.guestEmail : r.email,
         isGuest,
         membershipStatus: isGuest ? "guest" : (r.membershipStatus ?? "pending"),
-        hasWaiver: isGuest ? r.guestWaiverSigned : Number(r.waiverCount) > 0,
+        hasWaiver: isGuest || ev.requireEventWaiver ? r.guestWaiverSigned : Number(r.waiverCount) > 0,
         status: r.status,
         paymentStatus: r.paymentStatus,
         checkedIn: Boolean(r.checkedInAt),

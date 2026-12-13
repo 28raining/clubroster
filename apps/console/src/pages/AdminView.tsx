@@ -596,6 +596,7 @@ export function AdminView() {
   const [evDesc, setEvDesc] = useState("");
   const [evWorkout, setEvWorkout] = useState("");
   const [evAllowGuests, setEvAllowGuests] = useState(false);
+  const [evRequireWaiver, setEvRequireWaiver] = useState(false);
   const [evGuestWaiverText, setEvGuestWaiverText] = useState("");
   const [evGuestWaiverFileName, setEvGuestWaiverFileName] = useState<string | null>(null);
   const [evGuestWaiverFileData, setEvGuestWaiverFileData] = useState<string | null>(null);
@@ -613,6 +614,7 @@ export function AdminView() {
   const [editEvCap, setEditEvCap] = useState("");
   const [editEvPrice, setEditEvPrice] = useState("0");
   const [editEvMembershipRequired, setEditEvMembershipRequired] = useState(true);
+  const [editEvRequireWaiver, setEditEvRequireWaiver] = useState(false);
   const [editEvWaiverText, setEditEvWaiverText] = useState("");
   const [editEvWaiverFileName, setEditEvWaiverFileName] = useState<string | null>(null);
   const [editEvWaiverFileUrl, setEditEvWaiverFileUrl] = useState<string | null>(null);
@@ -981,10 +983,11 @@ export function AdminView() {
             capacity: evCap ? Number(evCap) : null,
             priceCents: Math.round(Number(evPrice || 0) * 100),
             membershipRequired: !evAllowGuests,
-            ...(evAllowGuests && evGuestWaiverText.trim()
+            requireEventWaiver: evRequireWaiver,
+            ...((evAllowGuests || evRequireWaiver) && evGuestWaiverText.trim()
               ? { guestWaiverText: evGuestWaiverText.trim() }
               : {}),
-            ...(evAllowGuests && evGuestWaiverFileData
+            ...((evAllowGuests || evRequireWaiver) && evGuestWaiverFileData
               ? {
                   guestWaiverFileName: evGuestWaiverFileName,
                   guestWaiverFileData: evGuestWaiverFileData,
@@ -1000,6 +1003,7 @@ export function AdminView() {
         setEvDesc("");
         setEvWorkout("");
         setEvAllowGuests(false);
+        setEvRequireWaiver(false);
         setEvGuestWaiverText("");
         setEvGuestWaiverFileName(null);
         setEvGuestWaiverFileData(null);
@@ -1027,6 +1031,7 @@ export function AdminView() {
     setEditEvCap(ev.capacity != null ? String(ev.capacity) : "");
     setEditEvPrice(ev.priceCents ? (ev.priceCents / 100).toFixed(2).replace(/\.00$/, "") : "0");
     setEditEvMembershipRequired(Boolean(ev.membershipRequired));
+    setEditEvRequireWaiver(Boolean(ev.requireEventWaiver));
     setEditEvWaiverText(ev.guestWaiverText ?? "");
     setEditEvWaiverFileName(ev.guestWaiverFileName ?? null);
     setEditEvWaiverFileUrl(ev.guestWaiverFileUrl ?? null);
@@ -1073,6 +1078,7 @@ export function AdminView() {
           capacity: parsedCap,
           priceCents: parsedPriceCents,
           membershipRequired: editEvMembershipRequired,
+          requireEventWaiver: editEvRequireWaiver,
           guestWaiverText: editEvWaiverText.trim() || null,
           ...(editEvWaiverFileData !== undefined
             ? {
@@ -1938,7 +1944,15 @@ export function AdminView() {
                 />
                 Allow non-member guests to register &amp; sign a waiver
               </label>
-              {evAllowGuests && (
+              <label style={{ display: "inline-flex", gap: 8, alignItems: "center", fontSize: 14, fontWeight: 600, cursor: "pointer" }}>
+                <input
+                  type="checkbox"
+                  checked={evRequireWaiver}
+                  onChange={(e) => setEvRequireWaiver(e.target.checked)}
+                />
+                Require all attendees (including club members) to sign an event-specific waiver
+              </label>
+              {(evAllowGuests || evRequireWaiver) && (
                 <div className="grid" style={{ gap: 8 }}>
                   <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
                     <label className="btn btn-outline" style={{ padding: "6px 12px", fontSize: 13 }}>
@@ -1990,7 +2004,7 @@ export function AdminView() {
                   <textarea
                     className="textarea"
                     rows={3}
-                    placeholder="Optional event-specific waiver text (shown to guests before registering; falls back to your club waiver if left blank)"
+                    placeholder="Optional event-specific waiver text (shown on the website before registering; falls back to your club waiver if left blank)"
                     value={evGuestWaiverText}
                     onChange={(e) => setEvGuestWaiverText(e.target.value)}
                   />
@@ -2038,7 +2052,11 @@ export function AdminView() {
                     <td>
                       <strong>{ev.title}</strong>
                       {!ev.membershipRequired && <span className="badge badge-blue" style={{ marginLeft: 6 }}>Guests OK</span>}
-                      {ev.hasCustomWaiver && <span className="badge badge-amber" style={{ marginLeft: 6 }}>Custom Waiver</span>}
+                      {ev.requireEventWaiver ? (
+                        <span className="badge badge-amber" style={{ marginLeft: 6 }}>Waiver Required</span>
+                      ) : ev.hasCustomWaiver ? (
+                        <span className="badge badge-amber" style={{ marginLeft: 6 }}>Custom Waiver</span>
+                      ) : null}
                       {ev.seriesId && <span className="badge badge-blue" style={{ marginLeft: 6 }}>Series</span>}
                       {ev.workoutNotes?.trim() && <span className="badge badge-green" style={{ marginLeft: 6 }}>Workout</span>}
                       {ev.slackPostedAt && <span className="badge badge-slate" style={{ marginLeft: 6 }}>Slack</span>}
@@ -4180,7 +4198,15 @@ export function AdminView() {
                   />
                   Allow non-member guests to register &amp; sign a waiver
                 </label>
-                {!editEvMembershipRequired && (
+                <label style={{ display: "inline-flex", alignItems: "center", gap: 8, fontSize: 13, fontWeight: 600, cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={editEvRequireWaiver}
+                    onChange={(e) => setEditEvRequireWaiver(e.target.checked)}
+                  />
+                  Require all attendees (including club members) to sign an event-specific waiver
+                </label>
+                {(!editEvMembershipRequired || editEvRequireWaiver) && (
                   <div className="grid" style={{ gap: 8 }}>
                     <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
                       <label className="btn btn-outline" style={{ padding: "5px 10px", fontSize: 12 }}>
