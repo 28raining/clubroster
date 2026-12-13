@@ -344,10 +344,23 @@ export const AdminSoftDeleteMembersSchema = z
 export const AdminRestoreMembersSchema = AdminSoftDeleteMembersSchema;
 
 export const AdminPatchMemberSchema = z.object({
+  email: z.string().trim().toLowerCase().email().optional(),
+  firstName: z.string().trim().min(1).max(80).optional(),
+  lastName: z.string().trim().min(1).max(80).optional(),
+  phone: z
+    .preprocess((v) => (typeof v === "string" && v.trim() === "" ? null : v), z.string().trim().max(40).nullable())
+    .optional(),
   role: UserRoleSchema.optional(),
   status: MembershipStatusSchema.optional(),
+  memberTypeSlug: z
+    .preprocess((v) => (typeof v === "string" && v.trim() === "" ? null : v), z.string().trim().min(1).nullable())
+    .optional(),
+  startsAt: z.preprocess(coerceOptionalNullableDatetime, z.string().datetime().nullable()).optional(),
   expiresAt: z.preprocess(coerceOptionalNullableDatetime, z.string().datetime().nullable()).optional(),
+  directoryOptIn: z.boolean().optional(),
   emailBounced: z.boolean().optional(),
+  customFields: CustomFieldsSchema.optional(),
+  clubRoles: z.array(z.string().trim().toLowerCase().min(1).max(48)).max(20).optional(),
 });
 
 export const AcceptWaiverSchema = z.object({

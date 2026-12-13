@@ -2806,5 +2806,53 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
     });
     expect(coachListRes.statusCode).toBe(200);
     expect(coachListRes.json().result.isError).toBe(true);
+
+    // 5. Expanded PATCH /api/v1/admin/members/:id edits profile, email, phone, tier, dates, custom fields, and club roles
+    const targetUser = insertedUsers.find((u) => u.email === "batch.athlete.2@example.com")!;
+    const patchRes = await inject({
+      method: "PATCH",
+      url: `/api/v1/admin/members/${targetUser.id}`,
+      headers: { cookie: admin.cookie },
+      payload: {
+        firstName: "Edited",
+        lastName: "Athlete",
+        email: "edited.athlete@example.com",
+        phone: "555-0199",
+        status: "active",
+        memberTypeSlug: "individual",
+        startsAt: "2026-02-01",
+        expiresAt: "2027-02-01",
+        directoryOptIn: false,
+        emailBounced: false,
+        clubRoles: ["president"],
+        customFields: { lane: 3, shirtSize: "M" },
+      },
+    });
+    expect(patchRes.statusCode).toBe(200);
+
+    // Duplicate email rejected with 409
+    const dupPatchRes = await inject({
+      method: "PATCH",
+      url: `/api/v1/admin/members/${targetUser.id}`,
+      headers: { cookie: admin.cookie },
+      payload: { email: "admin@thedemoclub.org" },
+    });
+    expect(dupPatchRes.statusCode).toBe(409);
+
+    const verifyEdited = await inject({
+      method: "GET",
+      url: "/api/v1/admin/members?q=edited.athlete@example.com",
+      headers: { cookie: admin.cookie },
+    });
+    expect(verifyEdited.statusCode).toBe(200);
+    const edited = verifyEdited.json().members[0];
+    expect(edited.firstName).toBe("Edited");
+    expect(edited.lastName).toBe("Athlete");
+    expect(edited.email).toBe("edited.athlete@example.com");
+    expect(edited.phone).toBe("555-0199");
+    expect(edited.memberTypeSlug).toBe("individual");
+    expect(edited.directoryOptIn).toBe(false);
+    expect(edited.customFields.shirtSize).toBe("M");
+    expect(edited.clubRoles.some((r: { slug: string }) => r.slug === "president")).toBe(true);
   });
 });

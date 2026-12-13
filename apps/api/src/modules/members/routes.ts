@@ -1,7 +1,9 @@
 import type { Hono } from "hono";
 import { and, asc, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import type { BatchItem } from "drizzle-orm/batch";
 import {
   AcceptWaiverSchema,
+  AdminPatchMemberSchema,
   CreateClubRoleSchema,
   CreateMemberTypeSchema,
   UpdateClubRoleSchema,
@@ -343,12 +345,12 @@ export function registerMemberRoutes(app: Hono<AppEnv>, deps: { db: Database }) 
     const { actor } = auth;
 
     const id = c.req.param("id");
-    const body = await readJsonBody<{
-      role?: "member" | "coach" | "admin";
-      status?: "active" | "pending" | "expired" | "canceled";
-      expiresAt?: string | null;
-      emailBounced?: boolean;
-    }>(c);
+    const rawBody = await readJsonBody(c);
+    const parsed = AdminPatchMemberSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return c.json({ error: "Invalid member update payload", details: parsed.error.flatten() }, 400);
+    }
+    const body = parsed.data;
 
     const [existing] = await db.select().from(users).where(eq(users.id, id)).limit(1);
     if (!existing) return c.json({ error: "Member not found" }, 404);
@@ -366,45 +368,142 @@ export function registerMemberRoutes(app: Hono<AppEnv>, deps: { db: Database }) 
       }
     }
 
-    if (body.role || body.emailBounced !== undefined) {
-      await db
-        .update(users)
-        .set({
-          role: body.role ?? existing.role,
-          emailBounced: body.emailBounced ?? existing.emailBounced,
-          updatedAt: new Date(),
-        })
-        .where(eq(users.id, id));
+    if (body.email && body.email !== existing.email.toLowerCase()) {
+      const [conflict] = await db
+        .select({ id: users.id })
+        .from(users)
+        .where(eq(users.email, body.email))
+        .limit(1);
+      if (conflict && conflict.id !== id) {
+        return c.json({ error: "Another member already uses that email address." }, 409);
+      }
     }
 
-    if (body.status || body.expiresAt !== undefined) {
-      await db
-        .insert(memberships)
-        .values({
-          userId: id,
-          status: body.status ?? "active",
-          startsAt: new Date(),
-          expiresAt: body.expiresAt ? new Date(body.expiresAt) : null,
-        })
-        .onConflictDoUpdate({
-          target: memberships.userId,
-          set: {
-            ...(body.status ? { status: body.status } : {}),
-            ...(body.expiresAt !== undefined
-              ? { expiresAt: body.expiresAt ? new Date(body.expiresAt) : null }
+    let resolvedMemberTypeId: string | null | undefined = undefined;
+    if (body.memberTypeSlug !== undefined) {
+      if (body.memberTypeSlug === null) {
+        resolvedMemberTypeId = null;
+      } else {
+        const [mt] = await db
+          .select({ id: memberTypes.id })
+          .from(memberTypes)
+          .where(eq(memberTypes.slug, body.memberTypeSlug))
+          .limit(1);
+        resolvedMemberTypeId = mt?.id ?? null;
+      }
+    }
+
+    let matchedClubRoleIds: string[] | undefined = undefined;
+    if (body.clubRoles !== undefined) {
+      const allRoles = await db.select({ id: clubRoles.id, slug: clubRoles.slug }).from(clubRoles);
+      const rolesBySlug = new Map(allRoles.map((r) => [r.slug, r.id]));
+      matchedClubRoleIds = Array.from(
+        new Set(
+          body.clubRoles
+            .map((slug) => rolesBySlug.get(slug))
+            .filter((roleId): roleId is string => Boolean(roleId)),
+        ),
+      );
+    }
+
+    const now = new Date();
+    const statements: BatchItem<"sqlite">[] = [];
+
+    const hasUserUpdate =
+      body.email !== undefined ||
+      body.firstName !== undefined ||
+      body.lastName !== undefined ||
+      body.phone !== undefined ||
+      body.role !== undefined ||
+      body.directoryOptIn !== undefined ||
+      body.emailBounced !== undefined ||
+      body.customFields !== undefined;
+
+    if (hasUserUpdate) {
+      statements.push(
+        db
+          .update(users)
+          .set({
+            ...(body.email !== undefined ? { email: body.email } : {}),
+            ...(body.firstName !== undefined ? { firstName: body.firstName } : {}),
+            ...(body.lastName !== undefined ? { lastName: body.lastName } : {}),
+            ...(body.phone !== undefined ? { phone: body.phone } : {}),
+            ...(body.role !== undefined ? { role: body.role } : {}),
+            ...(body.directoryOptIn !== undefined ? { directoryOptIn: body.directoryOptIn } : {}),
+            ...(body.emailBounced !== undefined
+              ? {
+                  emailBounced: body.emailBounced,
+                  ...(body.emailBounced === false ? { emailBounceReason: null } : {}),
+                }
               : {}),
-            updatedAt: new Date(),
-          },
-        });
+            ...(body.customFields !== undefined
+              ? { customFields: { ...existing.customFields, ...body.customFields } }
+              : {}),
+            updatedAt: now,
+          })
+          .where(eq(users.id, id)),
+      );
     }
 
-    await logAudit(db, {
-      actorUserId: actor.userId,
-      action: "member.patched",
-      targetType: "user",
-      targetId: id,
-      metadata: body as Record<string, unknown>,
-    });
+    const hasMembershipUpdate =
+      body.status !== undefined ||
+      body.memberTypeSlug !== undefined ||
+      body.startsAt !== undefined ||
+      body.expiresAt !== undefined;
+
+    if (hasMembershipUpdate) {
+      const nextStartsAt =
+        body.startsAt !== undefined ? (body.startsAt ? new Date(body.startsAt) : null) : now;
+      const nextExpiresAt =
+        body.expiresAt !== undefined ? (body.expiresAt ? new Date(body.expiresAt) : null) : null;
+
+      statements.push(
+        db
+          .insert(memberships)
+          .values({
+            userId: id,
+            memberTypeId: resolvedMemberTypeId ?? null,
+            status: body.status ?? "active",
+            startsAt: nextStartsAt,
+            expiresAt: nextExpiresAt,
+            updatedAt: now,
+          })
+          .onConflictDoUpdate({
+            target: memberships.userId,
+            set: {
+              ...(body.status !== undefined ? { status: body.status } : {}),
+              ...(resolvedMemberTypeId !== undefined ? { memberTypeId: resolvedMemberTypeId } : {}),
+              ...(body.startsAt !== undefined ? { startsAt: nextStartsAt } : {}),
+              ...(body.expiresAt !== undefined ? { expiresAt: nextExpiresAt } : {}),
+              updatedAt: now,
+            },
+          }),
+      );
+    }
+
+    if (matchedClubRoleIds !== undefined) {
+      statements.push(db.delete(clubRoleAssignments).where(eq(clubRoleAssignments.userId, id)));
+      if (matchedClubRoleIds.length > 0) {
+        statements.push(
+          db
+            .insert(clubRoleAssignments)
+            .values(matchedClubRoleIds.map((roleId) => ({ roleId, userId: id })))
+            .onConflictDoNothing(),
+        );
+      }
+    }
+
+    statements.push(
+      db.insert(auditLogs).values({
+        actorUserId: actor.userId,
+        action: "member.patched",
+        targetType: "user",
+        targetId: id,
+        metadata: body as Record<string, unknown>,
+      }),
+    );
+
+    await db.batch(statements as [BatchItem<"sqlite">, ...BatchItem<"sqlite">[]]);
 
     return c.json({ ok: true });
   });

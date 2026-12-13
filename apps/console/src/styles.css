@@ -236,3 +236,40 @@ th { font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: 
   cursor: pointer;
 }
 .toolbar-btn:hover { background: #f1f5f9; }
+.btn-icon {
+  padding: 5px 8px;
+  min-width: 30px;
+  min-height: 28px;
+}
+.search-box {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 240px;
+  flex: 1 1 240px;
+  max-width: 360px;
+}
+.search-box-icon {
+  position: absolute;
+  left: 10px;
+  color: var(--muted);
+  pointer-events: none;
+  display: inline-flex;
+}
+.search-box .input {
+  padding: 7px 30px 7px 32px;
+  font-size: 13px;
+}
+.search-box-clear {
+  position: absolute;
+  right: 6px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 2px 6px;
+  font-size: 16px;
+  line-height: 1;
+  border-radius: 4px;
+}
+.search-box-clear:hover { color: var(--text); background: #f1f5f9; }

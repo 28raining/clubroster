@@ -52,11 +52,18 @@ interface AdminMember {
   email: string;
   firstName: string;
   lastName: string;
+  phone?: string | null;
   role: "member" | "coach" | "admin";
   membershipStatus: string | null;
+  memberTypeName?: string | null;
+  memberTypeSlug?: string | null;
+  startsAt?: string | null;
   expiresAt: string | null;
   deletedAt?: string | null;
+  directoryOptIn?: boolean;
   emailBounced: boolean;
+  emailBounceReason?: string | null;
+  customFields?: Record<string, string | number | boolean | null>;
   clubRoles?: Array<{ id: string; slug: string; title: string }>;
 }
 
@@ -321,6 +328,25 @@ export function AdminView() {
   const [mLast, setMLast] = useState("");
   const [mRole, setMRole] = useState("member");
   const [mStatus, setMStatus] = useState("active");
+  const [memberSearch, setMemberSearch] = useState("");
+
+  // Edit Member modal state
+  const [editingMember, setEditingMember] = useState<AdminMember | null>(null);
+  const [editFirstName, setEditFirstName] = useState("");
+  const [editLastName, setEditLastName] = useState("");
+  const [editEmail, setEditEmail] = useState("");
+  const [editPhone, setEditPhone] = useState("");
+  const [editRole, setEditRole] = useState<"member" | "coach" | "admin">("member");
+  const [editStatus, setEditStatus] = useState<"active" | "pending" | "expired" | "canceled">("active");
+  const [editMemberTypeSlug, setEditMemberTypeSlug] = useState("");
+  const [editStartsAt, setEditStartsAt] = useState("");
+  const [editExpiresAt, setEditExpiresAt] = useState("");
+  const [editDirectoryOptIn, setEditDirectoryOptIn] = useState(true);
+  const [editEmailBounced, setEditEmailBounced] = useState(false);
+  const [editClubRoleSlugs, setEditClubRoleSlugs] = useState<string[]>([]);
+  const [editCustomFields, setEditCustomFields] = useState<Record<string, string>>({});
+  const [savingMemberEdit, setSavingMemberEdit] = useState(false);
+  const [editMemberError, setEditMemberError] = useState("");
 
   // Create Event state (with optional recurrence)
   const [evTitle, setEvTitle] = useState("");
@@ -521,6 +547,82 @@ export function AdminView() {
         setError((err as Error).message);
       }
     });
+  };
+
+  const openEditMember = (m: AdminMember) => {
+    setEditingMember(m);
+    setEditFirstName(m.firstName);
+    setEditLastName(m.lastName);
+    setEditEmail(m.email);
+    setEditPhone(m.phone ?? "");
+    setEditRole(m.role);
+    const statusVal = m.membershipStatus ?? "pending";
+    setEditStatus(
+      statusVal === "active" || statusVal === "pending" || statusVal === "expired" || statusVal === "canceled"
+        ? statusVal
+        : "pending",
+    );
+    setEditMemberTypeSlug(m.memberTypeSlug ?? "");
+    setEditStartsAt(m.startsAt ? m.startsAt.slice(0, 10) : "");
+    setEditExpiresAt(m.expiresAt ? m.expiresAt.slice(0, 10) : "");
+    setEditDirectoryOptIn(m.directoryOptIn ?? true);
+    setEditEmailBounced(Boolean(m.emailBounced));
+    setEditClubRoleSlugs((m.clubRoles ?? []).map((r) => r.slug));
+    const cf: Record<string, string> = {};
+    for (const field of settings.customProfileFields) {
+      const existingVal = m.customFields?.[field.key];
+      cf[field.key] = existingVal == null ? "" : String(existingVal);
+    }
+    if (m.customFields) {
+      for (const [k, v] of Object.entries(m.customFields)) {
+        if (!(k in cf)) {
+          cf[k] = v == null ? "" : String(v);
+        }
+      }
+    }
+    setEditCustomFields(cf);
+    setEditMemberError("");
+  };
+
+  const handleSaveMemberEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingMember || savingMemberEdit) return;
+    setSavingMemberEdit(true);
+    setEditMemberError("");
+    try {
+      const customFieldPayload: Record<string, string | null> = {};
+      for (const [k, v] of Object.entries(editCustomFields)) {
+        const trimmed = v.trim();
+        customFieldPayload[k] = trimmed === "" ? null : trimmed;
+      }
+      await apiFetch(`/api/v1/admin/members/${editingMember.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          firstName: editFirstName.trim(),
+          lastName: editLastName.trim(),
+          email: editEmail.trim().toLowerCase(),
+          phone: editPhone.trim() || null,
+          role: editRole,
+          status: editStatus,
+          memberTypeSlug: editMemberTypeSlug || null,
+          startsAt: editStartsAt || null,
+          expiresAt: editExpiresAt || null,
+          directoryOptIn: editDirectoryOptIn,
+          emailBounced: editEmailBounced,
+          clubRoles: editClubRoleSlugs,
+          ...(Object.keys(customFieldPayload).length > 0 ? { customFields: customFieldPayload } : {}),
+        }),
+      });
+      const updatedLabel = `${editFirstName.trim()} ${editLastName.trim()}`;
+      setEditingMember(null);
+      setStatusMsg(`Updated ${updatedLabel}.`);
+      setError("");
+      await loadAll();
+    } catch (err) {
+      setEditMemberError((err as Error).message);
+    } finally {
+      setSavingMemberEdit(false);
+    }
   };
 
   const handleCreateClubRole = async (e: React.FormEvent) => {
@@ -1093,138 +1195,207 @@ export function AdminView() {
                   </button>
                 ))}
               </div>
-              {memberStatusFilter === "deleted" && (
-                <div className="muted" style={{ fontSize: 12 }}>
-                  Deleted members cannot sign in or receive club emails, and can be restored anytime.
-                </div>
-              )}
+              <div className="search-box">
+                <span className="search-box-icon" aria-hidden="true">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <circle cx="11" cy="11" r="8" />
+                    <path d="m21 21-4.3-4.3" />
+                  </svg>
+                </span>
+                <input
+                  type="search"
+                  className="input"
+                  placeholder="Search name, email, phone, or role..."
+                  aria-label="Search members"
+                  value={memberSearch}
+                  onChange={(e) => setMemberSearch(e.target.value)}
+                />
+                {memberSearch && (
+                  <button
+                    type="button"
+                    className="search-box-clear"
+                    aria-label="Clear search"
+                    onClick={() => setMemberSearch("")}
+                  >
+                    &times;
+                  </button>
+                )}
+              </div>
             </div>
-            <table>
-              <thead>
-                <tr>
-                  <th>Name &amp; Positions</th>
-                  <th>Email</th>
-                  <th>Access Level</th>
-                  <th>Status</th>
-                  <th>Action</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(() => {
-                  const visibleMembers =
-                    memberStatusFilter === "deleted"
-                      ? members.filter((m) => Boolean(m.deletedAt))
-                      : memberStatusFilter === "all"
-                        ? members.filter((m) => !m.deletedAt)
-                        : members.filter(
-                            (m) => !m.deletedAt && (m.membershipStatus ?? "pending") === memberStatusFilter,
-                          );
-                  if (visibleMembers.length === 0) {
-                    return (
+            {memberStatusFilter === "deleted" && (
+              <div className="muted" style={{ fontSize: 12, marginBottom: 10 }}>
+                Deleted members cannot sign in or receive club emails, and can be restored anytime.
+              </div>
+            )}
+            {(() => {
+              const statusFiltered =
+                memberStatusFilter === "deleted"
+                  ? members.filter((m) => Boolean(m.deletedAt))
+                  : memberStatusFilter === "all"
+                    ? members.filter((m) => !m.deletedAt)
+                    : members.filter(
+                        (m) => !m.deletedAt && (m.membershipStatus ?? "pending") === memberStatusFilter,
+                      );
+              const q = memberSearch.trim().toLowerCase();
+              const visibleMembers = q
+                ? statusFiltered.filter((m) => {
+                    const fullName = `${m.firstName} ${m.lastName}`.toLowerCase();
+                    if (fullName.includes(q)) return true;
+                    if (m.email.toLowerCase().includes(q)) return true;
+                    if (m.phone && m.phone.toLowerCase().includes(q)) return true;
+                    if (m.role.toLowerCase().includes(q)) return true;
+                    if (m.memberTypeName && m.memberTypeName.toLowerCase().includes(q)) return true;
+                    if (
+                      m.clubRoles &&
+                      m.clubRoles.some(
+                        (cr) => cr.title.toLowerCase().includes(q) || cr.slug.toLowerCase().includes(q),
+                      )
+                    ) {
+                      return true;
+                    }
+                    return false;
+                  })
+                : statusFiltered;
+              return (
+                <>
+                  {q && (
+                    <div className="muted" style={{ fontSize: 12, marginBottom: 8 }}>
+                      Showing {visibleMembers.length} of {statusFiltered.length}{" "}
+                      {memberStatusFilter === "all" ? "" : `${memberStatusFilter} `}members matching &ldquo;{memberSearch.trim()}&rdquo;
+                    </div>
+                  )}
+                  <table>
+                    <thead>
                       <tr>
-                        <td colSpan={5} className="muted">
-                          No {memberStatusFilter === "all" ? "" : `${memberStatusFilter} `}members found.
-                        </td>
+                        <th>Name &amp; Positions</th>
+                        <th>Email</th>
+                        <th>Access Level</th>
+                        <th>Status</th>
+                        <th>Action</th>
                       </tr>
-                    );
-                  }
-                  return visibleMembers.map((m) => {
-                    const isDeleted = Boolean(m.deletedAt);
-                    return (
-                      <tr key={m.id}>
-                        <td>
-                          <strong>{m.firstName} {m.lastName}</strong>
-                          {m.clubRoles && m.clubRoles.length > 0 && (
-                            <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 4 }}>
-                              {m.clubRoles.map((cr) => (
-                                <span key={cr.id} className="badge badge-blue">{cr.title}</span>
-                              ))}
-                            </div>
-                          )}
-                        </td>
-                        <td>
-                          {m.email}
-                          {m.emailBounced && <span className="badge badge-red" style={{ marginLeft: 6 }}>Bounced</span>}
-                        </td>
-                        <td>
-                          {isDeleted ? (
-                            <span className="badge badge-slate">{m.role}</span>
-                          ) : (
-                            <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                              <select
-                                className="select"
-                                style={{ padding: "4px 8px", fontSize: 12, width: "auto" }}
-                                value={m.role}
-                                disabled={isBusy(`member:role:${m.id}`)}
-                                aria-label={`Access level for ${m.firstName} ${m.lastName}`}
-                                onChange={(e) =>
-                                  void changeMemberAccessRole(m, e.target.value as "member" | "coach" | "admin")
-                                }
-                              >
-                                <option value="member">Member</option>
-                                <option value="coach">Coach</option>
-                                <option value="admin">Admin</option>
-                              </select>
-                              {isBusy(`member:role:${m.id}`) && <BusySpinner />}
-                            </div>
-                          )}
-                        </td>
-                        <td>
-                          {isDeleted ? (
-                            <div>
-                              <span className="badge badge-red">Deleted</span>
-                              {m.deletedAt && (
-                                <div className="muted" style={{ fontSize: 11, marginTop: 2 }}>
-                                  {new Date(m.deletedAt).toLocaleDateString()}
-                                </div>
-                              )}
-                            </div>
-                          ) : (
-                            <span className={`badge ${m.membershipStatus === "active" ? "badge-green" : "badge-slate"}`}>
-                              {m.membershipStatus ?? "pending"}
-                            </span>
-                          )}
-                        </td>
-                        <td>
-                          {isDeleted ? (
-                            <button
-                              type="button"
-                              className="btn btn-outline"
-                              style={{ padding: "5px 10px", fontSize: 12, color: "#059669" }}
-                              disabled={isBusy(`member:restore:${m.id}`)}
-                              onClick={() => void restoreMember(m)}
-                            >
-                              {isBusy(`member:restore:${m.id}`) ? (<><BusySpinner /> Restoring...</>) : "Restore"}
-                            </button>
-                          ) : (
-                            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                              <button
-                                type="button"
-                                className="btn btn-outline"
-                                style={{ padding: "5px 10px", fontSize: 12 }}
-                                disabled={isBusy(`member:status:${m.id}`)}
-                                onClick={() => void toggleMemberStatus(m)}
-                              >
-                                {isBusy(`member:status:${m.id}`) ? (<><BusySpinner /> Updating...</>) : "Toggle Active"}
-                              </button>
-                              <button
-                                type="button"
-                                className="btn btn-outline"
-                                style={{ padding: "5px 10px", fontSize: 12, color: "#b91c1c" }}
-                                disabled={isBusy(`member:delete:${m.id}`)}
-                                onClick={() => void softDeleteMember(m)}
-                              >
-                                {isBusy(`member:delete:${m.id}`) ? (<><BusySpinner /> Deleting...</>) : "Delete"}
-                              </button>
-                            </div>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  });
-                })()}
-              </tbody>
-            </table>
+                    </thead>
+                    <tbody>
+                      {visibleMembers.length === 0 ? (
+                        <tr>
+                          <td colSpan={5} className="muted">
+                            {q
+                              ? `No ${memberStatusFilter === "all" ? "" : `${memberStatusFilter} `}members match "${memberSearch.trim()}".`
+                              : `No ${memberStatusFilter === "all" ? "" : `${memberStatusFilter} `}members found.`}
+                          </td>
+                        </tr>
+                      ) : (
+                        visibleMembers.map((m) => {
+                          const isDeleted = Boolean(m.deletedAt);
+                          return (
+                            <tr key={m.id}>
+                              <td>
+                                <strong>{m.firstName} {m.lastName}</strong>
+                                {m.clubRoles && m.clubRoles.length > 0 && (
+                                  <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 4 }}>
+                                    {m.clubRoles.map((cr) => (
+                                      <span key={cr.id} className="badge badge-blue">{cr.title}</span>
+                                    ))}
+                                  </div>
+                                )}
+                              </td>
+                              <td>
+                                {m.email}
+                                {m.emailBounced && <span className="badge badge-red" style={{ marginLeft: 6 }}>Bounced</span>}
+                              </td>
+                              <td>
+                                {isDeleted ? (
+                                  <span className="badge badge-slate">{m.role}</span>
+                                ) : (
+                                  <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                                    <select
+                                      className="select"
+                                      style={{ padding: "4px 8px", fontSize: 12, width: "auto" }}
+                                      value={m.role}
+                                      disabled={isBusy(`member:role:${m.id}`)}
+                                      aria-label={`Access level for ${m.firstName} ${m.lastName}`}
+                                      onChange={(e) =>
+                                        void changeMemberAccessRole(m, e.target.value as "member" | "coach" | "admin")
+                                      }
+                                    >
+                                      <option value="member">Member</option>
+                                      <option value="coach">Coach</option>
+                                      <option value="admin">Admin</option>
+                                    </select>
+                                    {isBusy(`member:role:${m.id}`) && <BusySpinner />}
+                                  </div>
+                                )}
+                              </td>
+                              <td>
+                                {isDeleted ? (
+                                  <div>
+                                    <span className="badge badge-red">Deleted</span>
+                                    {m.deletedAt && (
+                                      <div className="muted" style={{ fontSize: 11, marginTop: 2 }}>
+                                        {new Date(m.deletedAt).toLocaleDateString()}
+                                      </div>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <span className={`badge ${m.membershipStatus === "active" ? "badge-green" : "badge-slate"}`}>
+                                    {m.membershipStatus ?? "pending"}
+                                  </span>
+                                )}
+                              </td>
+                              <td>
+                                {isDeleted ? (
+                                  <button
+                                    type="button"
+                                    className="btn btn-outline"
+                                    style={{ padding: "5px 10px", fontSize: 12, color: "#059669" }}
+                                    disabled={isBusy(`member:restore:${m.id}`)}
+                                    onClick={() => void restoreMember(m)}
+                                  >
+                                    {isBusy(`member:restore:${m.id}`) ? (<><BusySpinner /> Restoring...</>) : "Restore"}
+                                  </button>
+                                ) : (
+                                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                                    <button
+                                      type="button"
+                                      className="btn btn-outline btn-icon"
+                                      title={`Edit ${m.firstName} ${m.lastName}`}
+                                      aria-label={`Edit ${m.firstName} ${m.lastName}`}
+                                      onClick={() => openEditMember(m)}
+                                    >
+                                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                        <path d="M12 20h9" />
+                                        <path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4Z" />
+                                      </svg>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="btn btn-outline"
+                                      style={{ padding: "5px 10px", fontSize: 12 }}
+                                      disabled={isBusy(`member:status:${m.id}`)}
+                                      onClick={() => void toggleMemberStatus(m)}
+                                    >
+                                      {isBusy(`member:status:${m.id}`) ? (<><BusySpinner /> Updating...</>) : "Toggle Active"}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="btn btn-outline"
+                                      style={{ padding: "5px 10px", fontSize: 12, color: "#b91c1c" }}
+                                      disabled={isBusy(`member:delete:${m.id}`)}
+                                      onClick={() => void softDeleteMember(m)}
+                                    >
+                                      {isBusy(`member:delete:${m.id}`) ? (<><BusySpinner /> Deleting...</>) : "Delete"}
+                                    </button>
+                                  </div>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </>
+              );
+            })()}
           </div>
         </div>
       )}
@@ -2944,6 +3115,232 @@ export function AdminView() {
           </div>
             </div>
           )}
+        </div>
+      )}
+
+      {editingMember && (
+        <div
+          className="modal-bg"
+          onClick={(e) => e.target === e.currentTarget && !savingMemberEdit && setEditingMember(null)}
+        >
+          <div className="modal-panel" style={{ maxWidth: 560 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+              <h3 style={{ margin: 0 }}>Edit Member: {editingMember.firstName} {editingMember.lastName}</h3>
+              <button
+                type="button"
+                className="btn btn-outline"
+                disabled={savingMemberEdit}
+                onClick={() => setEditingMember(null)}
+              >
+                Close
+              </button>
+            </div>
+            {editMemberError && (
+              <div className="alert-err" style={{ marginBottom: 12 }}>{editMemberError}</div>
+            )}
+            <form className="grid" onSubmit={(e) => void handleSaveMemberEdit(e)}>
+              <div style={{ display: "grid", gap: 10, gridTemplateColumns: "1fr 1fr" }}>
+                <div>
+                  <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>First Name</label>
+                  <input
+                    className="input"
+                    value={editFirstName}
+                    onChange={(e) => setEditFirstName(e.target.value)}
+                    required
+                  />
+                </div>
+                <div>
+                  <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Last Name</label>
+                  <input
+                    className="input"
+                    value={editLastName}
+                    onChange={(e) => setEditLastName(e.target.value)}
+                    required
+                  />
+                </div>
+              </div>
+
+              <div style={{ display: "grid", gap: 10, gridTemplateColumns: "1fr 1fr" }}>
+                <div>
+                  <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Email</label>
+                  <input
+                    className="input"
+                    type="email"
+                    value={editEmail}
+                    onChange={(e) => setEditEmail(e.target.value)}
+                    required
+                  />
+                </div>
+                <div>
+                  <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Phone</label>
+                  <input
+                    className="input"
+                    type="tel"
+                    placeholder="Optional"
+                    value={editPhone}
+                    onChange={(e) => setEditPhone(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              <div style={{ display: "grid", gap: 10, gridTemplateColumns: "1fr 1fr" }}>
+                <div>
+                  <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Access Level</label>
+                  <select
+                    className="select"
+                    value={editRole}
+                    onChange={(e) => setEditRole(e.target.value as "member" | "coach" | "admin")}
+                  >
+                    <option value="member">Member</option>
+                    <option value="coach">Coach</option>
+                    <option value="admin">Admin</option>
+                  </select>
+                </div>
+                <div>
+                  <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Membership Status</label>
+                  <select
+                    className="select"
+                    value={editStatus}
+                    onChange={(e) =>
+                      setEditStatus(e.target.value as "active" | "pending" | "expired" | "canceled")
+                    }
+                  >
+                    <option value="active">Active</option>
+                    <option value="pending">Pending</option>
+                    <option value="expired">Expired</option>
+                    <option value="canceled">Canceled</option>
+                  </select>
+                </div>
+              </div>
+
+              <div style={{ display: "grid", gap: 10, gridTemplateColumns: "1fr 1fr 1fr" }}>
+                <div>
+                  <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Membership Tier</label>
+                  <select
+                    className="select"
+                    value={editMemberTypeSlug}
+                    onChange={(e) => setEditMemberTypeSlug(e.target.value)}
+                  >
+                    <option value="">None</option>
+                    {memberTypes.map((mt) => (
+                      <option key={mt.id} value={mt.slug}>{mt.name}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Start Date</label>
+                  <input
+                    className="input"
+                    type="date"
+                    value={editStartsAt}
+                    onChange={(e) => setEditStartsAt(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Expires On</label>
+                  <input
+                    className="input"
+                    type="date"
+                    value={editExpiresAt}
+                    onChange={(e) => setEditExpiresAt(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              {clubRoles.length > 0 && (
+                <div>
+                  <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 6 }}>
+                    Board &amp; Club Positions
+                  </label>
+                  <div style={{ display: "flex", gap: 12, flexWrap: "wrap", fontSize: 13 }}>
+                    {clubRoles.map((cr) => {
+                      const checked = editClubRoleSlugs.includes(cr.slug);
+                      return (
+                        <label
+                          key={cr.id}
+                          style={{ display: "inline-flex", alignItems: "center", gap: 5, cursor: "pointer" }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                setEditClubRoleSlugs([...editClubRoleSlugs, cr.slug]);
+                              } else {
+                                setEditClubRoleSlugs(editClubRoleSlugs.filter((s) => s !== cr.slug));
+                              }
+                            }}
+                          />
+                          {cr.title}
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {Object.keys(editCustomFields).length > 0 && (
+                <div>
+                  <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 6 }}>
+                    Profile Fields
+                  </label>
+                  <div style={{ display: "grid", gap: 8, gridTemplateColumns: "repeat(auto-fit,minmax(180px,1fr))" }}>
+                    {Object.entries(editCustomFields).map(([key, val]) => {
+                      const def = settings.customProfileFields.find((f) => f.key === key);
+                      return (
+                        <div key={key}>
+                          <label style={{ fontSize: 12, color: "var(--muted)", display: "block", marginBottom: 2 }}>
+                            {def?.label ?? key}
+                          </label>
+                          <input
+                            className="input"
+                            placeholder={def?.placeholder ?? ""}
+                            value={val}
+                            onChange={(e) =>
+                              setEditCustomFields({ ...editCustomFields, [key]: e.target.value })
+                            }
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <div style={{ display: "flex", gap: 18, flexWrap: "wrap", fontSize: 13 }}>
+                <label style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={editDirectoryOptIn}
+                    onChange={(e) => setEditDirectoryOptIn(e.target.checked)}
+                  />
+                  Show in member directory
+                </label>
+                <label style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={editEmailBounced}
+                    onChange={(e) => setEditEmailBounced(e.target.checked)}
+                  />
+                  Email bounced (skip announcements)
+                </label>
+              </div>
+
+              <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", marginTop: 4 }}>
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  disabled={savingMemberEdit}
+                  onClick={() => setEditingMember(null)}
+                >
+                  Cancel
+                </button>
+                <button type="submit" className="btn" disabled={savingMemberEdit}>
+                  {savingMemberEdit ? (<><BusySpinner /> Saving...</>) : "Save Changes"}
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
 

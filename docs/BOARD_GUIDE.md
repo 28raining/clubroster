@@ -10,7 +10,8 @@ This guide is for club presidents, treasurers, membership directors, and board v
 
 ## 2. Managing Members, Multiple Admins & Board Positions
 In the **People** tab, you can:
-- See live counts of **Active**, **Pending**, **Expired**, and **Deleted** members (click any top summary card to jump straight to that view).
+- See live counts of **Active**, **Pending**, **Expired**, and **Deleted** members (click any top summary card to jump straight to that view) and filter or search instantly by name, email, phone, tier, or club role.
+- Click the **Edit** icon on any member to update their name, email address, phone number, access level, membership tier, start/expiry dates, board/club positions, custom profile fields, directory opt-in, or email bounce status.
 - Change any member's access level right from the table (**Member**, **Coach**, or **Admin**) — clubs can have as many **Admins** and **Coaches** as needed (ClubRoster prevents accidentally removing or deleting yourself or the last remaining admin).
 - Soft-delete inactive or duplicate members into the **Deleted** section (deleted members cannot sign in or receive club emails, and can be restored anytime from **People → Deleted** — permanent deletion is never exposed in the UI or MCP).
 - See each member's assigned board/leadership roles and click **Export CSV** anytime to download a complete backup spreadsheet of your roster (including membership tier, start date, expiry date, and club roles for clean round-trip imports).

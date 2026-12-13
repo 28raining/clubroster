@@ -828,11 +828,15 @@ export function buildOpenApiSpec(config: AppConfig, version = "0.3.1") {
       "/api/v1/admin/members/{id}": {
         patch: {
           tags: ["admin"],
-          summary: "Update member role, status, expiry, or bounce flag (admin)",
+          summary: "Edit a member's profile, email, phone, role, status, tier, dates, club roles, custom fields, or bounce flag (admin)",
           security: AUTH_SECURITY,
           parameters: [pathParam("id", "Member user ID")],
           requestBody: jsonBody("AdminPatchMemberRequest"),
-          responses: { "200": jsonResponse("Member updated"), ...standardErrorResponses(true) },
+          responses: {
+            "200": jsonResponse("Member updated"),
+            "409": jsonResponse("Email already used by another member", "ErrorResponse"),
+            ...standardErrorResponses(true),
+          },
         },
       },
       "/api/v1/admin/export/members": {
