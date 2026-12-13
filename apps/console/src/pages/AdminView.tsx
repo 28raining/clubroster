@@ -273,6 +273,166 @@ function BusySpinner() {
   return <span className="spinner" aria-hidden="true" />;
 }
 
+function MemberAssignPicker({
+  candidates,
+  roleTitle,
+  busy,
+  onAssign,
+}: {
+  candidates: AdminMember[];
+  roleTitle: string;
+  busy: boolean;
+  onAssign: (member: AdminMember) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [open, setOpen] = useState(false);
+  const [highlightIdx, setHighlightIdx] = useState(0);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handleOutside);
+    return () => document.removeEventListener("mousedown", handleOutside);
+  }, [open]);
+
+  const sortedCandidates = [...candidates].sort((a, b) => {
+    const nameCmp = `${a.firstName} ${a.lastName}`.localeCompare(`${b.firstName} ${b.lastName}`, undefined, {
+      sensitivity: "base",
+    });
+    if (nameCmp !== 0) return nameCmp;
+    return a.email.localeCompare(b.email, undefined, { sensitivity: "base" });
+  });
+
+  const q = query.trim().toLowerCase();
+  const filtered = q
+    ? sortedCandidates.filter((m) => {
+        const full = `${m.firstName} ${m.lastName}`.toLowerCase();
+        const rev = `${m.lastName}, ${m.firstName}`.toLowerCase();
+        return full.includes(q) || rev.includes(q) || m.email.toLowerCase().includes(q);
+      })
+    : sortedCandidates;
+
+  const MAX_SHOWN = 50;
+  const shown = filtered.slice(0, MAX_SHOWN);
+  const safeIdx = shown.length > 0 ? Math.min(highlightIdx, shown.length - 1) : 0;
+
+  const pickMember = (member: AdminMember) => {
+    setQuery("");
+    setOpen(false);
+    setHighlightIdx(0);
+    onAssign(member);
+  };
+
+  return (
+    <div ref={containerRef} className="member-picker">
+      <div className="search-box" style={{ maxWidth: "100%", minWidth: 0 }}>
+        <span className="search-box-icon" aria-hidden="true">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <circle cx="11" cy="11" r="8" />
+            <path d="m21 21-4.3-4.3" />
+          </svg>
+        </span>
+        <input
+          type="text"
+          className="input"
+          disabled={busy}
+          placeholder={busy ? "Assigning..." : `Search member to assign to ${roleTitle}...`}
+          aria-label={`Search member to assign to ${roleTitle}`}
+          value={query}
+          onFocus={() => setOpen(true)}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setHighlightIdx(0);
+            setOpen(true);
+          }}
+          onKeyDown={(e) => {
+            if (!open && (e.key === "ArrowDown" || e.key === "Enter")) {
+              setOpen(true);
+              return;
+            }
+            if (e.key === "ArrowDown") {
+              e.preventDefault();
+              setHighlightIdx((i) => Math.min(shown.length - 1, i + 1));
+            } else if (e.key === "ArrowUp") {
+              e.preventDefault();
+              setHighlightIdx((i) => Math.max(0, i - 1));
+            } else if (e.key === "Enter" && open && shown[safeIdx]) {
+              e.preventDefault();
+              pickMember(shown[safeIdx]);
+            } else if (e.key === "Escape") {
+              setOpen(false);
+            }
+          }}
+        />
+        {busy ? (
+          <span style={{ position: "absolute", right: 10, display: "inline-flex" }}>
+            <BusySpinner />
+          </span>
+        ) : query ? (
+          <button
+            type="button"
+            className="search-box-clear"
+            aria-label="Clear member search"
+            onClick={() => {
+              setQuery("");
+              setHighlightIdx(0);
+            }}
+          >
+            &times;
+          </button>
+        ) : null}
+      </div>
+
+      {open && !busy && (
+        <div className="member-picker-menu" role="listbox" aria-label={`Members for ${roleTitle}`}>
+          {shown.length === 0 ? (
+            <div className="muted" style={{ padding: "10px 12px", fontSize: 13 }}>
+              {sortedCandidates.length === 0
+                ? "All active members are already assigned to this role."
+                : `No members match "${query.trim()}".`}
+            </div>
+          ) : (
+            <>
+              {shown.map((m, idx) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  role="option"
+                  aria-selected={idx === safeIdx}
+                  className={`member-picker-option ${idx === safeIdx ? "highlighted" : ""}`}
+                  onMouseEnter={() => setHighlightIdx(idx)}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    pickMember(m);
+                  }}
+                >
+                  <span className="member-picker-option-meta">
+                    <span className="member-picker-option-name">
+                      {m.firstName} {m.lastName}
+                    </span>
+                    <span className="member-picker-option-email">{m.email}</span>
+                  </span>
+                  <span className="member-picker-option-action">+ Assign</span>
+                </button>
+              ))}
+              {filtered.length > MAX_SHOWN && (
+                <div className="member-picker-footer">
+                  Showing first {MAX_SHOWN} of {filtered.length} members (A&ndash;Z) — type a name or email to narrow.
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function AdminView() {
   const [tab, setTab] = useState<
     "members" | "roles" | "events" | "comms" | "tiers" | "money" | "settings"
@@ -320,7 +480,6 @@ export function AdminView() {
   const [roleOrder, setRoleOrder] = useState("10");
   const [rolePublic, setRolePublic] = useState(true);
   const [roleContact, setRoleContact] = useState(true);
-  const [assignPickByRole, setAssignPickByRole] = useState<Record<string, string>>({});
 
   // Quick Add Member state
   const [mEmail, setMEmail] = useState("");
@@ -1308,8 +1467,7 @@ export function AdminView() {
                                 ) : (
                                   <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
                                     <select
-                                      className="select"
-                                      style={{ padding: "4px 8px", fontSize: 12, width: "auto" }}
+                                      className="select select-sm"
                                       value={m.role}
                                       disabled={isBusy(`member:role:${m.id}`)}
                                       aria-label={`Access level for ${m.firstName} ${m.lastName}`}
@@ -1417,11 +1575,11 @@ export function AdminView() {
             <div style={{ display: "flex", gap: 20, flexWrap: "wrap", fontSize: 14 }}>
               <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
                 <input type="checkbox" checked={rolePublic} onChange={(e) => setRolePublic(e.target.checked)} />
-                Show on public Board / Leadership widget (<code>&lt;cr-board&gt;</code>)
+                Show on public Board &amp; Leadership directory
               </label>
               <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
                 <input type="checkbox" checked={roleContact} onChange={(e) => setRoleContact(e.target.checked)} />
-                Include in Contact Us dropdown (<code>&lt;cr-contact&gt;</code>)
+                Include in Contact Us dropdown
               </label>
             </div>
             <div>
@@ -1435,7 +1593,6 @@ export function AdminView() {
             {clubRoles.map((role) => {
               const assignedIds = new Set(role.members.map((m) => m.id));
               const unassignedMembers = members.filter((m) => !m.deletedAt && !assignedIds.has(m.id));
-              const pickedId = assignPickByRole[role.id] ?? "";
               return (
                 <div key={role.id} className="card grid" style={{ gap: 12 }}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, flexWrap: "wrap" }}>
@@ -1547,41 +1704,19 @@ export function AdminView() {
                     </div>
                   </div>
 
-                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-                    <select
-                      className="select"
-                      style={{ maxWidth: 320 }}
-                      value={pickedId}
-                      onChange={(e) =>
-                        setAssignPickByRole((prev) => ({ ...prev, [role.id]: e.target.value }))
-                      }
-                    >
-                      <option value="">Select a member to assign...</option>
-                      {unassignedMembers.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.firstName} {m.lastName} ({m.email})
-                        </option>
-                      ))}
-                    </select>
-                    <button
-                      type="button"
-                      className="btn btn-outline"
-                      disabled={!pickedId || isBusy(`role:assign:${role.id}`)}
-                      onClick={() => {
-                        if (!pickedId) return;
-                        const picked = unassignedMembers.find((m) => m.id === pickedId);
-                        setAssignPickByRole((prev) => ({ ...prev, [role.id]: "" }));
-                        void updateRoleMembers(
-                          role,
-                          [...role.members.map((m) => m.id), pickedId],
-                          `Assigned ${picked ? `${picked.firstName} ${picked.lastName}` : "member"} to ${role.title}.`,
-                          `role:assign:${role.id}`,
-                        );
-                      }}
-                    >
-                      {isBusy(`role:assign:${role.id}`) ? (<><BusySpinner /> Assigning...</>) : "Assign Member"}
-                    </button>
-                  </div>
+                  <MemberAssignPicker
+                    candidates={unassignedMembers}
+                    roleTitle={role.title}
+                    busy={isBusy(`role:assign:${role.id}`)}
+                    onAssign={(picked) =>
+                      void updateRoleMembers(
+                        role,
+                        [...role.members.map((m) => m.id), picked.id],
+                        `Assigned ${picked.firstName} ${picked.lastName} to ${role.title}.`,
+                        `role:assign:${role.id}`,
+                      )
+                    }
+                  />
                 </div>
               );
             })}
