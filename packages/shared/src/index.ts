@@ -383,6 +383,9 @@ export const CreateEventSchema = z.object({
   capacity: z.number().int().min(1).max(2000).nullable().optional(),
   priceCents: z.number().int().min(0).max(500000).default(0),
   membershipRequired: z.boolean().default(true),
+  guestWaiverText: z.string().max(20000).nullable().optional(),
+  guestWaiverFileName: z.string().trim().max(200).nullable().optional(),
+  guestWaiverFileData: z.string().max(2_200_000).nullable().optional(),
   coachId: z.string().trim().min(1).max(120).nullable().optional(),
   recurrence: EventRecurrenceSchema.optional(),
   postToSlack: z.boolean().optional(),
@@ -400,6 +403,9 @@ export const UpdateEventSchema = z.object({
   capacity: z.number().int().min(1).max(2000).nullable().optional(),
   priceCents: z.number().int().min(0).max(500000).optional(),
   membershipRequired: z.boolean().optional(),
+  guestWaiverText: z.string().max(20000).nullable().optional(),
+  guestWaiverFileName: z.string().trim().max(200).nullable().optional(),
+  guestWaiverFileData: z.string().max(2_200_000).nullable().optional(),
   coachId: z.string().trim().min(1).max(120).nullable().optional(),
   postToSlack: z.boolean().optional(),
   slackTargetId: z.string().trim().max(40).optional(),
@@ -407,6 +413,17 @@ export const UpdateEventSchema = z.object({
 
 export const PostEventToSlackSchema = z.object({
   slackTargetId: z.string().trim().max(40).optional(),
+});
+
+export const GuestEventRegistrationSchema = z.object({
+  firstName: z.string().trim().min(1).max(80),
+  lastName: z.string().trim().min(1).max(80),
+  email: z.string().trim().toLowerCase().email(),
+  phone: z.string().trim().max(40).optional(),
+  waiverAccepted: z.literal(true),
+  notes: z.string().trim().max(300).optional(),
+  successUrl: z.string().url().optional(),
+  cancelUrl: z.string().url().optional(),
 });
 
 export const CoachWalkupSchema = z

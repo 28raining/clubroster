@@ -32,6 +32,8 @@ async function probeSchemaReady(d1: D1Database, requireSeededUser: boolean): Pro
       d1.prepare("SELECT available_from FROM member_types LIMIT 1"),
       d1.prepare("SELECT id FROM club_roles LIMIT 1"),
       d1.prepare("SELECT client_id FROM oauth_clients LIMIT 1"),
+      d1.prepare("SELECT guest_waiver_file_name FROM events LIMIT 1"),
+      d1.prepare("SELECT guest_waiver_accepted_at FROM event_registrations LIMIT 1"),
     ]);
     if (requireSeededUser) {
       return Array.isArray(uRes?.results) && uRes.results.length > 0;

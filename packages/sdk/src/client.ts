@@ -34,6 +34,11 @@ export interface ClubEvent {
   capacity: number | null;
   priceCents: number;
   membershipRequired: boolean;
+  guestsAllowed?: boolean;
+  hasCustomWaiver?: boolean;
+  guestWaiverText?: string | null;
+  guestWaiverFileName?: string | null;
+  guestWaiverFileUrl?: string | null;
   seriesId?: string | null;
   slackPostedAt?: string | null;
   coachName: string | null;
@@ -391,6 +396,33 @@ export class ClubRosterClient {
     }>(`/api/v1/events/${eventId}/register`, {
       method: "POST",
       body: JSON.stringify({
+        successUrl: `${window.location.origin}${window.location.pathname}?registered=${eventId}`,
+        cancelUrl: `${window.location.origin}${window.location.pathname}`,
+      }),
+    });
+  }
+
+  async registerEventGuest(
+    eventId: string,
+    payload: {
+      firstName: string;
+      lastName: string;
+      email: string;
+      phone?: string;
+      waiverAccepted: true;
+      notes?: string;
+    },
+  ) {
+    return this.request<{
+      ok: boolean;
+      alreadyRegistered?: boolean;
+      requiresPayment?: boolean;
+      checkoutUrl?: string;
+      registration: { id: string; status: string };
+    }>(`/api/v1/events/${eventId}/register-guest`, {
+      method: "POST",
+      body: JSON.stringify({
+        ...payload,
         successUrl: `${window.location.origin}${window.location.pathname}?registered=${eventId}`,
         cancelUrl: `${window.location.origin}${window.location.pathname}`,
       }),

@@ -142,6 +142,9 @@ export const events = sqliteTable(
     capacity: integer("capacity"),
     priceCents: integer("price_cents").notNull().default(0),
     membershipRequired: integer("membership_required", { mode: "boolean" }).notNull().default(true),
+    guestWaiverText: text("guest_waiver_text"),
+    guestWaiverFileName: text("guest_waiver_file_name"),
+    guestWaiverFileData: text("guest_waiver_file_data"),
     coachId: text("coach_id").references(() => users.id, { onDelete: "set null" }),
     seriesId: text("series_id"),
     slackPostedAt: integer("slack_posted_at", { mode: "timestamp_ms" }),
@@ -169,6 +172,8 @@ export const eventRegistrations = sqliteTable(
     checkedInBy: text("checked_in_by").references(() => users.id, { onDelete: "set null" }),
     addedByCoachId: text("added_by_coach_id").references(() => users.id, { onDelete: "set null" }),
     guestWaiverSigned: integer("guest_waiver_signed", { mode: "boolean" }).notNull().default(false),
+    guestWaiverAcceptedAt: integer("guest_waiver_accepted_at", { mode: "timestamp_ms" }),
+    guestWaiverIp: text("guest_waiver_ip"),
     paymentStatus: text("payment_status").notNull().default("free"), // free | pending | paid | comped
     stripeCheckoutSessionId: text("stripe_checkout_session_id"),
     notes: text("notes"),

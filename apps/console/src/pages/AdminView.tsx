@@ -319,6 +319,38 @@ function toLocalDateTimeInput(iso: string): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+async function readEventWaiverFile(
+  file: File,
+): Promise<
+  | { kind: "pdf"; fileName: string; base64: string }
+  | { kind: "text"; fileName: string; text: string }
+  | { kind: "error"; message: string }
+> {
+  const nameLower = file.name.toLowerCase();
+  if (file.type === "application/pdf" || nameLower.endsWith(".pdf")) {
+    if (file.size > 1_572_864) {
+      return { kind: "error", message: "Waiver PDF must be 1.5 MB or smaller." };
+    }
+    const dataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result ?? ""));
+      reader.onerror = () => reject(new Error("Could not read PDF file."));
+      reader.readAsDataURL(file);
+    });
+    const commaIdx = dataUrl.indexOf(",");
+    const base64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+    return { kind: "pdf", fileName: file.name, base64 };
+  }
+  if (file.type.startsWith("text/") || nameLower.endsWith(".txt") || nameLower.endsWith(".md")) {
+    if (file.size > 200_000) {
+      return { kind: "error", message: "Text waiver file is too large (max 200 KB)." };
+    }
+    const text = await file.text();
+    return { kind: "text", fileName: file.name, text: text.slice(0, 20000) };
+  }
+  return { kind: "error", message: "Please upload a PDF (.pdf) or text (.txt, .md) waiver file." };
+}
+
 function MemberAssignPicker({
   candidates,
   roleTitle,
@@ -563,6 +595,10 @@ export function AdminView() {
   const [evPrice, setEvPrice] = useState("0");
   const [evDesc, setEvDesc] = useState("");
   const [evWorkout, setEvWorkout] = useState("");
+  const [evAllowGuests, setEvAllowGuests] = useState(false);
+  const [evGuestWaiverText, setEvGuestWaiverText] = useState("");
+  const [evGuestWaiverFileName, setEvGuestWaiverFileName] = useState<string | null>(null);
+  const [evGuestWaiverFileData, setEvGuestWaiverFileData] = useState<string | null>(null);
   const [evPostToSlack, setEvPostToSlack] = useState(false);
   const [evRepeat, setEvRepeat] = useState<"none" | "weekly" | "biweekly" | "monthly">("none");
   const [evRepeatCount, setEvRepeatCount] = useState("4");
@@ -577,6 +613,10 @@ export function AdminView() {
   const [editEvCap, setEditEvCap] = useState("");
   const [editEvPrice, setEditEvPrice] = useState("0");
   const [editEvMembershipRequired, setEditEvMembershipRequired] = useState(true);
+  const [editEvWaiverText, setEditEvWaiverText] = useState("");
+  const [editEvWaiverFileName, setEditEvWaiverFileName] = useState<string | null>(null);
+  const [editEvWaiverFileUrl, setEditEvWaiverFileUrl] = useState<string | null>(null);
+  const [editEvWaiverFileData, setEditEvWaiverFileData] = useState<string | null | undefined>(undefined);
   const [editWorkoutNotes, setEditWorkoutNotes] = useState("");
   const [editDescription, setEditDescription] = useState("");
   const [editSlackTargetId, setEditSlackTargetId] = useState("");
@@ -940,7 +980,16 @@ export function AdminView() {
             endsAt: new Date(evEnds).toISOString(),
             capacity: evCap ? Number(evCap) : null,
             priceCents: Math.round(Number(evPrice || 0) * 100),
-            membershipRequired: true,
+            membershipRequired: !evAllowGuests,
+            ...(evAllowGuests && evGuestWaiverText.trim()
+              ? { guestWaiverText: evGuestWaiverText.trim() }
+              : {}),
+            ...(evAllowGuests && evGuestWaiverFileData
+              ? {
+                  guestWaiverFileName: evGuestWaiverFileName,
+                  guestWaiverFileData: evGuestWaiverFileData,
+                }
+              : {}),
             description: evDesc,
             workoutNotes: evWorkout,
             ...(evPostToSlack ? { postToSlack: true } : {}),
@@ -950,12 +999,16 @@ export function AdminView() {
         setEvTitle("");
         setEvDesc("");
         setEvWorkout("");
+        setEvAllowGuests(false);
+        setEvGuestWaiverText("");
+        setEvGuestWaiverFileName(null);
+        setEvGuestWaiverFileData(null);
         setEvPostToSlack(false);
         setEvRepeat("none");
         setStatusMsg(
           res.events && res.events.length > 1
-            ? `Created recurring series (${res.events.length} sessions).`
-            : "Session created.",
+            ? `Created recurring series (${res.events.length} events).`
+            : "Event created.",
         );
         await loadAll();
       } catch (err) {
@@ -974,6 +1027,10 @@ export function AdminView() {
     setEditEvCap(ev.capacity != null ? String(ev.capacity) : "");
     setEditEvPrice(ev.priceCents ? (ev.priceCents / 100).toFixed(2).replace(/\.00$/, "") : "0");
     setEditEvMembershipRequired(Boolean(ev.membershipRequired));
+    setEditEvWaiverText(ev.guestWaiverText ?? "");
+    setEditEvWaiverFileName(ev.guestWaiverFileName ?? null);
+    setEditEvWaiverFileUrl(ev.guestWaiverFileUrl ?? null);
+    setEditEvWaiverFileData(undefined);
     setEditDescription(ev.description ?? "");
     setEditWorkoutNotes(ev.workoutNotes ?? "");
     setEditSlackTargetId("");
@@ -1016,6 +1073,13 @@ export function AdminView() {
           capacity: parsedCap,
           priceCents: parsedPriceCents,
           membershipRequired: editEvMembershipRequired,
+          guestWaiverText: editEvWaiverText.trim() || null,
+          ...(editEvWaiverFileData !== undefined
+            ? {
+                guestWaiverFileName: editEvWaiverFileName,
+                guestWaiverFileData: editEvWaiverFileData,
+              }
+            : {}),
           description: editDescription,
           workoutNotes: editWorkoutNotes,
           ...(postToSlack ? { postToSlack: true } : {}),
@@ -1863,8 +1927,76 @@ export function AdminView() {
                 />
               )}
             </div>
-            <textarea className="textarea" rows={2} placeholder="Session description (meeting spot, pace groups, Zwift event link...)" value={evDesc} onChange={(e) => setEvDesc(e.target.value)} />
+            <textarea className="textarea" rows={2} placeholder="Event description (meeting spot, pace groups, Zwift event link...)" value={evDesc} onChange={(e) => setEvDesc(e.target.value)} />
             <textarea className="textarea" rows={3} placeholder="Workout notes (optional — coaches can also add or update this weekly from /coach)" value={evWorkout} onChange={(e) => setEvWorkout(e.target.value)} />
+            <div style={{ padding: "12px 14px", border: "1px solid #e2e8f0", borderRadius: 10, background: "#f8fafc", display: "grid", gap: 10 }}>
+              <label style={{ display: "inline-flex", gap: 8, alignItems: "center", fontSize: 14, fontWeight: 600, cursor: "pointer" }}>
+                <input
+                  type="checkbox"
+                  checked={evAllowGuests}
+                  onChange={(e) => setEvAllowGuests(e.target.checked)}
+                />
+                Allow non-member guests to register &amp; sign a waiver
+              </label>
+              {evAllowGuests && (
+                <div className="grid" style={{ gap: 8 }}>
+                  <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+                    <label className="btn btn-outline" style={{ padding: "6px 12px", fontSize: 13 }}>
+                      Upload Waiver (PDF or TXT)
+                      <input
+                        type="file"
+                        accept=".pdf,.txt,.md,application/pdf,text/plain"
+                        style={{ display: "none" }}
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = "";
+                          if (!file) return;
+                          void readEventWaiverFile(file).then((res) => {
+                            if (res.kind === "error") {
+                              setError(res.message);
+                            } else if (res.kind === "pdf") {
+                              setEvGuestWaiverFileName(res.fileName);
+                              setEvGuestWaiverFileData(res.base64);
+                              setError("");
+                            } else {
+                              setEvGuestWaiverText(res.text);
+                              setError("");
+                            }
+                          });
+                        }}
+                      />
+                    </label>
+                    {evGuestWaiverFileName ? (
+                      <span className="badge badge-blue" style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "5px 10px" }}>
+                        PDF: {evGuestWaiverFileName}
+                        <button
+                          type="button"
+                          aria-label="Remove uploaded waiver PDF"
+                          style={{ border: "none", background: "none", cursor: "pointer", padding: 0, fontWeight: 700, color: "inherit" }}
+                          onClick={() => {
+                            setEvGuestWaiverFileName(null);
+                            setEvGuestWaiverFileData(null);
+                          }}
+                        >
+                          &times;
+                        </button>
+                      </span>
+                    ) : (
+                      <span className="muted" style={{ fontSize: 12 }}>
+                        Optional — leave blank to use your club&rsquo;s default waiver from Settings.
+                      </span>
+                    )}
+                  </div>
+                  <textarea
+                    className="textarea"
+                    rows={3}
+                    placeholder="Optional event-specific waiver text (shown to guests before registering; falls back to your club waiver if left blank)"
+                    value={evGuestWaiverText}
+                    onChange={(e) => setEvGuestWaiverText(e.target.value)}
+                  />
+                </div>
+              )}
+            </div>
             <div style={{ display: "flex", gap: 14, alignItems: "center", flexWrap: "wrap" }}>
               <button type="submit" className="btn" disabled={isBusy("event:create")}>
                 {isBusy("event:create") ? (
@@ -1905,6 +2037,8 @@ export function AdminView() {
                   <tr key={ev.id}>
                     <td>
                       <strong>{ev.title}</strong>
+                      {!ev.membershipRequired && <span className="badge badge-blue" style={{ marginLeft: 6 }}>Guests OK</span>}
+                      {ev.hasCustomWaiver && <span className="badge badge-amber" style={{ marginLeft: 6 }}>Custom Waiver</span>}
                       {ev.seriesId && <span className="badge badge-blue" style={{ marginLeft: 6 }}>Series</span>}
                       {ev.workoutNotes?.trim() && <span className="badge badge-green" style={{ marginLeft: 6 }}>Workout</span>}
                       {ev.slackPostedAt && <span className="badge badge-slate" style={{ marginLeft: 6 }}>Slack</span>}
@@ -4037,14 +4171,78 @@ export function AdminView() {
                 </div>
               </div>
 
-              <label style={{ display: "inline-flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer" }}>
-                <input
-                  type="checkbox"
-                  checked={editEvMembershipRequired}
-                  onChange={(e) => setEditEvMembershipRequired(e.target.checked)}
-                />
-                Require active club membership to register
-              </label>
+              <div style={{ padding: "12px 14px", border: "1px solid #e2e8f0", borderRadius: 10, background: "#f8fafc", display: "grid", gap: 10 }}>
+                <label style={{ display: "inline-flex", alignItems: "center", gap: 8, fontSize: 13, fontWeight: 600, cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={!editEvMembershipRequired}
+                    onChange={(e) => setEditEvMembershipRequired(!e.target.checked)}
+                  />
+                  Allow non-member guests to register &amp; sign a waiver
+                </label>
+                {!editEvMembershipRequired && (
+                  <div className="grid" style={{ gap: 8 }}>
+                    <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                      <label className="btn btn-outline" style={{ padding: "5px 10px", fontSize: 12 }}>
+                        {editEvWaiverFileName ? "Replace Waiver File" : "Upload Waiver (PDF or TXT)"}
+                        <input
+                          type="file"
+                          accept=".pdf,.txt,.md,application/pdf,text/plain"
+                          style={{ display: "none" }}
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            e.target.value = "";
+                            if (!file) return;
+                            void readEventWaiverFile(file).then((res) => {
+                              if (res.kind === "error") {
+                                setEditEventError(res.message);
+                              } else if (res.kind === "pdf") {
+                                setEditEvWaiverFileName(res.fileName);
+                                setEditEvWaiverFileData(res.base64);
+                                setEditEvWaiverFileUrl(null);
+                                setEditEventError("");
+                              } else {
+                                setEditEvWaiverText(res.text);
+                                setEditEventError("");
+                              }
+                            });
+                          }}
+                        />
+                      </label>
+                      {editEvWaiverFileName && (
+                        <span className="badge badge-blue" style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "4px 8px" }}>
+                          {editEvWaiverFileUrl ? (
+                            <a href={editEvWaiverFileUrl} target="_blank" rel="noreferrer" style={{ color: "inherit" }}>
+                              {editEvWaiverFileName}
+                            </a>
+                          ) : (
+                            editEvWaiverFileName
+                          )}
+                          <button
+                            type="button"
+                            aria-label="Remove waiver PDF"
+                            style={{ border: "none", background: "none", cursor: "pointer", padding: 0, fontWeight: 700, color: "inherit" }}
+                            onClick={() => {
+                              setEditEvWaiverFileName(null);
+                              setEditEvWaiverFileUrl(null);
+                              setEditEvWaiverFileData(null);
+                            }}
+                          >
+                            &times;
+                          </button>
+                        </span>
+                      )}
+                    </div>
+                    <textarea
+                      className="textarea"
+                      rows={3}
+                      placeholder="Optional event-specific waiver text (falls back to club default waiver if blank)"
+                      value={editEvWaiverText}
+                      onChange={(e) => setEditEvWaiverText(e.target.value)}
+                    />
+                  </div>
+                )}
+              </div>
 
               <div>
                 <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Description</label>

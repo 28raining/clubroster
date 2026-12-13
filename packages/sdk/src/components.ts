@@ -527,6 +527,210 @@ export function openLoginModal(onSuccess?: () => void, prefillEmail = "") {
   document.body.appendChild(backdrop);
 }
 
+function openGuestRegisterModal(
+  ev: ClubEvent,
+  defaultWaiverText: string,
+  opts: {
+    onRegistered?: () => void;
+    onSwitchToMemberSignIn?: () => void;
+  } = {},
+) {
+  injectGlobalStylesOnce();
+  const existing = document.getElementById("cr-guest-register-modal");
+  if (existing) existing.remove();
+
+  const backdrop = document.createElement("div");
+  backdrop.id = "cr-guest-register-modal";
+  backdrop.className = "cr-modal-backdrop";
+
+  let firstName = "";
+  let lastName = "";
+  let email = "";
+  let phone = "";
+  let waiverAccepted = false;
+  let busy = false;
+  let error = "";
+  let completedStatus: string | null = null;
+  let alreadyRegistered = false;
+
+  const closeModal = () => backdrop.remove();
+  backdrop.addEventListener("click", (e) => {
+    if (e.target === backdrop && !busy) closeModal();
+  });
+
+  const waiverTextToShow =
+    ev.guestWaiverText?.trim() ||
+    (!ev.guestWaiverFileUrl ? defaultWaiverText : "");
+
+  const render = () => {
+    const submitLabel =
+      ev.priceCents > 0
+        ? `Sign Waiver & Pay (${formatPrice(ev.priceCents)})`
+        : ev.spotsRemaining === 0
+          ? "Sign Waiver & Join Waitlist"
+          : "Sign Waiver & Register";
+
+    backdrop.innerHTML = `
+      <div class="cr-modal" style="max-width:520px;max-height:90vh;overflow-y:auto;">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:10px;">
+          <div>
+            <h3 style="margin:0;font-size:19px;">Guest Registration</h3>
+            <div class="cr-muted" style="font-size:13px;margin-top:3px;">
+              ${escapeHtml(ev.title)}${ev.startsAt ? ` &middot; ${escapeHtml(formatDateTime(ev.startsAt))}` : ""}
+            </div>
+          </div>
+          <button type="button" data-close style="background:none;border:none;font-size:20px;cursor:pointer;color:#64748b;">&times;</button>
+        </div>
+
+        ${
+          completedStatus
+            ? `
+          <div style="padding:14px;border-radius:10px;background:#f0fdf4;border:1px solid #bbf7d0;color:#166534;margin-bottom:14px;">
+            <strong>${
+              alreadyRegistered
+                ? "You're already registered!"
+                : completedStatus === "waitlisted"
+                  ? "You're on the waitlist!"
+                  : "You're registered!"
+            }</strong>
+            <div style="margin-top:6px;font-size:14px;">
+              ${
+                completedStatus === "waitlisted"
+                  ? `We've recorded your waiver and added <strong>${escapeHtml(firstName)} ${escapeHtml(lastName)}</strong> to the waitlist for <strong>${escapeHtml(ev.title)}</strong>. We'll email ${escapeHtml(email)} if a spot opens.`
+                  : `Your waiver has been recorded and <strong>${escapeHtml(firstName)} ${escapeHtml(lastName)}</strong> is confirmed for <strong>${escapeHtml(ev.title)}</strong>${ev.location ? ` at ${escapeHtml(ev.location)}` : ""}. A confirmation was sent to ${escapeHtml(email)}.`
+              }
+            </div>
+          </div>
+          <div style="display:flex;justify-content:flex-end;">
+            <button type="button" class="cr-btn" data-close>Done</button>
+          </div>
+        `
+            : `
+          <div class="cr-muted" style="font-size:13px;margin-bottom:12px;">
+            Already a club member?
+            <button type="button" data-member-signin style="background:none;border:none;padding:0;color:var(--cr-primary,#0284c7);font-weight:600;cursor:pointer;text-decoration:underline;">Sign in for 1-click registration</button>
+          </div>
+
+          <form data-guest-form style="display:flex;flex-direction:column;gap:10px;">
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+              <div>
+                <label style="display:block;font-size:12px;font-weight:600;margin-bottom:4px;">First Name *</label>
+                <input class="cr-input" name="firstName" value="${escapeHtml(firstName)}" required />
+              </div>
+              <div>
+                <label style="display:block;font-size:12px;font-weight:600;margin-bottom:4px;">Last Name *</label>
+                <input class="cr-input" name="lastName" value="${escapeHtml(lastName)}" required />
+              </div>
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+              <div>
+                <label style="display:block;font-size:12px;font-weight:600;margin-bottom:4px;">Email *</label>
+                <input class="cr-input" type="email" name="email" placeholder="you@example.com" value="${escapeHtml(email)}" required />
+              </div>
+              <div>
+                <label style="display:block;font-size:12px;font-weight:600;margin-bottom:4px;">Phone (optional)</label>
+                <input class="cr-input" type="tel" name="phone" value="${escapeHtml(phone)}" />
+              </div>
+            </div>
+
+            <div style="margin-top:4px;padding:12px;border-radius:10px;border:1px solid var(--cr-border,#e2e8f0);background:#f8fafc;">
+              <div style="font-size:13px;font-weight:700;margin-bottom:6px;">Event Liability Waiver</div>
+              ${
+                ev.guestWaiverFileUrl
+                  ? `
+                <div style="margin-bottom:${waiverTextToShow ? "8px" : "0"};">
+                  <a href="${escapeHtml(ev.guestWaiverFileUrl)}" target="_blank" rel="noopener noreferrer" class="cr-btn cr-btn-outline" style="padding:6px 12px;font-size:13px;">
+                    View Waiver PDF (${escapeHtml(ev.guestWaiverFileName || "event-waiver.pdf")}) &#8599;
+                  </a>
+                </div>
+              `
+                  : ""
+              }
+              ${
+                waiverTextToShow
+                  ? `
+                <div style="max-height:140px;overflow-y:auto;padding:10px;background:#fff;border:1px solid #e2e8f0;border-radius:8px;font-size:13px;line-height:1.5;color:#334155;white-space:pre-line;">${escapeHtml(waiverTextToShow)}</div>
+              `
+                  : ""
+              }
+              <label style="display:flex;align-items:flex-start;gap:8px;margin-top:10px;font-size:13px;cursor:pointer;">
+                <input type="checkbox" name="waiverAccepted" ${waiverAccepted ? "checked" : ""} required style="margin-top:2px;" />
+                <span>I have read and agree to the liability waiver for <strong>${escapeHtml(ev.title)}</strong>.</span>
+              </label>
+            </div>
+
+            ${error ? `<div style="color:#b91c1c;font-size:13px;padding:8px 10px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;">${escapeHtml(error)}</div>` : ""}
+
+            <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:4px;">
+              <button type="button" class="cr-btn cr-btn-outline" data-close ${busy ? "disabled" : ""}>Cancel</button>
+              <button type="submit" class="cr-btn" ${busy ? "disabled" : ""}>
+                ${busy ? "Submitting..." : submitLabel}
+              </button>
+            </div>
+          </form>
+        `
+        }
+      </div>
+    `;
+
+    backdrop.querySelectorAll("[data-close]").forEach((el) => {
+      el.addEventListener("click", () => {
+        if (!busy) closeModal();
+      });
+    });
+
+    backdrop.querySelector("[data-member-signin]")?.addEventListener("click", () => {
+      closeModal();
+      opts.onSwitchToMemberSignIn?.();
+    });
+
+    backdrop.querySelector<HTMLFormElement>("[data-guest-form]")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.currentTarget as HTMLFormElement);
+      firstName = String(fd.get("firstName") ?? "").trim();
+      lastName = String(fd.get("lastName") ?? "").trim();
+      email = String(fd.get("email") ?? "").trim().toLowerCase();
+      phone = String(fd.get("phone") ?? "").trim();
+      waiverAccepted = fd.get("waiverAccepted") === "on";
+
+      if (!waiverAccepted) {
+        error = "Please agree to the liability waiver before registering.";
+        render();
+        return;
+      }
+
+      busy = true;
+      error = "";
+      render();
+      try {
+        const res = await defaultClient.registerEventGuest(ev.id, {
+          firstName,
+          lastName,
+          email,
+          ...(phone ? { phone } : {}),
+          waiverAccepted: true,
+        });
+        busy = false;
+        if (res.requiresPayment && res.checkoutUrl) {
+          window.location.href = toSafeCheckoutTarget(res.checkoutUrl);
+          return;
+        }
+        alreadyRegistered = Boolean(res.alreadyRegistered);
+        completedStatus = res.registration?.status ?? "confirmed";
+        opts.onRegistered?.();
+        render();
+      } catch (err) {
+        busy = false;
+        error = (err as Error).message;
+        render();
+      }
+    });
+  };
+
+  render();
+  document.body.appendChild(backdrop);
+}
+
 function consumeJustSignedInCookie(): boolean {
   if (typeof document === "undefined") return false;
   if (!/(?:^|;\s*)cr_just_signed_in=1(?:;|$)/.test(document.cookie)) return false;
@@ -1098,6 +1302,23 @@ class CrCalendarElement extends HTMLElement {
         });
       });
 
+      listEl.querySelectorAll("[data-register-guest]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const eventId = btn.getAttribute("data-register-guest")!;
+          const targetEv = this.allEvents.find((e) => e.id === eventId);
+          if (!targetEv) return;
+          const settings = await defaultClient.getSettings().catch(() => null);
+          const fallbackWaiver =
+            settings?.waiverText ??
+            "I accept the club liability waiver and release of claims for this event.";
+          openGuestRegisterModal(targetEv, fallbackWaiver, {
+            onRegistered: () => void this.loadData(),
+            onSwitchToMemberSignIn: () =>
+              openLoginModal(() => void this.handleRegister(eventId, btn as HTMLButtonElement)),
+          });
+        });
+      });
+
       listEl.querySelectorAll("[data-cancel]").forEach((btn) => {
         btn.addEventListener("click", async () => {
           const eventId = btn.getAttribute("data-cancel")!;
@@ -1199,6 +1420,14 @@ class CrCalendarElement extends HTMLElement {
       `;
     } else if (user && ev.membershipRequired && user.membershipStatus !== "active" && user.role === "member") {
       actionHtml = `<a href="/join.html" class="cr-btn cr-btn-outline">Renew Membership to Register</a>`;
+    } else if (!user && !ev.membershipRequired) {
+      const label =
+        ev.priceCents > 0
+          ? `Register as Guest (${formatPrice(ev.priceCents)})`
+          : ev.spotsRemaining === 0
+            ? "Join Waitlist as Guest"
+            : "Register as Guest";
+      actionHtml = `<button type="button" class="cr-btn" data-register-guest="${ev.id}">${label}</button>`;
     } else {
       const label =
         ev.priceCents > 0
@@ -1216,6 +1445,7 @@ class CrCalendarElement extends HTMLElement {
             <div style="display:flex;gap:6px;align-items:center;margin-bottom:6px;flex-wrap:wrap;">
               <span class="cr-badge ${categoryClass(ev.category)}" ${this.getCategoryBadgeStyle(ev.category)}>${escapeHtml(ev.category)}</span>
               <span class="cr-badge ${ev.priceCents > 0 ? "cr-badge-paid" : "cr-badge-active"}">${formatPrice(ev.priceCents)}</span>
+              ${!ev.membershipRequired ? `<span class="cr-badge" style="background:#e0f2fe;color:#0369a1;">Open to Guests</span>` : ""}
             </div>
             <h3 style="margin:0;font-size:18px;">${escapeHtml(ev.title)}</h3>
           </div>

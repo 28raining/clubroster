@@ -2930,4 +2930,197 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
     });
     expect(badTheme.statusCode).toBe(400);
   });
+
+  it("supports guest-open events with uploaded PDF/text waivers, public guest registration, Coach Deck roster visibility, and paid guest checkout", async () => {
+    const admin = await signInAs("admin@thedemoclub.org");
+    const coach = await signInAs("coach@thedemoclub.org");
+
+    const samplePdfBytes = Buffer.from("%PDF-1.4\n1 0 obj <<>> endobj\ntrailer <<>>\n%%EOF\n", "utf8");
+    const samplePdfB64 = samplePdfBytes.toString("base64");
+    const startsAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+    const endsAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000 + 3600_000).toISOString();
+
+    // 1. Admin creates a free guest-open event with an uploaded PDF waiver + custom waiver text
+    const createGuestEv = await inject({
+      method: "POST",
+      url: "/api/v1/events",
+      headers: { cookie: admin.cookie },
+      payload: {
+        title: "Open Community Track Night",
+        category: "run",
+        location: "Community Track",
+        startsAt,
+        endsAt,
+        capacity: 30,
+        priceCents: 0,
+        membershipRequired: false,
+        guestWaiverText: "Guest athletes agree to follow track safety rules.",
+        guestWaiverFileName: "track-guest-waiver.pdf",
+        guestWaiverFileData: samplePdfB64,
+        description: "Bring a friend!",
+      },
+    });
+    expect(createGuestEv.statusCode).toBe(201);
+    const guestEv = createGuestEv.json().event;
+    expect(guestEv.membershipRequired).toBe(false);
+    expect(guestEv.guestsAllowed).toBe(true);
+    expect(guestEv.hasCustomWaiver).toBe(true);
+    expect(guestEv.guestWaiverFileUrl).toBe(`/api/v1/events/${guestEv.id}/waiver`);
+    expect(guestEv.guestWaiverFileData).toBeUndefined();
+
+    // 2. Signed-out visitor sees date/location & waiver metadata for guest-open event
+    const anonList = await inject({ method: "GET", url: "/api/v1/events" });
+    expect(anonList.statusCode).toBe(200);
+    const publicGuestEv = (anonList.json().events as Array<{
+      id: string;
+      startsAt: string | null;
+      location: string | null;
+      guestsAllowed: boolean;
+      guestWaiverFileUrl: string | null;
+      guestWaiverText: string | null;
+    }>).find((e) => e.id === guestEv.id);
+    expect(publicGuestEv).toBeTruthy();
+    expect(publicGuestEv!.guestsAllowed).toBe(true);
+    expect(publicGuestEv!.location).toBe("Community Track");
+    expect(publicGuestEv!.startsAt).toBeTruthy();
+    expect(publicGuestEv!.guestWaiverFileUrl).toBe(`/api/v1/events/${guestEv.id}/waiver`);
+    expect(publicGuestEv!.guestWaiverText).toContain("track safety rules");
+
+    // 3. Public waiver PDF endpoint serves the uploaded PDF
+    const waiverRes = await built.app.request(`/api/v1/events/${guestEv.id}/waiver`);
+    expect(waiverRes.status).toBe(200);
+    expect(waiverRes.headers.get("content-type")).toBe("application/pdf");
+    expect(waiverRes.headers.get("content-disposition")).toContain("track-guest-waiver.pdf");
+    const servedPdf = await waiverRes.text();
+    expect(servedPdf).toContain("%PDF-1.4");
+
+    // 4. Rejects guest registration without waiverAccepted: true
+    const noWaiverRes = await inject({
+      method: "POST",
+      url: `/api/v1/events/${guestEv.id}/register-guest`,
+      payload: {
+        firstName: "Jordan",
+        lastName: "Guest",
+        email: "jordan.guest@example.com",
+        waiverAccepted: false,
+      },
+    });
+    expect(noWaiverRes.statusCode).toBe(400);
+
+    // 5. Rejects guest registration on a members-only event (Thursday Masters Swim)
+    const membersOnlyEv = (anonList.json().events as Array<{ id: string; title: string; membershipRequired: boolean }>).find(
+      (e) => e.membershipRequired,
+    )!;
+    const blockedGuest = await inject({
+      method: "POST",
+      url: `/api/v1/events/${membersOnlyEv.id}/register-guest`,
+      payload: {
+        firstName: "Jordan",
+        lastName: "Guest",
+        email: "jordan.guest@example.com",
+        waiverAccepted: true,
+      },
+    });
+    expect(blockedGuest.statusCode).toBe(403);
+
+    // 6. Successful guest self-registration records waiver, emails guest, and appears on Coach Deck roster
+    built.emailSender.clearMemory();
+    const guestReg = await inject({
+      method: "POST",
+      url: `/api/v1/events/${guestEv.id}/register-guest`,
+      payload: {
+        firstName: "Jordan",
+        lastName: "Guest",
+        email: "jordan.guest@example.com",
+        phone: "555-0142",
+        waiverAccepted: true,
+      },
+    });
+    expect(guestReg.statusCode).toBe(201);
+    expect(guestReg.json().registration.status).toBe("confirmed");
+    expect(guestReg.json().registration.guestWaiverSigned).toBe(true);
+    expect(built.emailSender.getSentMemory().some((m) => m.to === "jordan.guest@example.com")).toBe(true);
+
+    // Duplicate registration is idempotent
+    const dupGuestReg = await inject({
+      method: "POST",
+      url: `/api/v1/events/${guestEv.id}/register-guest`,
+      payload: {
+        firstName: "Jordan",
+        lastName: "Guest",
+        email: "jordan.guest@example.com",
+        waiverAccepted: true,
+      },
+    });
+    expect(dupGuestReg.statusCode).toBe(200);
+    expect(dupGuestReg.json().alreadyRegistered).toBe(true);
+
+    // Coach Deck roster immediately shows the guest with Waiver Signed
+    const rosterRes = await inject({
+      method: "GET",
+      url: `/api/v1/events/${guestEv.id}/roster`,
+      headers: { cookie: coach.cookie },
+    });
+    expect(rosterRes.statusCode).toBe(200);
+    const guestRow = (rosterRes.json().roster as Array<{
+      name: string;
+      email: string;
+      isGuest: boolean;
+      hasWaiver: boolean;
+    }>).find((r) => r.email === "jordan.guest@example.com");
+    expect(guestRow).toBeTruthy();
+    expect(guestRow!.isGuest).toBe(true);
+    expect(guestRow!.hasWaiver).toBe(true);
+    expect(guestRow!.name).toBe("Jordan Guest");
+
+    // 7. Paid guest-open event completes mock Stripe checkout and confirms guest
+    const paidGuestEvRes = await inject({
+      method: "POST",
+      url: "/api/v1/events",
+      headers: { cookie: admin.cookie },
+      payload: {
+        title: "Open Water Clinic (Guests Welcome)",
+        category: "clinic",
+        location: "Aquatic Park",
+        startsAt,
+        endsAt,
+        capacity: 20,
+        priceCents: 2500,
+        membershipRequired: false,
+      },
+    });
+    expect(paidGuestEvRes.statusCode).toBe(201);
+    const paidEvId = paidGuestEvRes.json().event.id as string;
+
+    built.emailSender.clearMemory();
+    const paidGuestReg = await inject({
+      method: "POST",
+      url: `/api/v1/events/${paidEvId}/register-guest`,
+      payload: {
+        firstName: "Sam",
+        lastName: "Visitor",
+        email: "sam.visitor@example.com",
+        waiverAccepted: true,
+      },
+    });
+    expect(paidGuestReg.statusCode).toBe(202);
+    expect(paidGuestReg.json().requiresPayment).toBe(true);
+    const checkoutUrl = new URL(paidGuestReg.json().checkoutUrl);
+    const completePaid = await inject({ method: "GET", url: checkoutUrl.pathname });
+    expect(completePaid.statusCode).toBe(200);
+    expect(built.emailSender.getSentMemory().some((m) => m.to === "sam.visitor@example.com")).toBe(true);
+
+    const paidRoster = await inject({
+      method: "GET",
+      url: `/api/v1/events/${paidEvId}/roster`,
+      headers: { cookie: coach.cookie },
+    });
+    const samRow = (paidRoster.json().roster as Array<{ email: string; status: string; paymentStatus: string; hasWaiver: boolean }>).find(
+      (r) => r.email === "sam.visitor@example.com",
+    );
+    expect(samRow).toBeTruthy();
+    expect(samRow!.status).toBe("confirmed");
+    expect(samRow!.paymentStatus).toBe("paid");
+    expect(samRow!.hasWaiver).toBe(true);
+  });
 });

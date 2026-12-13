@@ -36,6 +36,11 @@ export interface SessionEvent {
   capacity: number | null;
   priceCents: number;
   membershipRequired: boolean;
+  guestsAllowed?: boolean;
+  hasCustomWaiver?: boolean;
+  guestWaiverText?: string | null;
+  guestWaiverFileName?: string | null;
+  guestWaiverFileUrl?: string | null;
   seriesId?: string | null;
   slackPostedAt?: string | null;
   confirmedCount: number;

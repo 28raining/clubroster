@@ -128,9 +128,9 @@ async function fulfillCheckoutSession(
         .set({ status: "confirmed", paymentStatus: "paid", updatedAt: new Date() })
         .where(eq(eventRegistrations.id, reg.id));
 
+      const [ev] = await db.select().from(events).where(eq(events.id, reg.eventId)).limit(1);
       if (reg.userId) {
         const [user] = await db.select().from(users).where(eq(users.id, reg.userId)).limit(1);
-        const [ev] = await db.select().from(events).where(eq(events.id, reg.eventId)).limit(1);
         if (user && ev) {
           await emailSender.send({
             to: user.email,
@@ -139,6 +139,14 @@ async function fulfillCheckoutSession(
             text: `Hi ${user.firstName},\n\nPayment received! You are confirmed for ${ev.title} (${ev.location}).`,
           });
         }
+      } else if (reg.guestEmail && ev) {
+        const guestName = reg.guestName ?? "Guest";
+        await emailSender.send({
+          to: reg.guestEmail,
+          subject: `Paid & Confirmed: ${ev.title}`,
+          html: `<p>Hi ${guestName},</p><p>Payment received! Your guest registration is confirmed for <strong>${ev.title}</strong> (${ev.location}) and your waiver is on file.</p>`,
+          text: `Hi ${guestName},\n\nPayment received! Your guest registration is confirmed for ${ev.title} (${ev.location}) and your waiver is on file.`,
+        });
       }
     }
   } else if (tx.type === "donation") {
