@@ -11,6 +11,12 @@ import type { AppConfig } from "../config.js";
 import type { Database } from "../db/index.js";
 import { resolveAuthActor, type AppEnv } from "../lib/auth-context.js";
 import { zodToJsonSchema, type JsonSchema } from "../lib/zod-openapi.js";
+import {
+  bulkUpsertAdminMembers,
+  listAdminMembers,
+  restoreAdminMembers,
+  softDeleteAdminMembers,
+} from "./members/service.js";
 
 const SUPPORTED_PROTOCOL_VERSION = "2025-03-26";
 
@@ -27,12 +33,21 @@ interface McpToolDef {
   inputSchema: JsonSchema;
 }
 
+let cachedMcpTools: McpToolDef[] | null = null;
+
+function getMcpTools(): McpToolDef[] {
+  if (!cachedMcpTools) {
+    cachedMcpTools = buildMcpTools();
+  }
+  return cachedMcpTools;
+}
+
 function buildMcpTools(): McpToolDef[] {
   return [
     {
       name: "list_members",
       description:
-        "List club members and membership status summary counts (admin only). Excludes soft-deleted members by default; pass status='deleted' to inspect the Deleted section or includeDeleted=true to include them. Supports pagination via limit (1-500, default 200) and offset.",
+        "List club members and membership status summary counts (admin only). Returns all matching members by default (no silent truncation) and excludes soft-deleted members unless status='deleted' or includeDeleted=true. Optional limit and offset parameters are supported for pagination; if a very large roster ever returns HTTP 503 on Cloudflare Workers Free, retry with smaller limit/offset pages (e.g. limit: 100).",
       inputSchema: {
         type: "object",
         properties: {
@@ -54,15 +69,14 @@ function buildMcpTools(): McpToolDef[] {
           limit: {
             type: "integer",
             minimum: 1,
-            maximum: 500,
-            default: 200,
-            description: "Maximum number of members to return per page (1-500)",
+            description:
+              "Optional maximum number of members to return per page. Omit to return all matching members.",
           },
           offset: {
             type: "integer",
             minimum: 0,
             default: 0,
-            description: "Number of members to skip for pagination",
+            description: "Optional number of members to skip for pagination",
           },
         },
       },
@@ -70,7 +84,7 @@ function buildMcpTools(): McpToolDef[] {
     {
       name: "upsert_members",
       description:
-        "Bulk create or update up to 500 club members idempotently by email (admin only). Use canonical camelCase fields defined in inputSchema (email, firstName, lastName, phone, role, status, memberTypeSlug, startsAt, expiresAt, directoryOptIn, emailBounced, customFields, clubRoles, waiverAcceptedAt, waiverVersion). Automatically restores soft-deleted members by default unless restoreDeleted=false.",
+        "Atomically create or update up to 500 club members idempotently by email (admin only). Runs inside a single atomic database transaction so partial or orphan rows cannot occur; if a large batch ever returns HTTP 503 on Cloudflare Workers Free, retry in smaller sequential batches (e.g. 50-100 members per call) — retries are safe and idempotent. Use canonical camelCase fields defined in inputSchema (email, firstName, lastName, phone, role, status, memberTypeSlug, startsAt, expiresAt, directoryOptIn, emailBounced, customFields, clubRoles, waiverAcceptedAt, waiverVersion). Automatically restores soft-deleted members by default unless restoreDeleted=false.",
       inputSchema: zodToJsonSchema(AdminBulkUpsertMembersBaseSchema),
     },
     {
@@ -172,7 +186,7 @@ export function registerMcpRoutes(
   deps: { db: Database; config: AppConfig; version: string },
 ) {
   const { db, config, version } = deps;
-  const tools = buildMcpTools();
+  const tools = getMcpTools();
   const baseUrl = config.APP_URL.replace(/\/$/, "");
   const wwwAuthenticateHeader = `Bearer resource_metadata="${baseUrl}/.well-known/oauth-protected-resource", scope="mcp:tools"`;
 
@@ -224,6 +238,7 @@ export function registerMcpRoutes(
         403,
       );
     }
+    const authenticatedActor = actor;
 
     let rawBody: unknown;
     try {
@@ -269,31 +284,52 @@ export function registerMcpRoutes(
 
       switch (name) {
         case "list_members": {
-          const qs = new URLSearchParams();
-          if (typeof args.q === "string" && args.q.trim()) qs.set("q", args.q.trim());
-          if (typeof args.status === "string" && args.status.trim()) qs.set("status", args.status.trim());
-          if (typeof args.role === "string" && args.role.trim()) qs.set("role", args.role.trim());
-          if (args.includeDeleted === true) qs.set("includeDeleted", "true");
-          if (typeof args.limit === "number" && Number.isFinite(args.limit)) {
-            qs.set("limit", String(Math.floor(args.limit)));
+          if (authenticatedActor.role !== "admin") {
+            result = { ok: false, status: 403, data: { error: "Requires role: admin" } };
+            break;
           }
-          if (typeof args.offset === "number" && Number.isFinite(args.offset)) {
-            qs.set("offset", String(Math.floor(args.offset)));
-          }
-          const suffix = qs.toString() ? `?${qs.toString()}` : "";
-          result = await dispatchRest("GET", `/api/v1/admin/members${suffix}`);
+          const data = await listAdminMembers(db, {
+            q: typeof args.q === "string" ? args.q : undefined,
+            status: typeof args.status === "string" ? args.status : undefined,
+            role: typeof args.role === "string" ? args.role : undefined,
+            includeDeleted: args.includeDeleted === true,
+            limit:
+              typeof args.limit === "number" && Number.isFinite(args.limit)
+                ? args.limit
+                : undefined,
+            offset:
+              typeof args.offset === "number" && Number.isFinite(args.offset)
+                ? args.offset
+                : undefined,
+          });
+          result = { ok: true, status: 200, data };
           break;
         }
         case "upsert_members": {
-          result = await dispatchRest("POST", "/api/v1/admin/members/bulk", args);
+          if (authenticatedActor.role !== "admin") {
+            result = { ok: false, status: 403, data: { error: "Requires role: admin" } };
+            break;
+          }
+          const res = await bulkUpsertAdminMembers(db, authenticatedActor.userId, args);
+          result = { ok: res.status >= 200 && res.status < 300, status: res.status, data: res.body };
           break;
         }
         case "delete_members": {
-          result = await dispatchRest("POST", "/api/v1/admin/members/delete", args);
+          if (authenticatedActor.role !== "admin") {
+            result = { ok: false, status: 403, data: { error: "Requires role: admin" } };
+            break;
+          }
+          const res = await softDeleteAdminMembers(db, authenticatedActor.userId, args);
+          result = { ok: res.status >= 200 && res.status < 300, status: res.status, data: res.body };
           break;
         }
         case "restore_members": {
-          result = await dispatchRest("POST", "/api/v1/admin/members/restore", args);
+          if (authenticatedActor.role !== "admin") {
+            result = { ok: false, status: 403, data: { error: "Requires role: admin" } };
+            break;
+          }
+          const res = await restoreAdminMembers(db, authenticatedActor.userId, args);
+          result = { ok: res.status >= 200 && res.status < 300, status: res.status, data: res.body };
           break;
         }
         case "list_events": {
@@ -362,7 +398,7 @@ export function registerMcpRoutes(
       }
 
       return {
-        content: [{ type: "text", text: JSON.stringify(result.data, null, 2) }],
+        content: [{ type: "text", text: JSON.stringify(result.data) }],
         ...(result.data && typeof result.data === "object"
           ? { structuredContent: result.data }
           : {}),

@@ -1,9 +1,11 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { inArray } from "drizzle-orm";
 import { loadConfig } from "../src/config.js";
 import { createNodeDb } from "../src/db/node.js";
 import { runMigrationsOnDb } from "../src/db/migrate.js";
 import { seedDemoClubOnDb } from "../src/seed.js";
 import { createClubRosterApp, type BuiltApp } from "../src/app.js";
+import { mailingListSubscriptions, memberships, users } from "../src/db/schema.js";
 import type { SlackSender, SlackWebhookPayload } from "../src/lib/slack.js";
 import { bytesToBase64Url, sha256Base64Url } from "../src/lib/crypto.js";
 import { createEmailSender, parseEmailAddress } from "../src/lib/email.js";
@@ -2617,5 +2619,192 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
       headers: { cookie: coach.cookie },
     });
     expect(searchActive.json().members).toHaveLength(1);
+  });
+
+  it("counts orphan users without memberships consistently, returns full roster by default, and executes large bulk upserts atomically (Issue #5)", async () => {
+    const admin = await signInAs("admin@thedemoclub.org", true);
+    const coach = await signInAs("coach@thedemoclub.org", true);
+
+    // 1. Simulate a pre-existing orphan user row with NO memberships row
+    await testDb.insert(users).values({
+      email: "orphan.member@example.com",
+      firstName: "Orphan",
+      lastName: "Athlete",
+      role: "member",
+    });
+
+    // 2. list_members with NO limit returns ALL non-deleted members, and counts sum === total
+    const fullListRes = await inject({
+      method: "POST",
+      url: "/mcp",
+      headers: { authorization: `Bearer ${admin.bearerToken}` },
+      payload: {
+        jsonrpc: "2.0",
+        id: 101,
+        method: "tools/call",
+        params: { name: "list_members", arguments: {} },
+      },
+    });
+    expect(fullListRes.statusCode).toBe(200);
+    expect(fullListRes.json().result.isError).toBeUndefined();
+    const fullBody = fullListRes.json().result.structuredContent;
+    expect(fullBody.limit).toBeNull();
+    expect(fullBody.hasMore).toBe(false);
+    expect(fullBody.members.length).toBe(fullBody.total);
+
+    const statusSum =
+      fullBody.counts.active +
+      fullBody.counts.pending +
+      fullBody.counts.expired +
+      fullBody.counts.canceled;
+    expect(statusSum).toBe(fullBody.total);
+
+    const orphanEntry = (fullBody.members as Array<{ email: string; status: string; membershipStatus: string }>).find(
+      (m) => m.email === "orphan.member@example.com",
+    );
+    expect(orphanEntry).toBeTruthy();
+    expect(orphanEntry!.status).toBe("pending");
+    expect(orphanEntry!.membershipStatus).toBe("pending");
+
+    // status="pending" filter also includes orphan users with NULL memberships.status
+    const pendingRes = await inject({
+      method: "POST",
+      url: "/mcp",
+      headers: { authorization: `Bearer ${admin.bearerToken}` },
+      payload: {
+        jsonrpc: "2.0",
+        id: 102,
+        method: "tools/call",
+        params: { name: "list_members", arguments: { status: "pending" } },
+      },
+    });
+    const pendingBody = pendingRes.json().result.structuredContent;
+    expect(pendingBody.total).toBe(fullBody.counts.pending);
+    expect(
+      (pendingBody.members as Array<{ email: string }>).some(
+        (m) => m.email === "orphan.member@example.com",
+      ),
+    ).toBe(true);
+
+    // 3. Atomic bulk upsert of 120 members (> D1's 100-param IN limit) including in-batch duplicate merge, customFields, clubRoles, waiver
+    const batchMembers = Array.from({ length: 120 }, (_, i) => ({
+      email: `batch.athlete.${i}@example.com`,
+      firstName: `Batch${i}`,
+      lastName: "Swimmer",
+      status: i % 5 === 0 ? "expired" : "active",
+      customFields: { lane: i % 4 + 1 },
+      ...(i === 0 ? { clubRoles: ["president"], waiverAcceptedAt: "2026-01-10T00:00:00.000Z" } : {}),
+    }));
+    // Add duplicate of batch.athlete.1 in same request to verify clean in-batch merge
+    batchMembers.push({
+      email: "batch.athlete.1@example.com",
+      firstName: "Batch1Updated",
+      lastName: "Swimmer",
+      status: "active",
+      customFields: { lane: 9 },
+    });
+
+    const bulkRes = await inject({
+      method: "POST",
+      url: "/mcp",
+      headers: { authorization: `Bearer ${admin.bearerToken}` },
+      payload: {
+        jsonrpc: "2.0",
+        id: 103,
+        method: "tools/call",
+        params: { name: "upsert_members", arguments: { members: batchMembers } },
+      },
+    });
+    expect(bulkRes.statusCode).toBe(200);
+    expect(bulkRes.json().result.isError).toBeUndefined();
+    const bulkBody = bulkRes.json().result.structuredContent;
+    expect(bulkBody.ok).toBe(true);
+    expect(bulkBody.created).toBe(120);
+    expect(bulkBody.updated).toBe(1);
+    expect(bulkBody.failed).toBe(0);
+
+    // Verify zero orphan users: every batch user has a matching membership row + default mailing subscriptions
+    const sampleEmails = Array.from({ length: 120 }, (_, i) => `batch.athlete.${i}@example.com`);
+    const insertedUsers = [
+      ...(await testDb.select({ id: users.id, email: users.email, firstName: users.firstName }).from(users).where(inArray(users.email, sampleEmails.slice(0, 60)))),
+      ...(await testDb.select({ id: users.id, email: users.email, firstName: users.firstName }).from(users).where(inArray(users.email, sampleEmails.slice(60)))),
+    ];
+    expect(insertedUsers.length).toBe(120);
+    expect(insertedUsers.find((u) => u.email === "batch.athlete.1@example.com")?.firstName).toBe(
+      "Batch1Updated",
+    );
+
+    const insertedUserIds = insertedUsers.map((u) => u.id);
+    const insertedMemberships = [
+      ...(await testDb.select({ userId: memberships.userId }).from(memberships).where(inArray(memberships.userId, insertedUserIds.slice(0, 60)))),
+      ...(await testDb.select({ userId: memberships.userId }).from(memberships).where(inArray(memberships.userId, insertedUserIds.slice(60)))),
+    ];
+    expect(insertedMemberships.length).toBe(120);
+
+    const sampleSubs = await testDb
+      .select({ userId: mailingListSubscriptions.userId })
+      .from(mailingListSubscriptions)
+      .where(inArray(mailingListSubscriptions.userId, insertedUserIds.slice(0, 5)));
+    expect(sampleSubs.length).toBeGreaterThanOrEqual(5);
+
+    // 4. Full list_members returns all >120 members in one call with compact JSON text and consistent counts
+    const afterBulkList = await inject({
+      method: "POST",
+      url: "/mcp",
+      headers: { authorization: `Bearer ${admin.bearerToken}` },
+      payload: {
+        jsonrpc: "2.0",
+        id: 104,
+        method: "tools/call",
+        params: { name: "list_members", arguments: {} },
+      },
+    });
+    expect(afterBulkList.statusCode).toBe(200);
+    const afterText = afterBulkList.json().result.content[0].text as string;
+    expect(afterText.includes("\n  ")).toBe(false); // compact JSON, not pretty-printed
+    const afterBody = afterBulkList.json().result.structuredContent;
+    expect(afterBody.members.length).toBe(afterBody.total);
+    expect(afterBody.total).toBeGreaterThanOrEqual(125);
+    expect(afterBody.hasMore).toBe(false);
+    expect(
+      afterBody.counts.active +
+        afterBody.counts.pending +
+        afterBody.counts.expired +
+        afterBody.counts.canceled,
+    ).toBe(afterBody.total);
+
+    // Optional pagination still works when explicitly requested
+    const pagedRes = await inject({
+      method: "POST",
+      url: "/mcp",
+      headers: { authorization: `Bearer ${admin.bearerToken}` },
+      payload: {
+        jsonrpc: "2.0",
+        id: 105,
+        method: "tools/call",
+        params: { name: "list_members", arguments: { limit: 25, offset: 50 } },
+      },
+    });
+    const pagedBody = pagedRes.json().result.structuredContent;
+    expect(pagedBody.limit).toBe(25);
+    expect(pagedBody.offset).toBe(50);
+    expect(pagedBody.members.length).toBe(25);
+    expect(pagedBody.hasMore).toBe(true);
+    expect(pagedBody.nextOffset).toBe(75);
+
+    // Direct MCP member dispatch enforces admin RBAC (coach rejected)
+    const coachListRes = await inject({
+      method: "POST",
+      url: "/mcp",
+      headers: { authorization: `Bearer ${coach.bearerToken}` },
+      payload: {
+        jsonrpc: "2.0",
+        id: 106,
+        method: "tools/call",
+        params: { name: "list_members", arguments: {} },
+      },
+    });
+    expect(coachListRes.statusCode).toBe(200);
+    expect(coachListRes.json().result.isError).toBe(true);
   });
 });

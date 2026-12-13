@@ -390,7 +390,7 @@ export function AdminView() {
     try {
       const [mData, rData, mtData, eData, aData, tData, kData, lData, sData, uData] = await Promise.all([
         apiFetch<{ counts: Record<string, number>; members: AdminMember[] }>(
-          "/api/v1/admin/members?includeDeleted=true&limit=500",
+          "/api/v1/admin/members?includeDeleted=true",
         ),
         apiFetch<{ roles: ClubRoleRecord[] }>("/api/v1/admin/roles"),
         apiFetch<{ memberTypes: MemberTypeRecord[] }>("/api/v1/admin/member-types"),

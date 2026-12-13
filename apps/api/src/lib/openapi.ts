@@ -92,7 +92,7 @@ export function buildOpenApiSpec(config: AppConfig, version = "0.3.1") {
 
   const adminBulkUpsertSchema = zodToJsonSchema(AdminBulkUpsertMembersBaseSchema);
   adminBulkUpsertSchema.description =
-    "Upsert 1 to 500 members in a single request (idempotent by email). Accepts either { \"members\": [...], \"restoreDeleted\"?: boolean } or a top-level JSON array [...].";
+    "Atomically upsert 1 to 500 members in a single database transaction (idempotent by email, no partial/orphan rows). Accepts either { \"members\": [...], \"restoreDeleted\"?: boolean } or a top-level JSON array [...]. If a very large batch ever returns HTTP 503 on Cloudflare Workers Free, retry in smaller sequential batches (e.g. 50-100 members per call).";
 
   const schemas: Record<string, JsonSchema> = {
     // Shared Zod-derived request schemas
@@ -739,7 +739,7 @@ export function buildOpenApiSpec(config: AppConfig, version = "0.3.1") {
       "/api/v1/admin/members": {
         get: {
           tags: ["admin"],
-          summary: "List members and summary counts with pagination (admin; excludes soft-deleted by default)",
+          summary: "List members and summary counts (admin; returns all matching members by default, optional limit/offset pagination, excludes soft-deleted by default)",
           security: AUTH_SECURITY,
           parameters: [
             queryParam("q", "Optional name or email search"),
@@ -752,18 +752,25 @@ export function buildOpenApiSpec(config: AppConfig, version = "0.3.1") {
               type: "string",
               enum: ["true", "false"],
             }),
-            queryParam("limit", "Page size (1-500, default 200)", { type: "integer", minimum: 1, maximum: 500 }),
-            queryParam("offset", "Number of rows to skip (default 0)", { type: "integer", minimum: 0 }),
+            queryParam("limit", "Optional page size (>= 1; omit to return all matching members)", {
+              type: "integer",
+              minimum: 1,
+            }),
+            queryParam("offset", "Optional number of rows to skip (default 0)", {
+              type: "integer",
+              minimum: 0,
+            }),
           ],
           responses: {
-            "200": jsonResponse("Paginated members list and status counts", {
+            "200": jsonResponse("Members list and status counts", {
               type: "object",
               properties: {
                 counts: { type: "object", additionalProperties: { type: "integer" } },
                 total: { type: "integer" },
-                limit: { type: "integer" },
+                limit: { type: ["integer", "null"] },
                 offset: { type: "integer" },
                 hasMore: { type: "boolean" },
+                nextOffset: { type: "integer" },
                 members: { type: "array", items: ref("AdminMemberItem") },
               },
             }),
@@ -785,7 +792,7 @@ export function buildOpenApiSpec(config: AppConfig, version = "0.3.1") {
       "/api/v1/admin/members/bulk": {
         post: {
           tags: ["admin"],
-          summary: "Bulk upsert up to 500 members in one request (idempotent by email; auto-restores soft-deleted by default)",
+          summary: "Atomically bulk upsert up to 500 members in one transaction (idempotent by email; auto-restores soft-deleted by default)",
           security: AUTH_SECURITY,
           requestBody: jsonBody("AdminBulkUpsertMembersRequest"),
           responses: {
