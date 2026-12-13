@@ -5,7 +5,8 @@ import { MagicLinkRequestSchema, VerifyCodeRequestSchema } from "@clubroster/sha
 import type { Database } from "../../db/index.js";
 import type { AppConfig } from "../../config.js";
 import type { EmailSender } from "../../lib/email.js";
-import { parseEmailAddress } from "../../lib/email.js";
+import { parseEmailAddress, renderSignInEmail } from "../../lib/email.js";
+import { getClubSettings } from "../../lib/settings.js";
 import { authTokens, memberships, sessions, users, waiverAcceptances } from "../../db/schema.js";
 import { randomSixDigitCode, randomToken, sha256, signBearerToken } from "../../lib/crypto.js";
 import {
@@ -129,25 +130,24 @@ export function registerAuthRoutes(
     });
 
     const verifyUrl = `${config.APP_URL}/api/v1/auth/verify?token=${encodeURIComponent(rawToken)}`;
+    const clubSettings = await getClubSettings(db, {
+      cacheKey: config.NODE_ENV === "production" ? config.CLUB_DOMAIN : undefined,
+      ttlMs: config.NODE_ENV === "production" ? 30_000 : 0,
+    });
+    const renderedSignIn = renderSignInEmail({
+      clubName: config.CLUB_NAME,
+      verifyUrl,
+      code,
+      theme: clubSettings.emailTheme,
+    });
 
     let sendResult;
     try {
       sendResult = await emailSender.send({
         to: email,
         subject: `Sign in to ${config.CLUB_NAME} (Code: ${code})`,
-        html: `
-        <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;max-width:520px;margin:0 auto;padding:24px;">
-          <h2 style="margin:0 0 12px;color:#0f172a;">Sign in to ${config.CLUB_NAME}</h2>
-          <p style="color:#334155;line-height:1.6;">Tap the button below to sign in instantly (you'll stay signed in for 90 days):</p>
-          <p style="margin:24px 0;">
-            <a href="${verifyUrl}" style="display:inline-block;background:#0284c7;color:#ffffff;text-decoration:none;font-weight:600;padding:12px 24px;border-radius:8px;">Sign in to ${config.CLUB_NAME}</a>
-          </p>
-          <p style="color:#334155;line-height:1.6;">Or enter this 6-digit code in the browser/app where you started:</p>
-          <div style="font-size:32px;font-weight:700;letter-spacing:0.2em;color:#0f172a;background:#f1f5f9;padding:14px 20px;border-radius:8px;display:inline-block;">${code}</div>
-          <p style="margin-top:20px;font-size:13px;color:#64748b;">This link and code expire in 15 minutes.</p>
-        </div>
-      `,
-        text: `Sign in to ${config.CLUB_NAME}\n\nMagic link: ${verifyUrl}\n6-digit code: ${code}\n\nExpires in 15 minutes.`,
+        html: renderedSignIn.html,
+        text: renderedSignIn.text,
       });
     } catch (err) {
       console.error("[ClubRoster Auth] Failed to send magic link email:", err);

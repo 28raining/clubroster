@@ -35,7 +35,7 @@ In the **Tiers & Lists** tab:
 
 ## 5. Sending Club Emails & Announcements
 In the **Club Emails** tab:
-- Write your message using the formatting toolbar (headings, bold/italic text, bullet lists, links, and images), preview it in **Desktop** or **Mobile** view, and click **Send Test Email to Me** to verify how it looks before sending.
+- Write your message using the formatting toolbar (headings, bold/italic text, bullet lists, links, and images), preview it in **Desktop** or **Mobile** view (with your club's live email theme & logo), and click **Send Test Email to Me** to verify how it looks before sending.
 - Choose your audience: **All Active Members**, **Expired Members** (great for renewal reminders), a specific **Mailing List** (e.g., Masters Swim or Bike & Run), or **Event Attendees**.
 - Click **Preview Email** on any item under **Recent Sent Announcements** to inspect the full rendered email body, formatting, images, and links right inside `/admin`.
 - ClubRoster delivers messages directly to members' inboxes, skips bounced email addresses, and respects one-click unsubscribes.
@@ -44,6 +44,7 @@ In the **Club Emails** tab:
 In **Settings**, your board can customize:
 - **Privacy Controls (Non-Member Visibility):** Independently toggle whether signed-out visitors can see the activities list, date/time, location, descriptions, roster counts, announcement titles, and announcement bodies (enforced across the calendar, iCal feed, and announcements).
 - **Page-Level Visibility Rules:** Restrict individual club pages (such as `/kit.html` or `/volunteers/*`) to **Signed-In Members Only** or **Active Members Only**.
+- **Email Branding & Theme:** Pick a preset or customize your club's HTTPS PNG/JPG logo, header background/text colors, link/button accent color, and email footer note with a live preview (automatically applied to club announcements, test emails, and sign-in emails).
 - **Coach Deck Check-In:** Turn check-in buttons on or off on `/coach`.
 - **Liability Waiver:** Update your club's waiver text and version number shown on the Join page.
 - **Calendar Categories:** Add or remove event categories (such as Social, Race, Volunteer, Board, or Training Programs).

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { apiFetch, type SessionEvent } from "../api";
 
-function renderSimpleEmailPreviewHtml(md: string): string {
+function renderSimpleEmailPreviewHtml(md: string, accentColor = "#0284c7"): string {
   const esc = (s: string) =>
     s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   const lines = md.split("\n");
@@ -24,7 +24,7 @@ function renderSimpleEmailPreviewHtml(md: string): string {
         )
         .replace(
           /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
-          '<a href="$2" style="color:#0284c7;">$1</a>',
+          `<a href="$2" style="color:${accentColor};">$1</a>`,
         )
         .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
         .replace(/\*([^*]+)\*/g, "<em>$1</em>");
@@ -196,6 +196,36 @@ interface MemberCommunityLinksSetting {
   stravaClubUrl: string;
 }
 
+interface EmailThemeSetting {
+  logoUrl: string;
+  logoHeightPx: number;
+  headerBgColor: string;
+  headerTextColor: string;
+  accentColor: string;
+  footerNote: string;
+}
+
+const EMAIL_THEME_PRESETS: Array<{
+  name: string;
+  headerBgColor: string;
+  headerTextColor: string;
+  accentColor: string;
+}> = [
+  { name: "Classic Navy", headerBgColor: "#0f172a", headerTextColor: "#ffffff", accentColor: "#0284c7" },
+  { name: "Clean Light", headerBgColor: "#ffffff", headerTextColor: "#0f172a", accentColor: "#0284c7" },
+  { name: "Athletic Blue", headerBgColor: "#0369a1", headerTextColor: "#ffffff", accentColor: "#0284c7" },
+  { name: "Track Crimson", headerBgColor: "#991b1b", headerTextColor: "#ffffff", accentColor: "#dc2626" },
+  { name: "Endurance Forest", headerBgColor: "#14532d", headerTextColor: "#ffffff", accentColor: "#059669" },
+];
+
+function isLightHexColor(hex: string): boolean {
+  if (!/^#[0-9a-fA-F]{6}$/.test(hex)) return false;
+  const r = parseInt(hex.slice(1, 3), 16);
+  const g = parseInt(hex.slice(3, 5), 16);
+  const b = parseInt(hex.slice(5, 7), 16);
+  return (0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.72;
+}
+
 interface PrivacySettings {
   publicShowEventsList: boolean;
   publicShowEventTime: boolean;
@@ -220,6 +250,7 @@ interface FullClubSettings {
   contactRecipients: Array<{ id: string; label: string; email: string }>;
   slackWebhooks: SlackWebhookSetting[];
   memberCommunityLinks: MemberCommunityLinksSetting;
+  emailTheme: EmailThemeSetting;
   donationsEnabled: boolean;
   donationSuggestedAmountsCents: number[];
   donationNote: string;
@@ -252,6 +283,14 @@ const DEFAULT_ADMIN_SETTINGS: FullClubSettings = {
     slackInviteUrl: "",
     stravaEnabled: false,
     stravaClubUrl: "",
+  },
+  emailTheme: {
+    logoUrl: "",
+    logoHeightPx: 44,
+    headerBgColor: "#0f172a",
+    headerTextColor: "#ffffff",
+    accentColor: "#0284c7",
+    footerNote: "",
   },
   donationsEnabled: true,
   donationSuggestedAmountsCents: [2500, 5000, 10000, 25000],
@@ -617,7 +656,14 @@ export function AdminView() {
       if (lData.lists.length > 0 && !lData.lists.some((l) => l.slug === annListSlug)) {
         setAnnListSlug(lData.lists[0].slug);
       }
-      setSettings(sData.settings);
+      setSettings({
+        ...DEFAULT_ADMIN_SETTINGS,
+        ...sData.settings,
+        emailTheme: {
+          ...DEFAULT_ADMIN_SETTINGS.emailTheme,
+          ...(sData.settings.emailTheme ?? {}),
+        },
+      });
       setMonthlyLimitInput(String(sData.settings.monthlyEmailLimit ?? 3000));
       setDonationAmountsText(
         sData.settings.donationSuggestedAmountsCents.map((c) => Math.round(c / 100)).join(", "),
@@ -1920,7 +1966,17 @@ export function AdminView() {
           <form className="card grid" onSubmit={(e) => void handleSendAnnouncement(e)}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
               <h3 style={{ margin: 0 }}>Send Club Email &amp; Announcement</h3>
-              <div style={{ display: "flex", gap: 6 }}>
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                <button
+                  type="button"
+                  className="toolbar-btn"
+                  onClick={() => {
+                    setTab("settings");
+                    setSettingsSection("general");
+                  }}
+                >
+                  Customize Theme &amp; Logo
+                </button>
                 {(["edit", "desktop", "mobile"] as const).map((m) => (
                   <button
                     key={m}
@@ -1996,46 +2052,98 @@ export function AdminView() {
                   required
                 />
               </>
-            ) : (
-              <div
-                style={{
-                  border: "1px solid #cbd5e1",
-                  borderRadius: 12,
-                  background: "#f8fafc",
-                  padding: 16,
-                  display: "flex",
-                  justifyContent: "center",
-                }}
-              >
+            ) : (() => {
+              const theme = settings.emailTheme;
+              const lightHeader = isLightHexColor(theme.headerBgColor);
+              const eyebrowColor = lightHeader
+                ? theme.accentColor
+                : theme.headerBgColor.toLowerCase() === "#0f172a" && theme.accentColor.toLowerCase() === "#0284c7"
+                  ? "#38bdf8"
+                  : theme.headerTextColor;
+              return (
                 <div
                   style={{
-                    width: "100%",
-                    maxWidth: emailPreviewMode === "mobile" ? 360 : 620,
-                    background: "#fff",
-                    border: "1px solid #e2e8f0",
+                    border: "1px solid #cbd5e1",
                     borderRadius: 12,
-                    overflow: "hidden",
+                    background: "#f8fafc",
+                    padding: 16,
+                    display: "flex",
+                    justifyContent: "center",
                   }}
                 >
-                  <div style={{ background: "#0f172a", color: "#fff", padding: "16px 20px" }}>
-                    <div style={{ fontSize: 11, textTransform: "uppercase", color: "#38bdf8", fontWeight: 700 }}>
-                      Email Preview ({emailPreviewMode})
+                  <div
+                    style={{
+                      width: "100%",
+                      maxWidth: emailPreviewMode === "mobile" ? 360 : 620,
+                      background: "#fff",
+                      border: "1px solid #e2e8f0",
+                      borderRadius: 12,
+                      overflow: "hidden",
+                    }}
+                  >
+                    <div
+                      style={{
+                        background: theme.headerBgColor,
+                        color: theme.headerTextColor,
+                        padding: "18px 22px",
+                        borderBottom: lightHeader ? "1px solid #e2e8f0" : undefined,
+                      }}
+                    >
+                      {theme.logoUrl && theme.logoUrl.startsWith("https://") && (
+                        <img
+                          src={theme.logoUrl}
+                          alt="Club logo"
+                          style={{
+                            display: "block",
+                            maxHeight: theme.logoHeightPx,
+                            width: "auto",
+                            maxWidth: 220,
+                            marginBottom: 10,
+                          }}
+                        />
+                      )}
+                      <div
+                        style={{
+                          fontSize: 11,
+                          letterSpacing: "0.08em",
+                          textTransform: "uppercase",
+                          color: eyebrowColor,
+                          opacity: lightHeader ? 1 : 0.88,
+                          fontWeight: 700,
+                        }}
+                      >
+                        Email Preview ({emailPreviewMode})
+                      </div>
+                      <div style={{ fontSize: 19, fontWeight: 700, marginTop: 4, color: theme.headerTextColor }}>
+                        {annSubject || "(No subject yet)"}
+                      </div>
                     </div>
-                    <div style={{ fontSize: 18, fontWeight: 700, marginTop: 4 }}>
-                      {annSubject || "(No subject yet)"}
+                    <div
+                      style={{ padding: 20, fontSize: 15, color: "#1e293b", lineHeight: 1.6 }}
+                      dangerouslySetInnerHTML={{
+                        __html:
+                          renderSimpleEmailPreviewHtml(annBody, theme.accentColor) ||
+                          '<span style="color:#94a3b8;">Start typing to preview your club email...</span>',
+                      }}
+                    />
+                    <div
+                      style={{
+                        padding: "12px 20px",
+                        background: "#f1f5f9",
+                        borderTop: "1px solid #e2e8f0",
+                        fontSize: 12,
+                        color: "#64748b",
+                      }}
+                    >
+                      {theme.footerNote && (
+                        <div style={{ marginBottom: 4, color: "#475569" }}>{theme.footerNote}</div>
+                      )}
+                      <div>Sent via ClubRoster.</div>
                     </div>
                   </div>
-                  <div
-                    style={{ padding: 20, fontSize: 15, color: "#1e293b" }}
-                    dangerouslySetInnerHTML={{
-                      __html:
-                        renderSimpleEmailPreviewHtml(annBody) ||
-                        '<span style="color:#94a3b8;">Start typing to preview your club email...</span>',
-                    }}
-                  />
                 </div>
-              </div>
-            )}
+              );
+            })()}
 
             <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
               <button type="submit" className="btn" disabled={isBusy("comms:send")}>
@@ -2747,6 +2855,297 @@ export function AdminView() {
                 }}
               >
                 {isBusy("settings:pagerule:add") ? (<><BusySpinner /> Saving...</>) : "Add Page Rule"}
+              </button>
+            </div>
+          </div>
+
+          <div className="card grid">
+            <div>
+              <h3 style={{ margin: 0 }}>Email Branding &amp; Theme</h3>
+              <p className="muted" style={{ margin: "4px 0 0", fontSize: 13 }}>
+                Customize the club logo, header colors, link accent, and footer used across club announcements, test emails, and sign-in emails.
+              </p>
+            </div>
+
+            <div>
+              <div style={{ fontSize: 12, fontWeight: 700, color: "var(--muted)", textTransform: "uppercase", marginBottom: 6 }}>
+                Quick Presets
+              </div>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                {EMAIL_THEME_PRESETS.map((preset) => {
+                  const active =
+                    settings.emailTheme.headerBgColor.toLowerCase() === preset.headerBgColor.toLowerCase() &&
+                    settings.emailTheme.headerTextColor.toLowerCase() === preset.headerTextColor.toLowerCase() &&
+                    settings.emailTheme.accentColor.toLowerCase() === preset.accentColor.toLowerCase();
+                  return (
+                    <button
+                      key={preset.name}
+                      type="button"
+                      className="btn btn-outline"
+                      style={{
+                        padding: "6px 12px",
+                        fontSize: 13,
+                        borderColor: active ? "var(--accent)" : undefined,
+                        background: active ? "#f0f9ff" : undefined,
+                      }}
+                      onClick={() =>
+                        setSettings({
+                          ...settings,
+                          emailTheme: {
+                            ...settings.emailTheme,
+                            headerBgColor: preset.headerBgColor,
+                            headerTextColor: preset.headerTextColor,
+                            accentColor: preset.accentColor,
+                          },
+                        })
+                      }
+                    >
+                      <span
+                        aria-hidden="true"
+                        style={{
+                          display: "inline-block",
+                          width: 12,
+                          height: 12,
+                          borderRadius: 999,
+                          background: preset.headerBgColor,
+                          border: "1px solid #cbd5e1",
+                        }}
+                      />
+                      {preset.name}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div style={{ display: "grid", gap: 10, gridTemplateColumns: "2fr 1fr" }}>
+              <div>
+                <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>
+                  Club Logo URL (HTTPS PNG or JPG)
+                </label>
+                <input
+                  className="input"
+                  type="url"
+                  placeholder="https://yourclub.org/images/logo.png"
+                  value={settings.emailTheme.logoUrl}
+                  onChange={(e) =>
+                    setSettings({
+                      ...settings,
+                      emailTheme: { ...settings.emailTheme, logoUrl: e.target.value },
+                    })
+                  }
+                />
+                <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
+                  Host a PNG or JPG on your website — Gmail and Outlook strip SVG images.
+                </div>
+              </div>
+              <div>
+                <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>
+                  Logo Height (px)
+                </label>
+                <input
+                  className="input"
+                  type="number"
+                  min={20}
+                  max={120}
+                  value={settings.emailTheme.logoHeightPx}
+                  onChange={(e) =>
+                    setSettings({
+                      ...settings,
+                      emailTheme: {
+                        ...settings.emailTheme,
+                        logoHeightPx: Math.min(120, Math.max(20, Number(e.target.value) || 44)),
+                      },
+                    })
+                  }
+                />
+              </div>
+            </div>
+
+            <div style={{ display: "grid", gap: 10, gridTemplateColumns: "repeat(auto-fit,minmax(170px,1fr))" }}>
+              <div>
+                <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Header Background</label>
+                <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                  <input
+                    type="color"
+                    value={/^#[0-9a-fA-F]{6}$/.test(settings.emailTheme.headerBgColor) ? settings.emailTheme.headerBgColor : "#0f172a"}
+                    onChange={(e) =>
+                      setSettings({
+                        ...settings,
+                        emailTheme: { ...settings.emailTheme, headerBgColor: e.target.value },
+                      })
+                    }
+                    style={{ width: 40, height: 38, border: "1px solid #cbd5e1", borderRadius: 6, padding: 2, background: "#fff", cursor: "pointer" }}
+                  />
+                  <input
+                    className="input"
+                    value={settings.emailTheme.headerBgColor}
+                    onChange={(e) =>
+                      setSettings({
+                        ...settings,
+                        emailTheme: { ...settings.emailTheme, headerBgColor: e.target.value },
+                      })
+                    }
+                  />
+                </div>
+              </div>
+              <div>
+                <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Header Text</label>
+                <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                  <input
+                    type="color"
+                    value={/^#[0-9a-fA-F]{6}$/.test(settings.emailTheme.headerTextColor) ? settings.emailTheme.headerTextColor : "#ffffff"}
+                    onChange={(e) =>
+                      setSettings({
+                        ...settings,
+                        emailTheme: { ...settings.emailTheme, headerTextColor: e.target.value },
+                      })
+                    }
+                    style={{ width: 40, height: 38, border: "1px solid #cbd5e1", borderRadius: 6, padding: 2, background: "#fff", cursor: "pointer" }}
+                  />
+                  <input
+                    className="input"
+                    value={settings.emailTheme.headerTextColor}
+                    onChange={(e) =>
+                      setSettings({
+                        ...settings,
+                        emailTheme: { ...settings.emailTheme, headerTextColor: e.target.value },
+                      })
+                    }
+                  />
+                </div>
+              </div>
+              <div>
+                <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Accent &amp; Links</label>
+                <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                  <input
+                    type="color"
+                    value={/^#[0-9a-fA-F]{6}$/.test(settings.emailTheme.accentColor) ? settings.emailTheme.accentColor : "#0284c7"}
+                    onChange={(e) =>
+                      setSettings({
+                        ...settings,
+                        emailTheme: { ...settings.emailTheme, accentColor: e.target.value },
+                      })
+                    }
+                    style={{ width: 40, height: 38, border: "1px solid #cbd5e1", borderRadius: 6, padding: 2, background: "#fff", cursor: "pointer" }}
+                  />
+                  <input
+                    className="input"
+                    value={settings.emailTheme.accentColor}
+                    onChange={(e) =>
+                      setSettings({
+                        ...settings,
+                        emailTheme: { ...settings.emailTheme, accentColor: e.target.value },
+                      })
+                    }
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>
+                Email Footer Note (optional)
+              </label>
+              <input
+                className="input"
+                maxLength={300}
+                placeholder="e.g. Silicon Valley Triathlon Club · 501(c)(3) Nonprofit · svtc.org"
+                value={settings.emailTheme.footerNote}
+                onChange={(e) =>
+                  setSettings({
+                    ...settings,
+                    emailTheme: { ...settings.emailTheme, footerNote: e.target.value },
+                  })
+                }
+              />
+            </div>
+
+            {(() => {
+              const t = settings.emailTheme;
+              const light = isLightHexColor(t.headerBgColor);
+              const eyebrow = light
+                ? t.accentColor
+                : t.headerBgColor.toLowerCase() === "#0f172a" && t.accentColor.toLowerCase() === "#0284c7"
+                  ? "#38bdf8"
+                  : t.headerTextColor;
+              return (
+                <div style={{ border: "1px solid #cbd5e1", borderRadius: 10, background: "#f8fafc", padding: 12 }}>
+                  <div style={{ fontSize: 11, fontWeight: 700, textTransform: "uppercase", color: "var(--muted)", marginBottom: 8 }}>
+                    Live Preview
+                  </div>
+                  <div style={{ maxWidth: 460, margin: "0 auto", background: "#fff", border: "1px solid #e2e8f0", borderRadius: 10, overflow: "hidden" }}>
+                    <div
+                      style={{
+                        background: t.headerBgColor,
+                        color: t.headerTextColor,
+                        padding: "14px 18px",
+                        borderBottom: light ? "1px solid #e2e8f0" : undefined,
+                      }}
+                    >
+                      {t.logoUrl && t.logoUrl.startsWith("https://") && (
+                        <img
+                          src={t.logoUrl}
+                          alt="Club logo preview"
+                          style={{ display: "block", maxHeight: t.logoHeightPx, width: "auto", maxWidth: 200, marginBottom: 8 }}
+                        />
+                      )}
+                      <div style={{ fontSize: 10, letterSpacing: "0.08em", textTransform: "uppercase", color: eyebrow, opacity: light ? 1 : 0.88, fontWeight: 700 }}>
+                        Your Club Name
+                      </div>
+                      <div style={{ fontSize: 16, fontWeight: 700, marginTop: 3, color: t.headerTextColor }}>
+                        Weekly Training &amp; Club Update
+                      </div>
+                    </div>
+                    <div style={{ padding: "14px 18px", fontSize: 13, color: "#1e293b", lineHeight: 1.55 }}>
+                      Join us this weekend for our group ride and track workout.{" "}
+                      <span style={{ color: t.accentColor, textDecoration: "underline" }}>View full schedule</span>
+                    </div>
+                    <div style={{ padding: "10px 18px", background: "#f1f5f9", borderTop: "1px solid #e2e8f0", fontSize: 11, color: "#64748b" }}>
+                      {t.footerNote && <div style={{ marginBottom: 3, color: "#475569" }}>{t.footerNote}</div>}
+                      <div>Sent via ClubRoster.</div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
+            <div>
+              <button
+                type="button"
+                className="btn"
+                disabled={isBusy("settings:email-theme")}
+                onClick={() => {
+                  const t = settings.emailTheme;
+                  if (t.logoUrl.trim() && !t.logoUrl.trim().startsWith("https://")) {
+                    setError("Club logo URL must start with https://");
+                    return;
+                  }
+                  if (
+                    !/^#[0-9a-fA-F]{6}$/.test(t.headerBgColor.trim()) ||
+                    !/^#[0-9a-fA-F]{6}$/.test(t.headerTextColor.trim()) ||
+                    !/^#[0-9a-fA-F]{6}$/.test(t.accentColor.trim())
+                  ) {
+                    setError("Theme colors must be 6-digit hex values like #0f172a.");
+                    return;
+                  }
+                  void saveSettingsPatch(
+                    {
+                      emailTheme: {
+                        logoUrl: t.logoUrl.trim(),
+                        logoHeightPx: t.logoHeightPx,
+                        headerBgColor: t.headerBgColor.trim(),
+                        headerTextColor: t.headerTextColor.trim(),
+                        accentColor: t.accentColor.trim(),
+                        footerNote: t.footerNote.trim(),
+                      },
+                    },
+                    "Email branding & theme saved.",
+                    "settings:email-theme",
+                  );
+                }}
+              >
+                {isBusy("settings:email-theme") ? (<><BusySpinner /> Saving...</>) : "Save Email Theme"}
               </button>
             </div>
           </div>

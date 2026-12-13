@@ -496,6 +496,21 @@ const OptionalHttpsUrlSchema = z
   .refine((v) => v === "" || v.startsWith("https://"), "Must be an https:// URL")
   .default("");
 
+const HexColorSchema = z
+  .string()
+  .trim()
+  .regex(/^#[0-9a-fA-F]{6}$/, "Must be a 6-digit hex color like #0f172a");
+
+export const EmailThemeSchema = z.object({
+  logoUrl: OptionalHttpsUrlSchema,
+  logoHeightPx: z.number().int().min(20).max(120).default(44),
+  headerBgColor: HexColorSchema.default("#0f172a"),
+  headerTextColor: HexColorSchema.default("#ffffff"),
+  accentColor: HexColorSchema.default("#0284c7"),
+  footerNote: z.string().trim().max(300).default(""),
+});
+export type EmailTheme = z.infer<typeof EmailThemeSchema>;
+
 export const MemberCommunityLinksSchema = z.object({
   slackEnabled: z.boolean().default(false),
   slackInviteUrl: OptionalHttpsUrlSchema,
@@ -535,6 +550,7 @@ export const ClubSettingsSchema = z.object({
   contactRecipients: z.array(ContactRecipientSchema).max(30),
   slackWebhooks: z.array(SlackWebhookTargetSchema).max(20),
   memberCommunityLinks: MemberCommunityLinksSchema,
+  emailTheme: EmailThemeSchema,
   donationsEnabled: z.boolean(),
   donationSuggestedAmountsCents: z.array(z.number().int().min(100).max(10000000)).min(1).max(8),
   donationNote: z.string().max(500),
@@ -552,7 +568,7 @@ export interface PublicMemberCommunityLinks {
 export interface PublicClubSettings
   extends Omit<
     ClubSettings,
-    "contactRecipients" | "slackWebhooks" | "memberCommunityLinks" | "monthlyEmailLimit"
+    "contactRecipients" | "slackWebhooks" | "memberCommunityLinks" | "emailTheme" | "monthlyEmailLimit"
   > {
   contactRecipients: Array<{ id: string; label: string }>;
   memberCommunityLinks?: PublicMemberCommunityLinks;

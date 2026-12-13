@@ -110,6 +110,7 @@ export async function dispatchAnnouncement(
   let sent = 0;
   let failed = 0;
   const webArchiveUrl = ann.isPublicArchive ? `${config.APP_URL}/#announcements` : undefined;
+  const clubSettings = await getClubSettings(db);
 
   for (const recipient of recipientMap.values()) {
     const unsubscribeUrl = recipient.unsubscribeToken
@@ -123,6 +124,7 @@ export async function dispatchAnnouncement(
       bodyMarkdown: ann.bodyMarkdown,
       unsubscribeUrl,
       webArchiveUrl,
+      theme: clubSettings.emailTheme,
     });
 
     try {
@@ -395,12 +397,14 @@ function sanitizeRichEmailHtml(rawHtml: string): string {
       ? sanitizeRichEmailHtml(data.bodyHtml.trim())
       : renderMarkdownToHtml(data.bodyMarkdown);
 
+    const clubSettings = await getClubSettings(db);
     const rendered = renderAnnouncementEmail({
       clubName: config.CLUB_NAME,
       subject: `[Test] ${data.subject}`,
       bodyHtml,
       bodyMarkdown: data.bodyMarkdown,
       webArchiveUrl: `${config.APP_URL}/#announcements`,
+      theme: clubSettings.emailTheme,
     });
 
     await deps.emailSender.send({

@@ -2855,4 +2855,79 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
     expect(edited.customFields.shirtSize).toBe("M");
     expect(edited.clubRoles.some((r: { slug: string }) => r.slug === "president")).toBe(true);
   });
+
+  it("applies club emailTheme (logo, colors, and footer note) to announcements, test emails, and sign-in emails", async () => {
+    const admin = await signInAs("admin@thedemoclub.org");
+
+    const patchTheme = await inject({
+      method: "PATCH",
+      url: "/api/v1/admin/settings",
+      headers: { cookie: admin.cookie },
+      payload: {
+        emailTheme: {
+          logoUrl: "https://thedemoclub.org/images/logo.png",
+          logoHeightPx: 48,
+          headerBgColor: "#ffffff",
+          headerTextColor: "#0f172a",
+          accentColor: "#dc2626",
+          footerNote: "Demo Endurance Club · 501(c)(3) Nonprofit",
+        },
+      },
+    });
+    expect(patchTheme.statusCode).toBe(200);
+    expect(patchTheme.json().settings.emailTheme.logoUrl).toBe("https://thedemoclub.org/images/logo.png");
+    expect(patchTheme.json().settings.emailTheme.accentColor).toBe("#dc2626");
+
+    // 1. Test announcement email renders logo, custom colors, accent links, and footer note
+    built.emailSender.clearMemory();
+    const testEmailRes = await inject({
+      method: "POST",
+      url: "/api/v1/comms/announcements/test",
+      headers: { cookie: admin.cookie },
+      payload: {
+        subject: "Spring Race Kickoff",
+        bodyMarkdown: "Check out the [race calendar](https://thedemoclub.org/events) for details.",
+      },
+    });
+    expect(testEmailRes.statusCode).toBe(200);
+    const sentTest = built.emailSender.getSentMemory().find((m) => m.subject.includes("Spring Race Kickoff"));
+    expect(sentTest).toBeTruthy();
+    expect(sentTest!.html).toContain("https://thedemoclub.org/images/logo.png");
+    expect(sentTest!.html).toContain("max-height:48px");
+    expect(sentTest!.html).toContain("background:#ffffff");
+    expect(sentTest!.html).toContain("color:#dc2626");
+    expect(sentTest!.html).toContain("Demo Endurance Club · 501(c)(3) Nonprofit");
+
+    // 2. Magic-link sign-in email also applies the club's logo, header, accent CTA, and footer note
+    built.emailSender.clearMemory();
+    const magicRes = await inject({
+      method: "POST",
+      url: "/api/v1/auth/magic-link",
+      payload: { email: "maya.chen@example.com" },
+    });
+    expect(magicRes.statusCode).toBe(200);
+    const sentMagic = built.emailSender.getSentMemory().find((m) => m.to === "maya.chen@example.com");
+    expect(sentMagic).toBeTruthy();
+    expect(sentMagic!.html).toContain("https://thedemoclub.org/images/logo.png");
+    expect(sentMagic!.html).toContain("background:#dc2626");
+    expect(sentMagic!.html).toContain("Demo Endurance Club · 501(c)(3) Nonprofit");
+
+    // 3. Invalid non-HTTPS logoUrl or invalid hex rejected with 400
+    const badTheme = await inject({
+      method: "PATCH",
+      url: "/api/v1/admin/settings",
+      headers: { cookie: admin.cookie },
+      payload: {
+        emailTheme: {
+          logoUrl: "http://insecure.example.com/logo.png",
+          logoHeightPx: 44,
+          headerBgColor: "#0f172a",
+          headerTextColor: "#ffffff",
+          accentColor: "#0284c7",
+          footerNote: "",
+        },
+      },
+    });
+    expect(badTheme.statusCode).toBe(400);
+  });
 });

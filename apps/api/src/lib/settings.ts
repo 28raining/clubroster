@@ -31,6 +31,14 @@ export const DEFAULT_CLUB_SETTINGS: ClubSettings = {
     stravaEnabled: false,
     stravaClubUrl: "",
   },
+  emailTheme: {
+    logoUrl: "",
+    logoHeightPx: 44,
+    headerBgColor: "#0f172a",
+    headerTextColor: "#ffffff",
+    accentColor: "#0284c7",
+    footerNote: "",
+  },
   donationsEnabled: true,
   donationSuggestedAmountsCents: [2500, 5000, 10000, 25000],
   donationNote: "Thank you for supporting our community club and local athlete programs.",
@@ -94,6 +102,36 @@ function mergeSettings(raw: Partial<ClubSettings> | undefined): ClubSettings {
         typeof val.memberCommunityLinks?.stravaClubUrl === "string"
           ? val.memberCommunityLinks.stravaClubUrl.trim()
           : DEFAULT_CLUB_SETTINGS.memberCommunityLinks.stravaClubUrl,
+    },
+    emailTheme: {
+      logoUrl:
+        typeof val.emailTheme?.logoUrl === "string"
+          ? val.emailTheme.logoUrl.trim()
+          : DEFAULT_CLUB_SETTINGS.emailTheme.logoUrl,
+      logoHeightPx:
+        typeof val.emailTheme?.logoHeightPx === "number" &&
+        Number.isFinite(val.emailTheme.logoHeightPx)
+          ? Math.min(120, Math.max(20, Math.floor(val.emailTheme.logoHeightPx)))
+          : DEFAULT_CLUB_SETTINGS.emailTheme.logoHeightPx,
+      headerBgColor:
+        typeof val.emailTheme?.headerBgColor === "string" &&
+        /^#[0-9a-fA-F]{6}$/.test(val.emailTheme.headerBgColor.trim())
+          ? val.emailTheme.headerBgColor.trim()
+          : DEFAULT_CLUB_SETTINGS.emailTheme.headerBgColor,
+      headerTextColor:
+        typeof val.emailTheme?.headerTextColor === "string" &&
+        /^#[0-9a-fA-F]{6}$/.test(val.emailTheme.headerTextColor.trim())
+          ? val.emailTheme.headerTextColor.trim()
+          : DEFAULT_CLUB_SETTINGS.emailTheme.headerTextColor,
+      accentColor:
+        typeof val.emailTheme?.accentColor === "string" &&
+        /^#[0-9a-fA-F]{6}$/.test(val.emailTheme.accentColor.trim())
+          ? val.emailTheme.accentColor.trim()
+          : DEFAULT_CLUB_SETTINGS.emailTheme.accentColor,
+      footerNote:
+        typeof val.emailTheme?.footerNote === "string"
+          ? val.emailTheme.footerNote.trim().slice(0, 300)
+          : DEFAULT_CLUB_SETTINGS.emailTheme.footerNote,
     },
     donationsEnabled:
       typeof val.donationsEnabled === "boolean"
@@ -160,6 +198,7 @@ export function toPublicClubSettings(
   const {
     slackWebhooks: _slackWebhooks,
     memberCommunityLinks,
+    emailTheme: _emailTheme,
     contactRecipients,
     monthlyEmailLimit: _monthlyEmailLimit,
     ...rest

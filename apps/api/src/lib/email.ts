@@ -1,5 +1,6 @@
 import { desc, eq, notInArray } from "drizzle-orm";
 import { marked } from "marked";
+import type { EmailTheme } from "@clubroster/shared";
 import type { AppConfig } from "../config.js";
 import type { Database } from "../db/index.js";
 import { clubSettings, devEmails } from "../db/schema.js";
@@ -96,6 +97,111 @@ export function renderMarkdownToHtml(markdown: string): string {
   return marked.parse(markdown, { async: false, gfm: true, breaks: true }) as string;
 }
 
+const DEFAULT_EMAIL_THEME: EmailTheme = {
+  logoUrl: "",
+  logoHeightPx: 44,
+  headerBgColor: "#0f172a",
+  headerTextColor: "#ffffff",
+  accentColor: "#0284c7",
+  footerNote: "",
+};
+
+function sanitizeHexColor(hex: string | undefined, fallback: string): string {
+  if (!hex) return fallback;
+  const trimmed = hex.trim();
+  return /^#[0-9a-fA-F]{6}$/.test(trimmed) ? trimmed : fallback;
+}
+
+function isLightHex(hex: string): boolean {
+  const r = parseInt(hex.slice(1, 3), 16);
+  const g = parseInt(hex.slice(3, 5), 16);
+  const b = parseInt(hex.slice(5, 7), 16);
+  return (0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.72;
+}
+
+function resolveEmailTheme(raw?: Partial<EmailTheme>): EmailTheme {
+  const logoUrl =
+    typeof raw?.logoUrl === "string" && raw.logoUrl.trim().startsWith("https://")
+      ? raw.logoUrl.trim()
+      : "";
+  const logoHeightPx =
+    typeof raw?.logoHeightPx === "number" && Number.isFinite(raw.logoHeightPx)
+      ? Math.min(120, Math.max(20, Math.floor(raw.logoHeightPx)))
+      : DEFAULT_EMAIL_THEME.logoHeightPx;
+  return {
+    logoUrl,
+    logoHeightPx,
+    headerBgColor: sanitizeHexColor(raw?.headerBgColor, DEFAULT_EMAIL_THEME.headerBgColor),
+    headerTextColor: sanitizeHexColor(raw?.headerTextColor, DEFAULT_EMAIL_THEME.headerTextColor),
+    accentColor: sanitizeHexColor(raw?.accentColor, DEFAULT_EMAIL_THEME.accentColor),
+    footerNote: typeof raw?.footerNote === "string" ? raw.footerNote.trim().slice(0, 300) : "",
+  };
+}
+
+function applyAccentToBareLinks(html: string, accentColor: string): string {
+  return html.replace(/<a\b(?![^>]*\bstyle=)([^>]*)>/gi, `<a style="color:${accentColor};"$1>`);
+}
+
+function renderBrandedEmailShell(params: {
+  clubName: string;
+  heading: string;
+  bodyHtml: string;
+  theme?: Partial<EmailTheme>;
+  footerLinksHtml?: string;
+}): string {
+  const theme = resolveEmailTheme(params.theme);
+  const lightHeader = isLightHex(theme.headerBgColor);
+  const eyebrowColor = lightHeader
+    ? theme.accentColor
+    : theme.headerBgColor.toLowerCase() === "#0f172a" && theme.accentColor.toLowerCase() === "#0284c7"
+      ? "#38bdf8"
+      : theme.headerTextColor;
+  const eyebrowStyle = lightHeader
+    ? `font-size:12px;letter-spacing:0.08em;text-transform:uppercase;color:${eyebrowColor};font-weight:700;`
+    : `font-size:12px;letter-spacing:0.08em;text-transform:uppercase;color:${eyebrowColor};opacity:0.88;font-weight:700;`;
+  const logoHtml = theme.logoUrl
+    ? `<img src="${escapeHtml(theme.logoUrl)}" alt="${escapeHtml(params.clubName)}" height="${theme.logoHeightPx}" style="display:block;max-height:${theme.logoHeightPx}px;width:auto;max-width:240px;margin:0 0 12px;border:0;" />`
+    : "";
+  const headerBorder = lightHeader ? "border-bottom:1px solid #e2e8f0;" : "";
+  const footerNoteHtml = theme.footerNote
+    ? `<div style="margin-bottom:6px;color:#475569;">${escapeHtml(theme.footerNote)}</div>`
+    : "";
+
+  return `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /></head>
+<body style="margin:0;padding:0;background:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#0f172a;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="padding:24px 12px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:640px;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;">
+          <tr>
+            <td style="background:${theme.headerBgColor};color:${theme.headerTextColor};padding:20px 24px;${headerBorder}">
+              ${logoHtml}
+              <div style="${eyebrowStyle}">${escapeHtml(params.clubName)}</div>
+              <h1 style="margin:6px 0 0;font-size:22px;line-height:1.3;color:${theme.headerTextColor};">${escapeHtml(params.heading)}</h1>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:24px;font-size:16px;line-height:1.65;color:#1e293b;">
+              ${applyAccentToBareLinks(params.bodyHtml, theme.accentColor)}
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:16px 24px;background:#f1f5f9;border-top:1px solid #e2e8f0;font-size:13px;color:#64748b;">
+              ${footerNoteHtml}
+              <div>Sent by ${escapeHtml(params.clubName)} via ClubRoster.</div>
+              ${params.footerLinksHtml ? `<div style="margin-top:8px;">${params.footerLinksHtml}</div>` : ""}
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+}
+
 /**
  * Renders a full-body club announcement email so members read the ENTIRE
  * message directly in their inbox without clicking through to the website.
@@ -107,50 +213,28 @@ export function renderAnnouncementEmail(params: {
   bodyMarkdown: string;
   unsubscribeUrl?: string;
   webArchiveUrl?: string;
+  theme?: Partial<EmailTheme>;
 }): { html: string; text: string } {
+  const theme = resolveEmailTheme(params.theme);
   const footerLinks: string[] = [];
   if (params.webArchiveUrl) {
     footerLinks.push(
-      `<a href="${escapeHtml(params.webArchiveUrl)}" style="color:#475569;">View in browser</a>`,
+      `<a href="${escapeHtml(params.webArchiveUrl)}" style="color:${theme.accentColor};">View in browser</a>`,
     );
   }
   if (params.unsubscribeUrl) {
     footerLinks.push(
-      `<a href="${escapeHtml(params.unsubscribeUrl)}" style="color:#475569;">Unsubscribe from this list</a>`,
+      `<a href="${escapeHtml(params.unsubscribeUrl)}" style="color:${theme.accentColor};">Unsubscribe from this list</a>`,
     );
   }
 
-  const html = `<!doctype html>
-<html lang="en">
-<head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /></head>
-<body style="margin:0;padding:0;background:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#0f172a;">
-  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="padding:24px 12px;">
-    <tr>
-      <td align="center">
-        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:640px;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;">
-          <tr>
-            <td style="background:#0f172a;color:#ffffff;padding:20px 24px;">
-              <div style="font-size:12px;letter-spacing:0.08em;text-transform:uppercase;color:#38bdf8;font-weight:700;">${escapeHtml(params.clubName)}</div>
-              <h1 style="margin:6px 0 0;font-size:22px;line-height:1.3;color:#ffffff;">${escapeHtml(params.subject)}</h1>
-            </td>
-          </tr>
-          <tr>
-            <td style="padding:24px;font-size:16px;line-height:1.65;color:#1e293b;">
-              ${params.bodyHtml}
-            </td>
-          </tr>
-          <tr>
-            <td style="padding:16px 24px;background:#f1f5f9;border-top:1px solid #e2e8f0;font-size:13px;color:#64748b;">
-              Sent by ${escapeHtml(params.clubName)} via ClubRoster.
-              ${footerLinks.length > 0 ? `<div style="margin-top:8px;">${footerLinks.join(" &middot; ")}</div>` : ""}
-            </td>
-          </tr>
-        </table>
-      </td>
-    </tr>
-  </table>
-</body>
-</html>`;
+  const html = renderBrandedEmailShell({
+    clubName: params.clubName,
+    heading: params.subject,
+    bodyHtml: params.bodyHtml,
+    theme,
+    footerLinksHtml: footerLinks.length > 0 ? footerLinks.join(" &middot; ") : undefined,
+  });
 
   const textParts = [
     `${params.clubName} — ${params.subject}`,
@@ -159,11 +243,38 @@ export function renderAnnouncementEmail(params: {
     params.bodyMarkdown,
     "",
     "---",
+    theme.footerNote ? theme.footerNote : "",
     params.webArchiveUrl ? `View online: ${params.webArchiveUrl}` : "",
     params.unsubscribeUrl ? `Unsubscribe: ${params.unsubscribeUrl}` : "",
   ].filter(Boolean);
 
   return { html, text: textParts.join("\n") };
+}
+
+export function renderSignInEmail(params: {
+  clubName: string;
+  verifyUrl: string;
+  code: string;
+  theme?: Partial<EmailTheme>;
+}): { html: string; text: string } {
+  const theme = resolveEmailTheme(params.theme);
+  const bodyHtml = `
+    <p style="margin:0 0 16px;color:#334155;line-height:1.6;">Tap the button below to sign in instantly (you&rsquo;ll stay signed in for 90 days):</p>
+    <p style="margin:24px 0;">
+      <a href="${escapeHtml(params.verifyUrl)}" style="display:inline-block;background:${theme.accentColor};color:#ffffff;text-decoration:none;font-weight:600;padding:12px 24px;border-radius:8px;">Sign in to ${escapeHtml(params.clubName)}</a>
+    </p>
+    <p style="margin:0 0 12px;color:#334155;line-height:1.6;">Or enter this 6-digit code in the browser or app where you started:</p>
+    <div style="font-size:32px;font-weight:700;letter-spacing:0.2em;color:#0f172a;background:#f1f5f9;padding:14px 20px;border-radius:8px;display:inline-block;">${escapeHtml(params.code)}</div>
+    <p style="margin:20px 0 0;font-size:13px;color:#64748b;">This link and code expire in 15 minutes.</p>
+  `;
+  const html = renderBrandedEmailShell({
+    clubName: params.clubName,
+    heading: `Sign in to ${params.clubName}`,
+    bodyHtml,
+    theme,
+  });
+  const text = `Sign in to ${params.clubName}\n\nMagic link: ${params.verifyUrl}\n6-digit code: ${params.code}\n\nExpires in 15 minutes.`;
+  return { html, text };
 }
 
 const EMAIL_STATUS_KEY = "email_status";
