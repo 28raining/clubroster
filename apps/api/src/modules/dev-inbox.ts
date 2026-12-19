@@ -90,14 +90,14 @@ function renderDevInboxHtml(clubName: string): string {
     function esc(s) {
       return String(s || "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
     }
-    let lastHash = "";
+    let lastHash = null;
     async function load() {
       try {
         const res = await fetch("/api/v1/dev/inbox", { cache: "no-store" });
         const data = await res.json();
         const msgs = data.messages || [];
         const hash = msgs.map((m) => m.id).join("|");
-        if (hash === lastHash && root.children.length > 0) return;
+        if (hash === lastHash) return;
         lastHash = hash;
         if (msgs.length === 0) {
           root.innerHTML = '<div class="empty">No emails yet. Request a magic link from the club site to see it appear here instantly!</div>';
