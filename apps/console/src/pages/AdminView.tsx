@@ -604,6 +604,8 @@ export function AdminView() {
   const [clubName, setClubName] = useState("");
   const [clubDomain, setClubDomain] = useState("yourclub.org");
   const [emailRoutingStatus, setEmailRoutingStatus] = useState<EmailRoutingStatus | null>(null);
+  const [loadingEmailRouting, setLoadingEmailRouting] = useState(true);
+  const [loadingUsage, setLoadingUsage] = useState(true);
   const [renewalDaysInput, setRenewalDaysInput] = useState("30, 7");
   const [oauthConnections, setOauthConnections] = useState<OAuthConnectionRecord[]>([]);
   const [lists, setLists] = useState<MailingListRecord[]>([]);
@@ -784,9 +786,27 @@ export function AdminView() {
     if (tData.summary) setTxSummary(tData.summary);
   };
 
+  const loadBackgroundStatuses = () => {
+    setLoadingUsage(true);
+    void apiFetch<UsageReport>("/api/v1/admin/usage")
+      .then((uData) => setUsage(uData))
+      .catch(() => null)
+      .finally(() => setLoadingUsage(false));
+
+    setLoadingEmailRouting(true);
+    void apiFetch<EmailRoutingStatus>("/api/v1/admin/email-routing/status")
+      .then((erData) => {
+        setEmailRoutingStatus(erData);
+        if (erData.clubDomain) setClubDomain(erData.clubDomain);
+      })
+      .catch(() => null)
+      .finally(() => setLoadingEmailRouting(false));
+  };
+
   const loadAll = async () => {
+    loadBackgroundStatuses();
     try {
-      const [mData, rData, mtData, eData, aData, tData, kData, lData, sData, uData, hData, erData] = await Promise.all([
+      const [mData, rData, mtData, eData, aData, tData, kData, lData, sData, hData] = await Promise.all([
         apiFetch<{ counts: Record<string, number>; members: AdminMember[] }>(
           "/api/v1/admin/members?includeDeleted=true",
         ),
@@ -804,12 +824,10 @@ export function AdminView() {
         })),
         apiFetch<{ lists: MailingListRecord[] }>("/api/v1/comms/lists"),
         apiFetch<{ settings: FullClubSettings }>("/api/v1/admin/settings"),
-        apiFetch<UsageReport>("/api/v1/admin/usage").catch(() => null),
         apiFetch<{ clubName?: string; clubDomain?: string }>("/api/v1/health").catch(() => ({
           clubName: "",
           clubDomain: "",
         })),
-        apiFetch<EmailRoutingStatus>("/api/v1/admin/email-routing/status").catch(() => null),
       ]);
       setCounts(mData.counts);
       setMembers(mData.members);
@@ -821,10 +839,6 @@ export function AdminView() {
       if (tData.summary) setTxSummary(tData.summary);
       if (hData.clubName) setClubName(hData.clubName);
       if (hData.clubDomain) setClubDomain(hData.clubDomain);
-      if (erData) {
-        setEmailRoutingStatus(erData);
-        if (erData.clubDomain) setClubDomain(erData.clubDomain);
-      }
       setOauthConnections(kData.connections);
       setLists(lData.lists);
       if (lData.lists.length > 0 && !lData.lists.some((l) => l.slug === annListSlug)) {
@@ -857,7 +871,6 @@ export function AdminView() {
       setDonationAmountsText(
         sData.settings.donationSuggestedAmountsCents.map((c) => Math.round(c / 100)).join(", "),
       );
-      if (uData) setUsage(uData);
       setError("");
     } catch (err) {
       setError((err as Error).message);
@@ -3017,6 +3030,12 @@ export function AdminView() {
                   </div>
                 </div>
 
+                {!emailRoutingStatus && loadingEmailRouting && (
+                  <div className="muted" style={{ fontSize: 13, display: "inline-flex", alignItems: "center", gap: 6 }}>
+                    <BusySpinner /> Checking Cloudflare &amp; email status...
+                  </div>
+                )}
+
                 {emailRoutingStatus && (() => {
                   const showOutbound =
                     emailRoutingStatus.outbound.provider === "cloudflare" ||
@@ -3875,6 +3894,10 @@ export function AdminView() {
                       ) : null}
                     </div>
                   </>
+                ) : loadingUsage ? (
+                  <div className="muted" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                    <BusySpinner /> Loading usage stats...
+                  </div>
                 ) : (
                   <div className="muted">Usage stats are currently unavailable.</div>
                 )}
@@ -3904,6 +3927,10 @@ export function AdminView() {
                       <div className="stat-num" style={{ fontSize: 22 }}>{usage.database.transactions.toLocaleString()}</div>
                       <div className="stat-label">Transactions</div>
                     </div>
+                  </div>
+                ) : loadingUsage ? (
+                  <div className="muted" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                    <BusySpinner /> Loading database counts...
                   </div>
                 ) : (
                   <div className="muted">Database counts unavailable.</div>
