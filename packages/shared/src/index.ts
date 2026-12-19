@@ -148,6 +148,7 @@ export const UpdateProfileSchema = z.object({
   lastName: z.string().trim().min(1).max(80).optional(),
   phone: z.string().trim().max(40).nullable().optional(),
   directoryOptIn: z.boolean().optional(),
+  emailUnsubscribed: z.boolean().optional(),
   customFields: CustomFieldsSchema.optional(),
 });
 
@@ -245,6 +246,9 @@ export function normalizeAdminUpsertMemberInput(raw: unknown): unknown {
   if (out.emailBounced === undefined && r.email_bounced !== undefined) {
     out.emailBounced = r.email_bounced;
   }
+  if (out.emailUnsubscribed === undefined && r.email_unsubscribed !== undefined) {
+    out.emailUnsubscribed = r.email_unsubscribed;
+  }
   if (out.customFields === undefined) {
     if (r.custom_fields !== undefined) out.customFields = r.custom_fields;
     else if (r.custom_fields_json !== undefined) out.customFields = r.custom_fields_json;
@@ -283,6 +287,9 @@ export function normalizeAdminUpsertMemberInput(raw: unknown): unknown {
   if (out.emailBounced !== undefined) {
     out.emailBounced = coerceOptionalBoolean(out.emailBounced);
   }
+  if (out.emailUnsubscribed !== undefined) {
+    out.emailUnsubscribed = coerceOptionalBoolean(out.emailUnsubscribed);
+  }
   if (out.customFields !== undefined) {
     out.customFields = coerceOptionalCustomFields(out.customFields);
   }
@@ -305,6 +312,7 @@ export const AdminUpsertMemberBaseSchema = z.object({
   expiresAt: z.string().datetime().nullable().optional(),
   directoryOptIn: z.boolean().optional(),
   emailBounced: z.boolean().optional(),
+  emailUnsubscribed: z.boolean().optional(),
   customFields: CustomFieldsSchema.optional(),
   clubRoles: z.array(z.string().trim().toLowerCase().min(1).max(48)).max(20).optional(),
   waiverAcceptedAt: z.string().datetime().nullable().optional(),
@@ -359,6 +367,7 @@ export const AdminPatchMemberSchema = z.object({
   expiresAt: z.preprocess(coerceOptionalNullableDatetime, z.string().datetime().nullable()).optional(),
   directoryOptIn: z.boolean().optional(),
   emailBounced: z.boolean().optional(),
+  emailUnsubscribed: z.boolean().optional(),
   customFields: CustomFieldsSchema.optional(),
   clubRoles: z.array(z.string().trim().toLowerCase().min(1).max(48)).max(20).optional(),
 });
@@ -503,6 +512,7 @@ export const CreateAnnouncementSchema = z.object({
   clubRoleSlug: z.string().trim().min(1).max(80).optional(),
   expiringWithinDays: z.number().int().min(1).max(365).optional(),
   isPublicArchive: z.boolean().default(true),
+  includeUnsubscribed: z.boolean().default(false),
   sendNow: z.boolean().default(true),
   scheduledFor: z.string().datetime().nullable().optional(),
 });

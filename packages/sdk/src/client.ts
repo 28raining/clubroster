@@ -15,6 +15,7 @@ export interface ClubUser {
   phone: string | null;
   role: "member" | "coach" | "admin";
   directoryOptIn: boolean;
+  emailUnsubscribed?: boolean;
   customFields: Record<string, string | number | boolean | null>;
   membershipStatus: "active" | "pending" | "expired" | "canceled";
   membershipExpiresAt: string | null;
@@ -496,6 +497,7 @@ export class ClubRosterClient {
     lastName?: string;
     phone?: string | null;
     directoryOptIn?: boolean;
+    emailUnsubscribed?: boolean;
     customFields?: Record<string, string>;
   }) {
     const data = await this.request<{ user: ClubUser }>("/api/v1/members/me", {

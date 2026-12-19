@@ -2210,9 +2210,16 @@ class CrMemberProfileElement extends HTMLElement {
         </div>
 
         <div class="cr-card">
-          <h3 style="margin-top:0;">Email Announcement Lists</h3>
+          <h3 style="margin-top:0;">Email Preferences</h3>
           <p class="cr-muted" style="margin-top:0;">Club announcements and workout updates are delivered directly to your inbox.</p>
           <div class="cr-grid">
+            <label style="display:flex;justify-content:space-between;align-items:center;gap:12px;padding:8px 0;border-bottom:1px solid #e2e8f0;">
+              <div>
+                <strong>Club Announcements &amp; Blasts</strong>
+                <div class="cr-muted">Receive club-wide emails and updates. Essential account emails (sign-in codes, receipts, registered event updates) are always sent.</div>
+              </div>
+              <input type="checkbox" data-global-email-optin ${u.emailUnsubscribed ? "" : "checked"} />
+            </label>
             ${lists
               .map(
                 (l) => `
@@ -2227,6 +2234,7 @@ class CrMemberProfileElement extends HTMLElement {
               )
               .join("")}
           </div>
+          <div data-email-pref-msg></div>
         </div>
       </div>
     `;
@@ -2311,6 +2319,22 @@ class CrMemberProfileElement extends HTMLElement {
         msg.innerHTML = `<div class="cr-alert cr-alert-ok">Profile saved.</div>`;
       } catch (err) {
         msg.innerHTML = `<div class="cr-alert cr-alert-error">${escapeHtml((err as Error).message)}</div>`;
+      }
+    });
+
+    this.querySelector<HTMLInputElement>("[data-global-email-optin]")?.addEventListener("change", async (e) => {
+      const el = e.currentTarget as HTMLInputElement;
+      const prefMsg = this.querySelector("[data-email-pref-msg]");
+      try {
+        await defaultClient.updateProfile({ emailUnsubscribed: !el.checked });
+        if (prefMsg) {
+          prefMsg.innerHTML = `<div class="cr-alert cr-alert-ok" style="margin-top:10px;">${el.checked ? "Subscribed to club announcement emails." : "Unsubscribed from club announcement emails."}</div>`;
+        }
+      } catch (err) {
+        el.checked = !el.checked;
+        if (prefMsg) {
+          prefMsg.innerHTML = `<div class="cr-alert cr-alert-error" style="margin-top:10px;">${escapeHtml((err as Error).message)}</div>`;
+        }
       }
     });
 

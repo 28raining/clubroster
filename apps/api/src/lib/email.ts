@@ -212,6 +212,7 @@ export function renderAnnouncementEmail(params: {
   bodyHtml: string;
   bodyMarkdown: string;
   unsubscribeUrl?: string;
+  unsubscribeLabel?: string;
   webArchiveUrl?: string;
   theme?: Partial<EmailTheme>;
 }): { html: string; text: string } {
@@ -223,8 +224,9 @@ export function renderAnnouncementEmail(params: {
     );
   }
   if (params.unsubscribeUrl) {
+    const label = params.unsubscribeLabel ?? "Unsubscribe from this list";
     footerLinks.push(
-      `<a href="${escapeHtml(params.unsubscribeUrl)}" style="color:${theme.accentColor};">Unsubscribe from this list</a>`,
+      `<a href="${escapeHtml(params.unsubscribeUrl)}" style="color:${theme.accentColor};">${escapeHtml(label)}</a>`,
     );
   }
 

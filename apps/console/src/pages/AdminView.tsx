@@ -63,6 +63,7 @@ interface AdminMember {
   directoryOptIn?: boolean;
   emailBounced: boolean;
   emailBounceReason?: string | null;
+  emailUnsubscribed?: boolean;
   customFields?: Record<string, string | number | boolean | null>;
   clubRoles?: Array<{ id: string; slug: string; title: string }>;
 }
@@ -121,6 +122,7 @@ interface AnnouncementRecord {
   status?: "draft" | "scheduled" | "sent";
   scheduledFor?: string | null;
   isPublicArchive?: boolean;
+  includeUnsubscribed?: boolean;
   recipientCount: number;
   sentAt: string | null;
   createdAt?: string | null;
@@ -658,6 +660,7 @@ export function AdminView() {
   const [editExpiresAt, setEditExpiresAt] = useState("");
   const [editDirectoryOptIn, setEditDirectoryOptIn] = useState(true);
   const [editEmailBounced, setEditEmailBounced] = useState(false);
+  const [editEmailUnsubscribed, setEditEmailUnsubscribed] = useState(false);
   const [editClubRoleSlugs, setEditClubRoleSlugs] = useState<string[]>([]);
   const [editCustomFields, setEditCustomFields] = useState<Record<string, string>>({});
   const [savingMemberEdit, setSavingMemberEdit] = useState(false);
@@ -749,6 +752,7 @@ export function AdminView() {
   const [annExpiringDays, setAnnExpiringDays] = useState("30");
   const [annScheduledFor, setAnnScheduledFor] = useState("");
   const [annPublicArchive, setAnnPublicArchive] = useState(true);
+  const [annIncludeUnsubscribed, setAnnIncludeUnsubscribed] = useState(false);
   const [emailPreviewMode, setEmailPreviewMode] = useState<"edit" | "desktop" | "mobile">("edit");
   const [sendingTestEmail, setSendingTestEmail] = useState(false);
   const annTextareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -990,6 +994,7 @@ export function AdminView() {
     setEditExpiresAt(m.expiresAt ? m.expiresAt.slice(0, 10) : "");
     setEditDirectoryOptIn(m.directoryOptIn ?? true);
     setEditEmailBounced(Boolean(m.emailBounced));
+    setEditEmailUnsubscribed(Boolean(m.emailUnsubscribed));
     setEditClubRoleSlugs((m.clubRoles ?? []).map((r) => r.slug));
     const cf: Record<string, string> = {};
     for (const field of settings.customProfileFields) {
@@ -1032,6 +1037,7 @@ export function AdminView() {
           expiresAt: editExpiresAt || null,
           directoryOptIn: editDirectoryOptIn,
           emailBounced: editEmailBounced,
+          emailUnsubscribed: editEmailUnsubscribed,
           clubRoles: editClubRoleSlugs,
           ...(Object.keys(customFieldPayload).length > 0 ? { customFields: customFieldPayload } : {}),
         }),
@@ -1617,6 +1623,7 @@ export function AdminView() {
     setAnnBody("");
     setAnnScheduledFor("");
     setAnnPublicArchive(true);
+    setAnnIncludeUnsubscribed(false);
     setEmailPreviewMode("edit");
   };
 
@@ -1635,6 +1642,7 @@ export function AdminView() {
     if (a.expiringWithinDays) setAnnExpiringDays(String(a.expiringWithinDays));
     setAnnScheduledFor(a.scheduledFor ? toLocalDateTimeInput(a.scheduledFor) : "");
     setAnnPublicArchive(a.isPublicArchive ?? true);
+    setAnnIncludeUnsubscribed(Boolean(a.includeUnsubscribed));
     setEmailPreviewMode("edit");
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
@@ -1661,6 +1669,7 @@ export function AdminView() {
           ? Math.max(1, Math.min(365, Number(annExpiringDays || 30)))
           : undefined,
       isPublicArchive: annPublicArchive,
+      includeUnsubscribed: annAudience === "event_attendees" ? false : annIncludeUnsubscribed,
       ...(mode === "schedule"
         ? { scheduledFor: new Date(annScheduledFor).toISOString(), sendNow: false }
         : mode === "draft"
@@ -2161,6 +2170,7 @@ export function AdminView() {
                               <td>
                                 {m.email}
                                 {m.emailBounced && <span className="badge badge-red" style={{ marginLeft: 6 }}>Bounced</span>}
+                                {m.emailUnsubscribed && <span className="badge badge-amber" style={{ marginLeft: 6 }}>Unsubscribed</span>}
                               </td>
                               <td>
                                 {isDeleted ? (
@@ -2836,14 +2846,26 @@ export function AdminView() {
             })()}
 
             <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", padding: "10px 12px", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: 10 }}>
-              <label style={{ display: "inline-flex", gap: 8, alignItems: "center", fontSize: 13, cursor: "pointer" }}>
-                <input
-                  type="checkbox"
-                  checked={annPublicArchive}
-                  onChange={(e) => setAnnPublicArchive(e.target.checked)}
-                />
-                Show in club announcements archive after sending
-              </label>
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                <label style={{ display: "inline-flex", gap: 8, alignItems: "center", fontSize: 13, cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={annPublicArchive}
+                    onChange={(e) => setAnnPublicArchive(e.target.checked)}
+                  />
+                  Show in club announcements archive after sending
+                </label>
+                {annAudience !== "event_attendees" && (
+                  <label style={{ display: "inline-flex", gap: 8, alignItems: "center", fontSize: 13, cursor: "pointer", color: annIncludeUnsubscribed ? "#92400e" : undefined }}>
+                    <input
+                      type="checkbox"
+                      checked={annIncludeUnsubscribed}
+                      onChange={(e) => setAnnIncludeUnsubscribed(e.target.checked)}
+                    />
+                    Include unsubscribed members (important club or safety notices only)
+                  </label>
+                )}
+              </div>
               <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
                 <label className="muted" style={{ fontSize: 12, fontWeight: 600 }}>Schedule for (optional):</label>
                 <input
@@ -2913,6 +2935,7 @@ export function AdminView() {
                             {a.memberTypeSlug ? ` (${a.memberTypeSlug})` : ""}
                             {a.clubRoleSlug ? ` (${a.clubRoleSlug})` : ""}
                             {a.expiringWithinDays ? ` (next ${a.expiringWithinDays}d)` : ""}
+                            {a.includeUnsubscribed ? " · Includes unsubscribed" : ""}
                           </div>
                         </div>
                         <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
@@ -2966,7 +2989,8 @@ export function AdminView() {
                       <div>
                         <strong>{a.subject}</strong>
                         <div className="muted" style={{ fontSize: 12, marginTop: 3 }}>
-                          Audience: {a.audienceType} &middot; {a.sentAt ? new Date(a.sentAt).toLocaleString() : "Queued"}
+                          Audience: {a.audienceType}
+                          {a.includeUnsubscribed ? " · Includes unsubscribed" : ""} &middot; {a.sentAt ? new Date(a.sentAt).toLocaleString() : "Queued"}
                         </div>
                       </div>
                       <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
@@ -5388,6 +5412,14 @@ export function AdminView() {
                     onChange={(e) => setEditEmailBounced(e.target.checked)}
                   />
                   Email bounced (skip announcements)
+                </label>
+                <label style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={editEmailUnsubscribed}
+                    onChange={(e) => setEditEmailUnsubscribed(e.target.checked)}
+                  />
+                  Unsubscribed from club emails
                 </label>
               </div>
 

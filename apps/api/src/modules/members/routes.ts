@@ -162,6 +162,7 @@ export function registerMemberRoutes(app: Hono<AppEnv>, deps: { db: Database }) 
         lastName: parsed.data.lastName ?? existing.lastName,
         phone: parsed.data.phone !== undefined ? parsed.data.phone : existing.phone,
         directoryOptIn: parsed.data.directoryOptIn ?? existing.directoryOptIn,
+        emailUnsubscribed: parsed.data.emailUnsubscribed ?? existing.emailUnsubscribed,
         customFields: nextCustomFields,
         updatedAt: new Date(),
       })
@@ -422,6 +423,7 @@ export function registerMemberRoutes(app: Hono<AppEnv>, deps: { db: Database }) 
       body.role !== undefined ||
       body.directoryOptIn !== undefined ||
       body.emailBounced !== undefined ||
+      body.emailUnsubscribed !== undefined ||
       body.customFields !== undefined;
 
     if (hasUserUpdate) {
@@ -440,6 +442,9 @@ export function registerMemberRoutes(app: Hono<AppEnv>, deps: { db: Database }) 
                   emailBounced: body.emailBounced,
                   ...(body.emailBounced === false ? { emailBounceReason: null } : {}),
                 }
+              : {}),
+            ...(body.emailUnsubscribed !== undefined
+              ? { emailUnsubscribed: body.emailUnsubscribed }
               : {}),
             ...(body.customFields !== undefined
               ? { customFields: { ...existing.customFields, ...body.customFields } }
@@ -535,6 +540,7 @@ export function registerMemberRoutes(app: Hono<AppEnv>, deps: { db: Database }) 
           expiresAt: memberships.expiresAt,
           directoryOptIn: users.directoryOptIn,
           emailBounced: users.emailBounced,
+          emailUnsubscribed: users.emailUnsubscribed,
           customFields: users.customFields,
           deletedAt: users.deletedAt,
           createdAt: users.createdAt,
@@ -586,6 +592,7 @@ export function registerMemberRoutes(app: Hono<AppEnv>, deps: { db: Database }) 
         "expires_at",
         "directory_opt_in",
         "email_bounced",
+        "email_unsubscribed",
         "club_roles",
         "custom_fields_json",
       ];
@@ -605,6 +612,7 @@ export function registerMemberRoutes(app: Hono<AppEnv>, deps: { db: Database }) 
             r.expiresAt?.toISOString() ?? "",
             r.directoryOptIn,
             r.emailBounced,
+            r.emailUnsubscribed,
             r.clubRoles.join(","),
             JSON.stringify(r.customFields ?? {}),
           ]

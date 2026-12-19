@@ -1,5 +1,6 @@
 import type { Hono } from "hono";
 import { and, asc, desc, eq, gte, isNull, lt, lte, or } from "drizzle-orm";
+import type { BatchItem } from "drizzle-orm/batch";
 import {
   BounceWebhookSchema,
   ContactFormSchema,
@@ -52,13 +53,36 @@ export async function dispatchAnnouncement(
 
   if (!ann) return { sent: 0, failed: 0 };
 
-  type Recipient = { email: string; unsubscribeToken?: string };
+  type Recipient = { email: string; unsubscribeToken?: string; unsubscribeLabel?: string };
   const recipientMap = new Map<string, Recipient>();
+  const pendingTokenBackfills = new Map<string, string>();
   const now = new Date();
+  const includeUnsubscribed = Boolean(ann.includeUnsubscribed);
+
+  const registerUserRecipient = (row: {
+    id: string;
+    email: string;
+    emailUnsubscribeToken: string | null;
+  }) => {
+    let token = row.emailUnsubscribeToken ?? pendingTokenBackfills.get(row.id);
+    if (!token) {
+      token = randomToken(24);
+      pendingTokenBackfills.set(row.id, token);
+    }
+    recipientMap.set(row.email, {
+      email: row.email,
+      unsubscribeToken: token,
+      unsubscribeLabel: "Unsubscribe from club emails",
+    });
+  };
 
   if (ann.audienceType === "all_active") {
     const rows = await db
-      .select({ email: users.email })
+      .select({
+        id: users.id,
+        email: users.email,
+        emailUnsubscribeToken: users.emailUnsubscribeToken,
+      })
       .from(users)
       .innerJoin(memberships, eq(memberships.userId, users.id))
       .where(
@@ -66,13 +90,18 @@ export async function dispatchAnnouncement(
           eq(memberships.status, "active"),
           or(isNull(memberships.expiresAt), gte(memberships.expiresAt, now)),
           eq(users.emailBounced, false),
+          ...(includeUnsubscribed ? [] : [eq(users.emailUnsubscribed, false)]),
           isNull(users.deletedAt),
         ),
       );
-    for (const r of rows) recipientMap.set(r.email, { email: r.email });
+    for (const r of rows) registerUserRecipient(r);
   } else if (ann.audienceType === "expired") {
     const rows = await db
-      .select({ email: users.email })
+      .select({
+        id: users.id,
+        email: users.email,
+        emailUnsubscribeToken: users.emailUnsubscribeToken,
+      })
       .from(users)
       .innerJoin(memberships, eq(memberships.userId, users.id))
       .where(
@@ -82,15 +111,20 @@ export async function dispatchAnnouncement(
             and(eq(memberships.status, "active"), lt(memberships.expiresAt, now)),
           ),
           eq(users.emailBounced, false),
+          ...(includeUnsubscribed ? [] : [eq(users.emailUnsubscribed, false)]),
           isNull(users.deletedAt),
         ),
       );
-    for (const r of rows) recipientMap.set(r.email, { email: r.email });
+    for (const r of rows) registerUserRecipient(r);
   } else if (ann.audienceType === "expiring_soon") {
     const days = Math.max(1, Math.min(365, ann.expiringWithinDays ?? 30));
     const cutoff = new Date(now.getTime() + days * 86_400_000);
     const rows = await db
-      .select({ email: users.email })
+      .select({
+        id: users.id,
+        email: users.email,
+        emailUnsubscribeToken: users.emailUnsubscribeToken,
+      })
       .from(users)
       .innerJoin(memberships, eq(memberships.userId, users.id))
       .where(
@@ -99,13 +133,18 @@ export async function dispatchAnnouncement(
           gte(memberships.expiresAt, now),
           lte(memberships.expiresAt, cutoff),
           eq(users.emailBounced, false),
+          ...(includeUnsubscribed ? [] : [eq(users.emailUnsubscribed, false)]),
           isNull(users.deletedAt),
         ),
       );
-    for (const r of rows) recipientMap.set(r.email, { email: r.email });
+    for (const r of rows) registerUserRecipient(r);
   } else if (ann.audienceType === "member_tier" && ann.memberTypeSlug) {
     const rows = await db
-      .select({ email: users.email })
+      .select({
+        id: users.id,
+        email: users.email,
+        emailUnsubscribeToken: users.emailUnsubscribeToken,
+      })
       .from(users)
       .innerJoin(memberships, eq(memberships.userId, users.id))
       .innerJoin(memberTypes, eq(memberTypes.id, memberships.memberTypeId))
@@ -115,13 +154,18 @@ export async function dispatchAnnouncement(
           eq(memberships.status, "active"),
           or(isNull(memberships.expiresAt), gte(memberships.expiresAt, now)),
           eq(users.emailBounced, false),
+          ...(includeUnsubscribed ? [] : [eq(users.emailUnsubscribed, false)]),
           isNull(users.deletedAt),
         ),
       );
-    for (const r of rows) recipientMap.set(r.email, { email: r.email });
+    for (const r of rows) registerUserRecipient(r);
   } else if (ann.audienceType === "club_role" && ann.clubRoleSlug) {
     const rows = await db
-      .select({ email: users.email })
+      .select({
+        id: users.id,
+        email: users.email,
+        emailUnsubscribeToken: users.emailUnsubscribeToken,
+      })
       .from(users)
       .innerJoin(clubRoleAssignments, eq(clubRoleAssignments.userId, users.id))
       .innerJoin(clubRoles, eq(clubRoles.id, clubRoleAssignments.roleId))
@@ -129,10 +173,11 @@ export async function dispatchAnnouncement(
         and(
           eq(clubRoles.slug, ann.clubRoleSlug),
           eq(users.emailBounced, false),
+          ...(includeUnsubscribed ? [] : [eq(users.emailUnsubscribed, false)]),
           isNull(users.deletedAt),
         ),
       );
-    for (const r of rows) recipientMap.set(r.email, { email: r.email });
+    for (const r of rows) registerUserRecipient(r);
   } else if (ann.audienceType === "mailing_list" && ann.mailingListId) {
     const rows = await db
       .select({
@@ -144,13 +189,19 @@ export async function dispatchAnnouncement(
       .where(
         and(
           eq(mailingListSubscriptions.mailingListId, ann.mailingListId),
-          eq(mailingListSubscriptions.subscribed, true),
+          ...(includeUnsubscribed
+            ? []
+            : [eq(mailingListSubscriptions.subscribed, true), eq(users.emailUnsubscribed, false)]),
           eq(users.emailBounced, false),
           isNull(users.deletedAt),
         ),
       );
     for (const r of rows) {
-      recipientMap.set(r.email, { email: r.email, unsubscribeToken: r.unsubscribeToken });
+      recipientMap.set(r.email, {
+        email: r.email,
+        unsubscribeToken: r.unsubscribeToken,
+        unsubscribeLabel: "Unsubscribe from this list",
+      });
     }
   } else if (ann.audienceType === "event_attendees" && ann.eventId) {
     const rows = await db
@@ -177,6 +228,22 @@ export async function dispatchAnnouncement(
     }
   }
 
+  // Persist any lazily generated global unsubscribe tokens in batches before sending
+  if (pendingTokenBackfills.size > 0) {
+    const entries = Array.from(pendingTokenBackfills.entries());
+    for (let i = 0; i < entries.length; i += 50) {
+      const stmts: BatchItem<"sqlite">[] = entries.slice(i, i + 50).map(([userId, token]) =>
+        db
+          .update(users)
+          .set({ emailUnsubscribeToken: token })
+          .where(eq(users.id, userId)),
+      );
+      if (stmts.length > 0) {
+        await db.batch(stmts as [BatchItem<"sqlite">, ...BatchItem<"sqlite">[]]);
+      }
+    }
+  }
+
   let sent = 0;
   let failed = 0;
   const webArchiveUrl = ann.isPublicArchive ? `${config.APP_URL}/#announcements` : undefined;
@@ -193,6 +260,7 @@ export async function dispatchAnnouncement(
       bodyHtml: ann.bodyHtml,
       bodyMarkdown: ann.bodyMarkdown,
       unsubscribeUrl,
+      unsubscribeLabel: recipient.unsubscribeLabel,
       webArchiveUrl,
       theme: clubSettings.emailTheme,
     });
@@ -301,8 +369,12 @@ export function registerCommsRoutes(
     return c.json({ ok: true, slug, subscribed });
   });
 
-  app.get("/api/v1/comms/unsubscribe/:token", async (c) => {
-    const token = c.req.param("token");
+  const escapeHtmlInline = (s: string) =>
+    s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+  const processUnsubscribeToken = async (
+    token: string,
+  ): Promise<{ kind: "mailing_list"; listName: string } | { kind: "global" } | null> => {
     const [sub] = await db
       .select({
         id: mailingListSubscriptions.id,
@@ -313,24 +385,122 @@ export function registerCommsRoutes(
       .where(eq(mailingListSubscriptions.unsubscribeToken, token))
       .limit(1);
 
-    if (!sub) {
+    if (sub) {
+      await db
+        .update(mailingListSubscriptions)
+        .set({ subscribed: false, updatedAt: new Date() })
+        .where(eq(mailingListSubscriptions.id, sub.id));
+      return { kind: "mailing_list", listName: sub.listName };
+    }
+
+    const [user] = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.emailUnsubscribeToken, token))
+      .limit(1);
+
+    if (user) {
+      await db
+        .update(users)
+        .set({ emailUnsubscribed: true, updatedAt: new Date() })
+        .where(eq(users.id, user.id));
+      return { kind: "global" };
+    }
+
+    return null;
+  };
+
+  app.get("/api/v1/comms/unsubscribe/:token", async (c) => {
+    const token = c.req.param("token");
+    const result = await processUnsubscribeToken(token);
+
+    if (!result) {
       return c.html("<h1>Unsubscribe link not found</h1>", 404);
     }
 
-    await db
-      .update(mailingListSubscriptions)
-      .set({ subscribed: false, updatedAt: new Date() })
-      .where(eq(mailingListSubscriptions.id, sub.id));
+    const clubName = escapeHtmlInline(config.CLUB_NAME);
+    const bodyText =
+      result.kind === "mailing_list"
+        ? `You have been removed from the <strong>${escapeHtmlInline(result.listName)}</strong> mailing list for ${clubName}.`
+        : `You have been unsubscribed from club announcement emails from ${clubName}. You will still receive essential account emails (such as sign-in codes, payment receipts, and updates for sessions you register for).`;
 
     return c.html(`<!doctype html>
 <html lang="en">
-<head><meta charset="utf-8" /><title>Unsubscribed — ${config.CLUB_NAME}</title></head>
-<body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;max-width:520px;margin:64px auto;padding:0 20px;color:#0f172a;">
+<head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><title>Unsubscribed — ${clubName}</title></head>
+<body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;max-width:520px;margin:64px auto;padding:0 20px;color:#0f172a;line-height:1.6;">
   <h1>You're unsubscribed</h1>
-  <p>You have been removed from the <strong>${sub.listName}</strong> mailing list for ${config.CLUB_NAME}.</p>
-  <p><a href="/">Return to ${config.CLUB_NAME}</a></p>
+  <p>${bodyText}</p>
+  <form method="post" action="/api/v1/comms/resubscribe/${encodeURIComponent(token)}" style="margin:24px 0;">
+    <button type="submit" style="background:#0f172a;color:#fff;border:0;border-radius:8px;padding:10px 16px;font-size:14px;font-weight:600;cursor:pointer;">Changed your mind? Re-subscribe</button>
+  </form>
+  <p><a href="/" style="color:#0284c7;">Return to ${clubName}</a></p>
 </body>
 </html>`);
+  });
+
+  // RFC 8058 One-Click Unsubscribe (Gmail, Yahoo, Apple Mail)
+  app.post("/api/v1/comms/unsubscribe/:token", async (c) => {
+    const token = c.req.param("token");
+    const result = await processUnsubscribeToken(token);
+    if (!result) {
+      return c.text("Unsubscribe link not found", 404);
+    }
+    return c.text("Unsubscribed", 200);
+  });
+
+  app.post("/api/v1/comms/resubscribe/:token", async (c) => {
+    const token = c.req.param("token");
+    const clubName = escapeHtmlInline(config.CLUB_NAME);
+
+    const [sub] = await db
+      .select({
+        id: mailingListSubscriptions.id,
+        listName: mailingLists.name,
+      })
+      .from(mailingListSubscriptions)
+      .innerJoin(mailingLists, eq(mailingLists.id, mailingListSubscriptions.mailingListId))
+      .where(eq(mailingListSubscriptions.unsubscribeToken, token))
+      .limit(1);
+
+    if (sub) {
+      await db
+        .update(mailingListSubscriptions)
+        .set({ subscribed: true, updatedAt: new Date() })
+        .where(eq(mailingListSubscriptions.id, sub.id));
+      return c.html(`<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><title>Re-subscribed — ${clubName}</title></head>
+<body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;max-width:520px;margin:64px auto;padding:0 20px;color:#0f172a;line-height:1.6;">
+  <h1>You're re-subscribed</h1>
+  <p>You have been re-added to the <strong>${escapeHtmlInline(sub.listName)}</strong> mailing list for ${clubName}.</p>
+  <p><a href="/" style="color:#0284c7;">Return to ${clubName}</a></p>
+</body>
+</html>`);
+    }
+
+    const [user] = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.emailUnsubscribeToken, token))
+      .limit(1);
+
+    if (user) {
+      await db
+        .update(users)
+        .set({ emailUnsubscribed: false, updatedAt: new Date() })
+        .where(eq(users.id, user.id));
+      return c.html(`<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><title>Re-subscribed — ${clubName}</title></head>
+<body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;max-width:520px;margin:64px auto;padding:0 20px;color:#0f172a;line-height:1.6;">
+  <h1>You're re-subscribed</h1>
+  <p>You will receive club announcement emails from ${clubName} again.</p>
+  <p><a href="/" style="color:#0284c7;">Return to ${clubName}</a></p>
+</body>
+</html>`);
+    }
+
+    return c.html("<h1>Link not found</h1>", 404);
   });
 
 function sanitizeRichEmailHtml(rawHtml: string): string {
@@ -377,6 +547,7 @@ function sanitizeRichEmailHtml(rawHtml: string): string {
         status: announcements.status,
         scheduledFor: announcements.scheduledFor,
         isPublicArchive: announcements.isPublicArchive,
+        includeUnsubscribed: announcements.includeUnsubscribed,
         recipientCount: announcements.recipientCount,
         sentAt: announcements.sentAt,
         createdAt: announcements.createdAt,
@@ -570,6 +741,7 @@ function sanitizeRichEmailHtml(rawHtml: string): string {
         status: initialStatus,
         scheduledFor: scheduledDate,
         isPublicArchive: data.isPublicArchive,
+        includeUnsubscribed: data.includeUnsubscribed,
         sentBy: actor.userId,
       })
       .returning();
@@ -591,6 +763,7 @@ function sanitizeRichEmailHtml(rawHtml: string): string {
       metadata: {
         subject: created.subject,
         audienceType: created.audienceType,
+        includeUnsubscribed: created.includeUnsubscribed,
         status: initialStatus,
         ...(scheduledDate ? { scheduledFor: scheduledDate.toISOString() } : {}),
       },
@@ -661,6 +834,7 @@ function sanitizeRichEmailHtml(rawHtml: string): string {
     if (data.clubRoleSlug !== undefined) patch.clubRoleSlug = data.clubRoleSlug;
     if (data.expiringWithinDays !== undefined) patch.expiringWithinDays = data.expiringWithinDays;
     if (data.isPublicArchive !== undefined) patch.isPublicArchive = data.isPublicArchive;
+    if (data.includeUnsubscribed !== undefined) patch.includeUnsubscribed = data.includeUnsubscribed;
     if (data.scheduledFor !== undefined) {
       if (data.scheduledFor === null) {
         patch.scheduledFor = null;

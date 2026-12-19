@@ -173,6 +173,7 @@ export function buildOpenApiSpec(config: AppConfig, version = "0.3.1") {
         deletedAt: { type: ["string", "null"], format: "date-time" },
         directoryOptIn: { type: "boolean" },
         emailBounced: { type: "boolean" },
+        emailUnsubscribed: { type: "boolean" },
         customFields: { type: "object", additionalProperties: true },
         clubRoles: {
           type: "array",
@@ -1313,9 +1314,23 @@ export function buildOpenApiSpec(config: AppConfig, version = "0.3.1") {
       "/api/v1/comms/unsubscribe/{token}": {
         get: {
           tags: ["comms"],
-          summary: "1-click unsubscribe from a mailing list",
+          summary: "1-click unsubscribe from a mailing list or all club announcement emails",
           parameters: [pathParam("token", "Unsubscribe token")],
-          responses: { "200": { description: "Unsubscribed HTML confirmation" } },
+          responses: { "200": { description: "Unsubscribed HTML confirmation with re-subscribe option" } },
+        },
+        post: {
+          tags: ["comms"],
+          summary: "RFC 8058 one-click unsubscribe endpoint for email clients (Gmail, Yahoo, Apple Mail)",
+          parameters: [pathParam("token", "Unsubscribe token")],
+          responses: { "200": { description: "Unsubscribed plain-text confirmation" } },
+        },
+      },
+      "/api/v1/comms/resubscribe/{token}": {
+        post: {
+          tags: ["comms"],
+          summary: "Re-subscribe to a mailing list or club announcement emails using an unsubscribe token",
+          parameters: [pathParam("token", "Unsubscribe token")],
+          responses: { "200": { description: "Re-subscribed HTML confirmation" } },
         },
       },
       "/api/v1/comms/announcements": {

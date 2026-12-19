@@ -37,6 +37,8 @@ export const users = sqliteTable(
     directoryOptIn: integer("directory_opt_in", { mode: "boolean" }).notNull().default(true),
     emailBounced: integer("email_bounced", { mode: "boolean" }).notNull().default(false),
     emailBounceReason: text("email_bounce_reason"),
+    emailUnsubscribed: integer("email_unsubscribed", { mode: "boolean" }).notNull().default(false),
+    emailUnsubscribeToken: text("email_unsubscribe_token").unique(),
     customFields: text("custom_fields", { mode: "json" })
       .$type<Record<string, string | number | boolean | null>>()
       .notNull()
@@ -232,6 +234,7 @@ export const announcements = sqliteTable(
     clubRoleSlug: text("club_role_slug"),
     expiringWithinDays: integer("expiring_within_days"),
     isPublicArchive: integer("is_public_archive", { mode: "boolean" }).notNull().default(true),
+    includeUnsubscribed: integer("include_unsubscribed", { mode: "boolean" }).notNull().default(false),
     sentBy: text("sent_by").references(() => users.id, { onDelete: "set null" }),
     recipientCount: integer("recipient_count").notNull().default(0),
     sentAt: integer("sent_at", { mode: "timestamp_ms" }),

@@ -519,6 +519,115 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
     expect(built.emailSender.getSentMemory().some((e) => e.to === "maya.chen@example.com")).toBe(
       false,
     );
+
+    // Global unsubscribe on "all_active" blasts + RFC 8058 POST + includeUnsubscribed override + resubscribe
+    built.emailSender.clearMemory();
+    const activeBlastRes = await inject({
+      method: "POST",
+      url: "/api/v1/comms/announcements",
+      headers: { cookie: admin.cookie },
+      payload: {
+        subject: "Monthly Club Newsletter",
+        bodyMarkdown: "Big race weekend coming up!",
+        audienceType: "all_active",
+        sendNow: true,
+      },
+    });
+    expect(activeBlastRes.statusCode).toBe(201);
+
+    const mayaGlobalMail = built.emailSender
+      .getSentMemory()
+      .find((e) => e.to === "maya.chen@example.com");
+    expect(mayaGlobalMail).toBeTruthy();
+    expect(mayaGlobalMail!.html).toContain("Unsubscribe from club emails");
+    expect(mayaGlobalMail!.headers?.["List-Unsubscribe"]).toBeTruthy();
+    expect(mayaGlobalMail!.headers?.["List-Unsubscribe-Post"]).toBe("List-Unsubscribe=One-Click");
+
+    const globalUnsubMatch = mayaGlobalMail!.text.match(/Unsubscribe:\s*(http[^\s]+)/);
+    expect(globalUnsubMatch).toBeTruthy();
+    const globalUnsubPath = new URL(globalUnsubMatch![1]).pathname;
+    const globalToken = globalUnsubPath.split("/").pop()!;
+
+    // Trigger RFC 8058 POST one-click unsubscribe
+    const postUnsubRes = await inject({ method: "POST", url: globalUnsubPath });
+    expect(postUnsubRes.statusCode).toBe(200);
+
+    // Subsequent all_active blast skips Maya by default
+    built.emailSender.clearMemory();
+    await inject({
+      method: "POST",
+      url: "/api/v1/comms/announcements",
+      headers: { cookie: admin.cookie },
+      payload: {
+        subject: "Regular Club Update",
+        bodyMarkdown: "Weekly notes.",
+        audienceType: "all_active",
+        sendNow: true,
+      },
+    });
+    expect(built.emailSender.getSentMemory().some((e) => e.to === "maya.chen@example.com")).toBe(
+      false,
+    );
+
+    // Critical notice with includeUnsubscribed: true DOES reach Maya (and keeps her unsubscribed)
+    built.emailSender.clearMemory();
+    const urgentRes = await inject({
+      method: "POST",
+      url: "/api/v1/comms/announcements",
+      headers: { cookie: admin.cookie },
+      payload: {
+        subject: "URGENT: Pool Closed Today",
+        bodyMarkdown: "Pool deck closed due to lightning.",
+        audienceType: "all_active",
+        includeUnsubscribed: true,
+        sendNow: true,
+      },
+    });
+    expect(urgentRes.statusCode).toBe(201);
+    expect(urgentRes.json().announcement.includeUnsubscribed).toBe(true);
+    expect(built.emailSender.getSentMemory().some((e) => e.to === "maya.chen@example.com")).toBe(
+      true,
+    );
+
+    // Verify Maya is still marked unsubscribed in /api/v1/auth/me
+    const mayaSession = await signInAs("maya.chen@example.com");
+    const mayaMe1 = await inject({
+      method: "GET",
+      url: "/api/v1/auth/me",
+      headers: { cookie: mayaSession.cookie },
+    });
+    expect(mayaMe1.json().user.emailUnsubscribed).toBe(true);
+
+    // One-click re-subscribe restores delivery
+    const resubRes = await inject({
+      method: "POST",
+      url: `/api/v1/comms/resubscribe/${globalToken}`,
+    });
+    expect(resubRes.statusCode).toBe(200);
+    expect(resubRes.body).toContain("re-subscribed");
+
+    const mayaMe2 = await inject({
+      method: "GET",
+      url: "/api/v1/auth/me",
+      headers: { cookie: mayaSession.cookie },
+    });
+    expect(mayaMe2.json().user.emailUnsubscribed).toBe(false);
+
+    built.emailSender.clearMemory();
+    await inject({
+      method: "POST",
+      url: "/api/v1/comms/announcements",
+      headers: { cookie: admin.cookie },
+      payload: {
+        subject: "Welcome Back Newsletter",
+        bodyMarkdown: "Glad to have you back!",
+        audienceType: "all_active",
+        sendNow: true,
+      },
+    });
+    expect(built.emailSender.getSentMemory().some((e) => e.to === "maya.chen@example.com")).toBe(
+      true,
+    );
   });
 
   it("supports new member join flow with waiver acceptance and mock Stripe activation", async () => {

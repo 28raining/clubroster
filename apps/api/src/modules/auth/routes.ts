@@ -82,6 +82,7 @@ export async function buildAuthUserPayload(
     phone: user.phone,
     role: roleOverride ?? user.role,
     directoryOptIn: user.directoryOptIn,
+    emailUnsubscribed: user.emailUnsubscribed,
     customFields: user.customFields,
     membershipStatus: effectiveStatus,
     membershipExpiresAt: membership?.expiresAt ?? null,
