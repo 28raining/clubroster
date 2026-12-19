@@ -3046,175 +3046,6 @@ export function AdminView() {
 
           {commsSection === "aliases" && (
             <div className="grid">
-              <div className="card grid">
-                <div>
-                  <h3 style={{ margin: 0 }}>Custom Domain Email Setup (@{clubDomain})</h3>
-                  <div className="muted" style={{ fontSize: 13, marginTop: 2 }}>
-                    Unmatched addresses are automatically rejected.
-                  </div>
-                </div>
-
-                {!emailRoutingStatus && loadingEmailRouting && (
-                  <div className="muted" style={{ fontSize: 13, display: "inline-flex", alignItems: "center", gap: 6 }}>
-                    <BusySpinner /> Checking Cloudflare &amp; email status...
-                  </div>
-                )}
-
-                {emailRoutingStatus && (() => {
-                  const showOutbound =
-                    emailRoutingStatus.outbound.provider === "cloudflare" ||
-                    emailRoutingStatus.outbound.provider === "postmark" ||
-                    (emailRoutingStatus.outbound.provider === "resend" &&
-                      emailRoutingStatus.outbound.resendConfigured);
-                  const showCloudflare = emailRoutingStatus.cloudflare.configured;
-                  if (!showOutbound && !showCloudflare) return null;
-                  return (
-                    <div className="stats-grid">
-                      {showOutbound && (
-                        <div className="stat-card">
-                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                            <strong style={{ fontSize: 13 }}>Outbound ({emailRoutingStatus.outbound.provider})</strong>
-                            {emailRoutingStatus.outbound.provider === "resend" ? (
-                              <span
-                                className={`badge ${
-                                  emailRoutingStatus.outbound.resendDomainStatus === "verified"
-                                    ? "badge-green"
-                                    : emailRoutingStatus.outbound.resendDomainStatus === "pending"
-                                      ? "badge-amber"
-                                      : "badge-slate"
-                                }`}
-                              >
-                                {emailRoutingStatus.outbound.resendDomainStatus === "verified"
-                                  ? "Verified"
-                                  : emailRoutingStatus.outbound.resendDomainStatus === "pending"
-                                    ? "Pending DNS"
-                                    : "Not Found"}
-                              </span>
-                            ) : (
-                              <span className="badge badge-blue">{emailRoutingStatus.outbound.provider}</span>
-                            )}
-                          </div>
-                          <div className="muted" style={{ fontSize: 12, marginTop: 6, wordBreak: "break-all" }}>
-                            From: <code>{emailRoutingStatus.outbound.emailFrom}</code>
-                          </div>
-                        </div>
-                      )}
-
-                      {showCloudflare && (
-                        <>
-                          <div className="stat-card">
-                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                              <strong style={{ fontSize: 13 }}>Cloudflare Email Routing</strong>
-                              {emailRoutingStatus.cloudflare.routingEnabled ? (
-                                <span className="badge badge-green">Enabled</span>
-                              ) : emailRoutingStatus.cloudflare.routingEnabled === false ? (
-                                <span className="badge badge-red">Disabled</span>
-                              ) : (
-                                <span className="badge badge-amber">Check Permissions</span>
-                              )}
-                            </div>
-                            <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>
-                              Domain: <code>{emailRoutingStatus.cloudflare.zoneName || clubDomain}</code>
-                              {emailRoutingStatus.cloudflare.routingStatus ? ` · ${emailRoutingStatus.cloudflare.routingStatus}` : ""}
-                            </div>
-                          </div>
-
-                          <div className="stat-card">
-                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                              <strong style={{ fontSize: 13 }}>Catch-All &rarr; Worker</strong>
-                              {emailRoutingStatus.cloudflare.catchAllEnabled &&
-                              emailRoutingStatus.cloudflare.catchAllAction === "worker" ? (
-                                <span className="badge badge-green">Active</span>
-                              ) : (
-                                <span className="badge badge-amber">Needs Setup</span>
-                              )}
-                            </div>
-                            <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>
-                              {emailRoutingStatus.cloudflare.catchAllWorker
-                                ? <>Worker: <code>{emailRoutingStatus.cloudflare.catchAllWorker}</code></>
-                                : emailRoutingStatus.cloudflare.catchAllAction
-                                  ? `Action: ${emailRoutingStatus.cloudflare.catchAllAction}`
-                                  : "Point Catch-All to ClubRoster Worker"}
-                            </div>
-                          </div>
-                        </>
-                      )}
-                    </div>
-                  );
-                })()}
-
-                {emailRoutingStatus?.cloudflare.error && (
-                  <div className="alert-warn" style={{ fontSize: 13 }}>
-                    {emailRoutingStatus.cloudflare.error}
-                  </div>
-                )}
-                {emailRoutingStatus &&
-                  (!emailRoutingStatus.cloudflare.configured ||
-                    (emailRoutingStatus.outbound.provider === "resend" &&
-                      !emailRoutingStatus.outbound.resendConfigured)) && (
-                    <div className="alert-warn" style={{ fontSize: 13, lineHeight: 1.55, display: "grid", gap: 8 }}>
-                      <div>
-                        <strong>Required setup secrets missing:</strong>{" "}
-                        Add{" "}
-                        {!emailRoutingStatus.cloudflare.configured && (
-                          <>
-                            <code>CF_ACCOUNT_ID</code> and <code>CF_API_TOKEN</code> (permissions:{" "}
-                            <strong>Zone:Read</strong>, <strong>Zone Settings:Read</strong>,{" "}
-                            <strong>Email Routing Rules:Read</strong>,{" "}
-                            <strong>Email Routing Addresses:Edit</strong>,{" "}
-                            <strong>Account Analytics:Read</strong>)
-                          </>
-                        )}
-                        {!emailRoutingStatus.cloudflare.configured &&
-                          emailRoutingStatus.outbound.provider === "resend" &&
-                          !emailRoutingStatus.outbound.resendConfigured &&
-                          " plus "}
-                        {emailRoutingStatus.outbound.provider === "resend" &&
-                          !emailRoutingStatus.outbound.resendConfigured && (
-                            <code>RESEND_API_KEY</code>
-                          )}{" "}
-                        under your Worker&rsquo;s <strong>Settings &rarr; Variables and Secrets</strong> (or GitHub Actions Secrets).
-                      </div>
-                      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                        {!emailRoutingStatus.cloudflare.configured && (
-                          <>
-                            <a
-                              href="https://dash.cloudflare.com/profile/api-tokens"
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="btn btn-outline"
-                              style={{ padding: "5px 10px", fontSize: 12 }}
-                            >
-                              Create Cloudflare API Token ↗
-                            </a>
-                            <a
-                              href="https://dash.cloudflare.com/?to=/:account/workers-and-pages"
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="btn btn-outline"
-                              style={{ padding: "5px 10px", fontSize: 12 }}
-                            >
-                              Add Worker Secrets in Cloudflare ↗
-                            </a>
-                          </>
-                        )}
-                        {emailRoutingStatus.outbound.provider === "resend" &&
-                          !emailRoutingStatus.outbound.resendConfigured && (
-                            <a
-                              href="https://resend.com/api-keys"
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="btn btn-outline"
-                              style={{ padding: "5px 10px", fontSize: 12 }}
-                            >
-                              Get Resend API Key ↗
-                            </a>
-                          )}
-                      </div>
-                    </div>
-                  )}
-              </div>
-
               <form className="card grid" onSubmit={(e) => void handleCreateClubRole(e)}>
                 <div>
                   <h3 style={{ margin: 0 }}>Create Email Alias</h3>
@@ -3472,6 +3303,175 @@ export function AdminView() {
                     No email aliases created yet. Create one above like <code>president@{clubDomain}</code> or <code>board@{clubDomain}</code>.
                   </div>
                 )}
+              </div>
+
+              <div className="card grid">
+                <div>
+                  <h3 style={{ margin: 0 }}>Custom Domain Email Setup (@{clubDomain})</h3>
+                  <div className="muted" style={{ fontSize: 13, marginTop: 2 }}>
+                    Unmatched addresses are automatically rejected.
+                  </div>
+                </div>
+
+                {!emailRoutingStatus && loadingEmailRouting && (
+                  <div className="muted" style={{ fontSize: 13, display: "inline-flex", alignItems: "center", gap: 6 }}>
+                    <BusySpinner /> Checking Cloudflare &amp; email status...
+                  </div>
+                )}
+
+                {emailRoutingStatus && (() => {
+                  const showOutbound =
+                    emailRoutingStatus.outbound.provider === "cloudflare" ||
+                    emailRoutingStatus.outbound.provider === "postmark" ||
+                    (emailRoutingStatus.outbound.provider === "resend" &&
+                      emailRoutingStatus.outbound.resendConfigured);
+                  const showCloudflare = emailRoutingStatus.cloudflare.configured;
+                  if (!showOutbound && !showCloudflare) return null;
+                  return (
+                    <div className="stats-grid">
+                      {showOutbound && (
+                        <div className="stat-card">
+                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                            <strong style={{ fontSize: 13 }}>Outbound ({emailRoutingStatus.outbound.provider})</strong>
+                            {emailRoutingStatus.outbound.provider === "resend" ? (
+                              <span
+                                className={`badge ${
+                                  emailRoutingStatus.outbound.resendDomainStatus === "verified"
+                                    ? "badge-green"
+                                    : emailRoutingStatus.outbound.resendDomainStatus === "pending"
+                                      ? "badge-amber"
+                                      : "badge-slate"
+                                }`}
+                              >
+                                {emailRoutingStatus.outbound.resendDomainStatus === "verified"
+                                  ? "Verified"
+                                  : emailRoutingStatus.outbound.resendDomainStatus === "pending"
+                                    ? "Pending DNS"
+                                    : "Not Found"}
+                              </span>
+                            ) : (
+                              <span className="badge badge-blue">{emailRoutingStatus.outbound.provider}</span>
+                            )}
+                          </div>
+                          <div className="muted" style={{ fontSize: 12, marginTop: 6, wordBreak: "break-all" }}>
+                            From: <code>{emailRoutingStatus.outbound.emailFrom}</code>
+                          </div>
+                        </div>
+                      )}
+
+                      {showCloudflare && (
+                        <>
+                          <div className="stat-card">
+                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                              <strong style={{ fontSize: 13 }}>Cloudflare Email Routing</strong>
+                              {emailRoutingStatus.cloudflare.routingEnabled ? (
+                                <span className="badge badge-green">Enabled</span>
+                              ) : emailRoutingStatus.cloudflare.routingEnabled === false ? (
+                                <span className="badge badge-red">Disabled</span>
+                              ) : (
+                                <span className="badge badge-amber">Check Permissions</span>
+                              )}
+                            </div>
+                            <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>
+                              Domain: <code>{emailRoutingStatus.cloudflare.zoneName || clubDomain}</code>
+                              {emailRoutingStatus.cloudflare.routingStatus ? ` · ${emailRoutingStatus.cloudflare.routingStatus}` : ""}
+                            </div>
+                          </div>
+
+                          <div className="stat-card">
+                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                              <strong style={{ fontSize: 13 }}>Catch-All &rarr; Worker</strong>
+                              {emailRoutingStatus.cloudflare.catchAllEnabled &&
+                              emailRoutingStatus.cloudflare.catchAllAction === "worker" ? (
+                                <span className="badge badge-green">Active</span>
+                              ) : (
+                                <span className="badge badge-amber">Needs Setup</span>
+                              )}
+                            </div>
+                            <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>
+                              {emailRoutingStatus.cloudflare.catchAllWorker
+                                ? <>Worker: <code>{emailRoutingStatus.cloudflare.catchAllWorker}</code></>
+                                : emailRoutingStatus.cloudflare.catchAllAction
+                                  ? `Action: ${emailRoutingStatus.cloudflare.catchAllAction}`
+                                  : "Point Catch-All to ClubRoster Worker"}
+                            </div>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  );
+                })()}
+
+                {emailRoutingStatus?.cloudflare.error && (
+                  <div className="alert-warn" style={{ fontSize: 13 }}>
+                    {emailRoutingStatus.cloudflare.error}
+                  </div>
+                )}
+                {emailRoutingStatus &&
+                  (!emailRoutingStatus.cloudflare.configured ||
+                    (emailRoutingStatus.outbound.provider === "resend" &&
+                      !emailRoutingStatus.outbound.resendConfigured)) && (
+                    <div className="alert-warn" style={{ fontSize: 13, lineHeight: 1.55, display: "grid", gap: 8 }}>
+                      <div>
+                        <strong>Required setup secrets missing:</strong>{" "}
+                        Add{" "}
+                        {!emailRoutingStatus.cloudflare.configured && (
+                          <>
+                            <code>CF_ACCOUNT_ID</code> and <code>CF_API_TOKEN</code> (permissions:{" "}
+                            <strong>Zone:Read</strong>, <strong>Zone Settings:Read</strong>,{" "}
+                            <strong>Email Routing Rules:Read</strong>,{" "}
+                            <strong>Email Routing Addresses:Edit</strong>,{" "}
+                            <strong>Account Analytics:Read</strong>)
+                          </>
+                        )}
+                        {!emailRoutingStatus.cloudflare.configured &&
+                          emailRoutingStatus.outbound.provider === "resend" &&
+                          !emailRoutingStatus.outbound.resendConfigured &&
+                          " plus "}
+                        {emailRoutingStatus.outbound.provider === "resend" &&
+                          !emailRoutingStatus.outbound.resendConfigured && (
+                            <code>RESEND_API_KEY</code>
+                          )}{" "}
+                        under your Worker&rsquo;s <strong>Settings &rarr; Variables and Secrets</strong> (or GitHub Actions Secrets).
+                      </div>
+                      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                        {!emailRoutingStatus.cloudflare.configured && (
+                          <>
+                            <a
+                              href="https://dash.cloudflare.com/profile/api-tokens"
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="btn btn-outline"
+                              style={{ padding: "5px 10px", fontSize: 12 }}
+                            >
+                              Create Cloudflare API Token ↗
+                            </a>
+                            <a
+                              href="https://dash.cloudflare.com/?to=/:account/workers-and-pages"
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="btn btn-outline"
+                              style={{ padding: "5px 10px", fontSize: 12 }}
+                            >
+                              Add Worker Secrets in Cloudflare ↗
+                            </a>
+                          </>
+                        )}
+                        {emailRoutingStatus.outbound.provider === "resend" &&
+                          !emailRoutingStatus.outbound.resendConfigured && (
+                            <a
+                              href="https://resend.com/api-keys"
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="btn btn-outline"
+                              style={{ padding: "5px 10px", fontSize: 12 }}
+                            >
+                              Get Resend API Key ↗
+                            </a>
+                          )}
+                      </div>
+                    </div>
+                  )}
               </div>
             </div>
           )}
