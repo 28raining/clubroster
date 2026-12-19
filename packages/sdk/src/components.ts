@@ -994,10 +994,15 @@ class CrAuthElement extends HTMLElement {
       roleLinks.push(`<a href="/admin" class="cr-btn cr-btn-outline" style="padding:6px 10px;font-size:13px;">Admin</a>`);
     }
 
+    const statusBadge =
+      u.membershipStatus !== "active"
+        ? `<a href="/join.html" class="cr-badge cr-badge-warn" style="text-decoration:none;" title="Renew your club membership">Membership ${escapeHtml(u.membershipStatus)}</a>`
+        : "";
+
     this.innerHTML = `
       <div class="cr-wrap" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
         <span style="font-size:14px;font-weight:600;">${escapeHtml(u.firstName)}</span>
-        <span class="cr-badge ${u.membershipStatus === "active" ? "cr-badge-active" : "cr-badge-warn"}">${escapeHtml(u.membershipStatus)}</span>
+        ${statusBadge}
         ${roleLinks.join("")}
         <button type="button" class="cr-btn cr-btn-outline" style="padding:6px 10px;font-size:13px;" data-logout>Sign Out</button>
       </div>
