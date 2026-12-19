@@ -272,7 +272,7 @@ export async function getEmailRoutingSetupStatus(params: {
           destinations: {},
           error:
             zoneRes.status === 403
-              ? "CF_API_TOKEN needs Zone:Zone:Read, Zone:Email Routing Rules:Read, and Account:Email Routing Addresses:Read (or Edit for 1-click verify)."
+              ? "CF_API_TOKEN needs Zone → Zone:Read, Zone → Zone Settings:Read, Zone → Email Routing Rules:Read, and Account → Email Routing Addresses:Edit."
               : `Cloudflare Zones API returned HTTP ${zoneRes.status}.`,
         };
       }
@@ -320,7 +320,11 @@ export async function getEmailRoutingSetupStatus(params: {
           routingEnabled = Boolean(r.enabled);
           routingStatus = r.status ?? null;
         } else {
-          errors.push(`Email Routing status check returned HTTP ${routingRes.status}`);
+          errors.push(
+            routingRes.status === 403
+              ? "Email Routing status check returned HTTP 403 — add Zone → Zone Settings:Read permission to CF_API_TOKEN."
+              : `Email Routing status check returned HTTP ${routingRes.status}`,
+          );
         }
       } else {
         errors.push(`Cloudflare zone "${clubDomain}" not found under this account.`);
@@ -344,7 +348,11 @@ export async function getEmailRoutingSetupStatus(params: {
               ? (firstAction.value[0] ?? null)
               : null;
         } else {
-          errors.push(`Catch-all rule check returned HTTP ${catchAllRes.status}`);
+          errors.push(
+            catchAllRes.status === 403
+              ? "Catch-all rule check returned HTTP 403 — add Zone → Email Routing Rules:Read permission to CF_API_TOKEN."
+              : `Catch-all rule check returned HTTP ${catchAllRes.status}`,
+          );
         }
       }
 

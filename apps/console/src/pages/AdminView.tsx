@@ -3142,7 +3142,8 @@ export function AdminView() {
                         {!emailRoutingStatus.cloudflare.configured && (
                           <>
                             <code>CF_ACCOUNT_ID</code> and <code>CF_API_TOKEN</code> (permissions:{" "}
-                            <strong>Zone:Read</strong>, <strong>Email Routing Rules:Read</strong>,{" "}
+                            <strong>Zone:Read</strong>, <strong>Zone Settings:Read</strong>,{" "}
+                            <strong>Email Routing Rules:Read</strong>,{" "}
                             <strong>Email Routing Addresses:Edit</strong>,{" "}
                             <strong>Account Analytics:Read</strong>)
                           </>
@@ -3206,7 +3207,7 @@ export function AdminView() {
                       <a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener noreferrer" style={{ color: "#0284c7", fontWeight: 600 }}>
                         Cloudflare API Token
                       </a>{" "}
-                      (<em>Zone:Read</em>, <em>Email Routing Rules:Read</em>, <em>Email Routing Addresses:Edit</em>, <em>Account Analytics:Read</em>) and add <code>CF_ACCOUNT_ID</code>, <code>CF_API_TOKEN</code>, and{" "}
+                      (<em>Zone:Read</em>, <em>Zone Settings:Read</em>, <em>Email Routing Rules:Read</em>, <em>Email Routing Addresses:Edit</em>, <em>Account Analytics:Read</em>) and add <code>CF_ACCOUNT_ID</code>, <code>CF_API_TOKEN</code>, and{" "}
                       <a href="https://resend.com/api-keys" target="_blank" rel="noopener noreferrer" style={{ color: "#0284c7", fontWeight: 600 }}>
                         <code>RESEND_API_KEY</code>
                       </a>{" "}

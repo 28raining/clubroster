@@ -140,7 +140,7 @@ Verify the full flow before deploying:
    - Set `"name": "<short>-clubroster"`, `"database_name": "<short>-db"`, `"database_id": "<returned-id>"`, and keep `"binding": "DB"`.
    - Set `CLUB_NAME`, `CLUB_SHORT_NAME`, `CLUB_DOMAIN`, `EMAIL_FROM`, `EMAIL_REPLY_TO`, `EMAIL_PROVIDER: "resend"` (or `"cloudflare"` if using Workers Paid $5/mo), `DEMO_MODE: "false"`, `AUTO_SEED: "false"`.
 3. **Create ONE Cloudflare API Token & store production secrets (recommended: GitHub Actions Secrets synced via `wrangler secret bulk`):**
-   - At `https://dash.cloudflare.com/profile/api-tokens`, create **one** token with: `Workers Scripts:Edit`, `D1:Edit`, `Account Analytics:Read`, `Email Routing Addresses:Edit`, `Zone:Read`, and `Email Routing Rules:Read`.
+   - At `https://dash.cloudflare.com/profile/api-tokens`, create **one** token with: `Workers Scripts:Edit`, `D1:Edit`, `Account Analytics:Read`, `Email Routing Addresses:Edit`, `Zone:Read`, `Zone Settings:Read`, and `Email Routing Rules:Read`.
    - Save it once as `CLOUDFLARE_API_TOKEN` (+ `CLOUDFLARE_ACCOUNT_ID`) in GitHub Actions Secrets — the scaffolded `deploy.yml` automatically syncs it to your Worker as `CF_API_TOKEN` / `CF_ACCOUNT_ID` alongside your other secrets:
    ```bash
    npx wrangler secret put CF_ACCOUNT_ID    # Same as CLOUDFLARE_ACCOUNT_ID

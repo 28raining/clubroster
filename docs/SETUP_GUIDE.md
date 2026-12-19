@@ -41,7 +41,7 @@ Create a single Custom API Token at [dash.cloudflare.com/profile/api-tokens](htt
 - **Account → D1: Edit** (create database & apply migrations)
 - **Account → Account Analytics: Read** (`/admin → Settings → Usage & Quotas`)
 - **Account → Email Routing Addresses: Edit** (live member verification badges & 1-click **Send Verify** in `/admin → Club Emails → Email Aliases`)
-- **Zone → Zone: Read** & **Zone → Email Routing Rules: Read** (live Email Routing & Catch-All status check)
+- **Zone → Zone: Read**, **Zone → Zone Settings: Read**, & **Zone → Email Routing Rules: Read** (live Email Routing & Catch-All status check)
 
 Save it once as `CLOUDFLARE_API_TOKEN` (along with `CLOUDFLARE_ACCOUNT_ID`) in your club repo's **GitHub Actions Secrets** — the scaffolded `.github/workflows/deploy.yml` automatically syncs it to your Worker as `CF_API_TOKEN` and `CF_ACCOUNT_ID` on every deploy, so you only ever manage **one** Cloudflare token.
 
@@ -116,7 +116,7 @@ npx clubroster deploy
 3. During initial beta testing (before your sending key or domain is ready), you can leave `"ENABLE_DEV_INBOX": "true"` in `wrangler.jsonc` — ClubRoster persists every email to `/dev-inbox` before external delivery and falls back gracefully with a clickable `/dev-inbox` link in the login modal if external sending isn't active yet. Flip `"ENABLE_DEV_INBOX": "false"` before going live.
 4. **Custom Domain Email Aliases (`president@yourclub.org`, `board@yourclub.org`) — Free on Cloudflare Email Routing:**
    - Works alongside **both** Resend (which uses `send.yourclub.org`) and Cloudflare Email Sending with zero MX conflicts.
-   - Make sure `CF_ACCOUNT_ID` and `CF_API_TOKEN` are set (synced automatically from `CLOUDFLARE_ACCOUNT_ID` / `CLOUDFLARE_API_TOKEN` in the scaffolded GitHub Action; grant `Zone:Read`, `Email Routing Rules:Read`, `Email Routing Addresses:Edit`, and `Account Analytics:Read`).
+   - Make sure `CF_ACCOUNT_ID` and `CF_API_TOKEN` are set (synced automatically from `CLOUDFLARE_ACCOUNT_ID` / `CLOUDFLARE_API_TOKEN` in the scaffolded GitHub Action; grant `Zone:Read`, `Zone Settings:Read`, `Email Routing Rules:Read`, `Email Routing Addresses:Edit`, and `Account Analytics:Read`).
    - In Cloudflare Dashboard → your domain → **Email → Email Routing**, click **Enable**, then edit **Catch-all address** → **Send to a Worker** → select your ClubRoster Worker and toggle **Active**.
    - Manage aliases and verify officers in 1 click inside `/admin → Club Emails → Email Aliases` (click **Send Verify** next to any **Unverified** member; unmatched addresses are rejected with `550 Address not found`).
    - *(Optional — Reply as `president@yourclub.org` from Gmail with Resend)*: Officers can add `president@yourclub.org` in Gmail → Settings → Accounts → **Send mail as** using `smtp.resend.com` (port `465`, SSL, username `resend`, password = Resend API key).
