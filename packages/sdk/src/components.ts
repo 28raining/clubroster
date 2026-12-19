@@ -990,9 +990,6 @@ class CrAuthElement extends HTMLElement {
 
     const u = auth.user;
     const roleLinks: string[] = [];
-    if (u.role === "coach" || u.role === "admin") {
-      roleLinks.push(`<a href="/coach" class="cr-btn cr-btn-outline" style="padding:6px 10px;font-size:13px;">Coach Deck</a>`);
-    }
     if (u.role === "admin") {
       roleLinks.push(`<a href="/admin" class="cr-btn cr-btn-outline" style="padding:6px 10px;font-size:13px;">Admin</a>`);
     }
@@ -2063,8 +2060,13 @@ class CrMemberProfileElement extends HTMLElement {
               <h3 style="margin:0;">${escapeHtml(u.firstName)} ${escapeHtml(u.lastName)}</h3>
               <div class="cr-muted">${escapeHtml(u.email)}</div>
             </div>
-            <div style="display:flex;gap:8px;align-items:center;">
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
               <span class="cr-badge ${u.membershipStatus === "active" ? "cr-badge-active" : "cr-badge-warn"}">Membership: ${escapeHtml(u.membershipStatus)}</span>
+              ${
+                u.role === "coach" || u.role === "admin"
+                  ? `<a href="/coach" class="cr-btn cr-btn-outline" style="padding:7px 12px;font-size:13px;">Coach Deck</a>`
+                  : ""
+              }
               <button type="button" class="cr-btn cr-btn-outline" data-portal>Manage Billing</button>
             </div>
           </div>
