@@ -784,16 +784,6 @@ export function AdminView() {
     if (tData.summary) setTxSummary(tData.summary);
   };
 
-  const loadEmailRoutingStatus = async () => {
-    const status = await apiFetch<EmailRoutingStatus>("/api/v1/admin/email-routing/status").catch(
-      () => null,
-    );
-    if (status) {
-      setEmailRoutingStatus(status);
-      if (status.clubDomain) setClubDomain(status.clubDomain);
-    }
-  };
-
   const loadAll = async () => {
     try {
       const [mData, rData, mtData, eData, aData, tData, kData, lData, sData, uData, hData, erData] = await Promise.all([
@@ -3020,27 +3010,11 @@ export function AdminView() {
           {commsSection === "aliases" && (
             <div className="grid">
               <div className="card grid">
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-                  <div>
-                    <h3 style={{ margin: 0 }}>Custom Domain Email Setup (@{clubDomain})</h3>
-                    <div className="muted" style={{ fontSize: 13, marginTop: 2 }}>
-                      Unmatched addresses are automatically rejected.
-                    </div>
+                <div>
+                  <h3 style={{ margin: 0 }}>Custom Domain Email Setup (@{clubDomain})</h3>
+                  <div className="muted" style={{ fontSize: 13, marginTop: 2 }}>
+                    Unmatched addresses are automatically rejected.
                   </div>
-                  <button
-                    type="button"
-                    className="btn btn-outline"
-                    style={{ padding: "6px 12px", fontSize: 12 }}
-                    disabled={isBusy("aliases:status")}
-                    onClick={() =>
-                      void runAction("aliases:status", async () => {
-                        await loadEmailRoutingStatus();
-                        setStatusMsg("Email routing setup status refreshed.");
-                      })
-                    }
-                  >
-                    {isBusy("aliases:status") ? (<><BusySpinner /> Checking...</>) : "Refresh Status"}
-                  </button>
                 </div>
 
                 {emailRoutingStatus && (() => {
@@ -3196,38 +3170,6 @@ export function AdminView() {
                       </div>
                     </div>
                   )}
-
-                <details style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: 10, padding: "10px 14px", fontSize: 13 }}>
-                  <summary style={{ cursor: "pointer", fontWeight: 700, color: "#0f172a" }}>
-                    Setup Guide: Custom Email (@{clubDomain})
-                  </summary>
-                  <ol style={{ margin: "10px 0 4px", paddingLeft: 20, lineHeight: 1.65, color: "#334155" }}>
-                    <li>
-                      <strong>Add required Worker secrets:</strong> Create a{" "}
-                      <a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener noreferrer" style={{ color: "#0284c7", fontWeight: 600 }}>
-                        Cloudflare API Token
-                      </a>{" "}
-                      (<em>Zone:Read</em>, <em>Zone Settings:Read</em>, <em>Email Routing Rules:Read</em>, <em>Email Routing Addresses:Edit</em>, <em>Account Analytics:Read</em>) and add <code>CF_ACCOUNT_ID</code>, <code>CF_API_TOKEN</code>, and{" "}
-                      <a href="https://resend.com/api-keys" target="_blank" rel="noopener noreferrer" style={{ color: "#0284c7", fontWeight: 600 }}>
-                        <code>RESEND_API_KEY</code>
-                      </a>{" "}
-                      (if using Resend) in{" "}
-                      <a href="https://dash.cloudflare.com/?to=/:account/workers-and-pages" target="_blank" rel="noopener noreferrer" style={{ color: "#0284c7", fontWeight: 600 }}>
-                        Cloudflare Workers &rarr; Settings &rarr; Variables and Secrets
-                      </a>{" "}
-                      (or GitHub Actions Secrets).
-                    </li>
-                    <li>
-                      <strong>Enable Cloudflare Email Routing (Free):</strong> In Cloudflare Dashboard &rarr; <code>{clubDomain}</code> &rarr; <strong>Email</strong> &rarr; <strong>Email Routing</strong>, click <strong>Enable</strong>, then edit <strong>Catch-all address</strong> &rarr; <strong>Send to a Worker</strong> &rarr; select your ClubRoster Worker and toggle it <strong>Active</strong>.
-                    </li>
-                    <li>
-                      <strong>Verify assigned officers in 1 click:</strong> Assign members to an alias below and click <strong>Send Verify</strong> next to any <strong>Unverified</strong> badge. Once they click the confirmation link in their inbox, their badge turns <strong>Verified</strong>.
-                    </li>
-                    <li>
-                      <strong>Optional &mdash; Reply as <code>president@{clubDomain}</code> from Gmail (Resend SMTP):</strong> By default, replying to a forwarded email sends from the officer&rsquo;s personal inbox. To reply <em>as</em> <code>president@{clubDomain}</code>, configure Gmail &rarr; Settings &rarr; Accounts &rarr; <strong>Send mail as</strong> with SMTP <code>smtp.resend.com</code>, Port <code>465</code> (SSL), Username <code>resend</code>, Password = your Resend API key (Cloudflare Email Sending does not provide an SMTP server).
-                    </li>
-                  </ol>
-                </details>
               </div>
 
               <form className="card grid" onSubmit={(e) => void handleCreateClubRole(e)}>
