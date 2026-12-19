@@ -1,5 +1,6 @@
 import type { Hono } from "hono";
 import { and, asc, eq, gte, isNull, lte, ne, sql } from "drizzle-orm";
+import type { BatchItem } from "drizzle-orm/batch";
 import {
   CoachWalkupSchema,
   CreateEventSchema,
@@ -33,6 +34,7 @@ import {
 } from "../../lib/auth-context.js";
 import { logAudit } from "../../lib/audit.js";
 import { getClubSettings } from "../../lib/settings.js";
+import { resolveMembershipStatus } from "../members/service.js";
 
 const MAX_WAIVER_PDF_BYTES = 1_572_864; // 1.5 MB binary PDF cap (fits comfortably in D1 row)
 
@@ -84,19 +86,13 @@ function escapeIcsText(val: string): string {
   return val.replace(/\\/g, "\\\\").replace(/\n/g, "\\n").replace(/,/g, "\\,").replace(/;/g, "\\;");
 }
 
-export function registerEventRoutes(
-  app: Hono<AppEnv>,
+export async function postEventToSlackChannels(
   deps: {
     db: Database;
     config: AppConfig;
-    emailSender: EmailSender;
-    billing: BillingProvider;
     slackSender: SlackSender;
   },
-) {
-  const { db, config, emailSender, billing, slackSender } = deps;
-
-  async function postEventToSlackChannels(params: {
+  params: {
     ev: {
       id: string;
       title: string;
@@ -108,75 +104,94 @@ export function registerEventRoutes(
       endsAt: Date;
       coachId: string | null;
     };
-    actor: { userId: string; firstName: string; lastName: string };
+    actor?: { userId: string; firstName: string; lastName: string } | null;
     slackTargetId?: string;
-  }): Promise<{ posted: boolean; channels: string[]; error?: string }> {
-    const settings = await getClubSettings(db);
-    const targets = resolveSlackTargetsForCategory(
-      settings,
-      config,
-      params.ev.category,
-      params.slackTargetId,
-    );
-    if (targets.length === 0) {
-      return {
-        posted: false,
-        channels: [],
-        error: "No Slack webhook configured for this category. Add one in Admin → Site Settings.",
-      };
-    }
-
-    let coachName: string | null = null;
-    if (params.ev.coachId) {
-      const [coach] = await db
-        .select({ firstName: users.firstName, lastName: users.lastName })
-        .from(users)
-        .where(eq(users.id, params.ev.coachId))
-        .limit(1);
-      if (coach) coachName = `${coach.firstName} ${coach.lastName}`;
-    }
-
-    const payload = buildEventSlackPayload({
-      clubName: config.CLUB_NAME,
-      appUrl: config.APP_URL,
-      event: params.ev,
-      coachName,
-      postedByName: `${params.actor.firstName} ${params.actor.lastName}`,
-    });
-
-    const postedChannels: string[] = [];
-    const errors: string[] = [];
-
-    for (const target of targets) {
-      const result = await slackSender.send(target.webhookUrl, payload);
-      if (result.ok) {
-        postedChannels.push(target.label);
-      } else {
-        errors.push(`${target.label}: ${result.error ?? "Delivery failed"}`);
-      }
-    }
-
-    if (postedChannels.length > 0) {
-      await db
-        .update(events)
-        .set({ slackPostedAt: new Date() })
-        .where(eq(events.id, params.ev.id));
-
-      await logAudit(db, {
-        actorUserId: params.actor.userId,
-        action: "event.slack_posted",
-        targetType: "event",
-        targetId: params.ev.id,
-        metadata: { channels: postedChannels, title: params.ev.title },
-      });
-    }
-
+    automated?: boolean;
+  },
+): Promise<{ posted: boolean; channels: string[]; error?: string }> {
+  const { db, config, slackSender } = deps;
+  const settings = await getClubSettings(db);
+  const targets = resolveSlackTargetsForCategory(
+    settings,
+    config,
+    params.ev.category,
+    params.slackTargetId,
+  );
+  if (targets.length === 0) {
     return {
-      posted: postedChannels.length > 0,
-      channels: postedChannels,
-      ...(errors.length > 0 ? { error: errors.join("; ") } : {}),
+      posted: false,
+      channels: [],
+      error: "No Slack webhook configured for this category. Add one in Admin → Settings.",
     };
   }
+
+  let coachName: string | null = null;
+  if (params.ev.coachId) {
+    const [coach] = await db
+      .select({ firstName: users.firstName, lastName: users.lastName })
+      .from(users)
+      .where(eq(users.id, params.ev.coachId))
+      .limit(1);
+    if (coach) coachName = `${coach.firstName} ${coach.lastName}`;
+  }
+
+  const payload = buildEventSlackPayload({
+    clubName: config.CLUB_NAME,
+    appUrl: config.APP_URL,
+    event: params.ev,
+    coachName,
+    postedByName: params.actor
+      ? `${params.actor.firstName} ${params.actor.lastName}`
+      : params.automated
+        ? "Automated Schedule"
+        : undefined,
+  });
+
+  const postedChannels: string[] = [];
+  const errors: string[] = [];
+
+  for (const target of targets) {
+    const result = await slackSender.send(target.webhookUrl, payload);
+    if (result.ok) {
+      postedChannels.push(target.label);
+    } else {
+      errors.push(`${target.label}: ${result.error ?? "Delivery failed"}`);
+    }
+  }
+
+  if (postedChannels.length > 0) {
+    await db
+      .update(events)
+      .set({ slackPostedAt: new Date() })
+      .where(eq(events.id, params.ev.id));
+
+    await logAudit(db, {
+      actorUserId: params.actor?.userId ?? null,
+      action: params.automated ? "event.slack_auto_posted" : "event.slack_posted",
+      targetType: "event",
+      targetId: params.ev.id,
+      metadata: { channels: postedChannels, title: params.ev.title, automated: Boolean(params.automated) },
+    });
+  }
+
+  return {
+    posted: postedChannels.length > 0,
+    channels: postedChannels,
+    ...(errors.length > 0 ? { error: errors.join("; ") } : {}),
+  };
+}
+
+export function registerEventRoutes(
+  app: Hono<AppEnv>,
+  deps: {
+    db: Database;
+    config: AppConfig;
+    emailSender: EmailSender;
+    billing: BillingProvider;
+    slackSender: SlackSender;
+  },
+) {
+  const { db, config, emailSender, billing, slackSender } = deps;
 
   app.get("/api/v1/events", async (c) => {
     const actor = c.get("actor");
@@ -228,6 +243,7 @@ export function registerEventRoutes(
         coachId: events.coachId,
         seriesId: events.seriesId,
         slackPostedAt: events.slackPostedAt,
+        slackAutoPostHoursBefore: events.slackAutoPostHoursBefore,
         coachFirstName: users.firstName,
         coachLastName: users.lastName,
       })
@@ -306,6 +322,7 @@ export function registerEventRoutes(
           guestWaiverFileUrl: null,
           seriesId: ev.seriesId,
           slackPostedAt: null,
+          slackAutoPostHoursBefore: null,
           coachName: null,
           confirmedCount: showRoster ? counts.confirmed : null,
           waitlistedCount: showRoster ? counts.waitlisted : null,
@@ -336,6 +353,7 @@ export function registerEventRoutes(
         guestWaiverFileUrl,
         seriesId: ev.seriesId,
         slackPostedAt: isLoggedIn ? ev.slackPostedAt : null,
+        slackAutoPostHoursBefore: isLoggedIn ? ev.slackAutoPostHoursBefore : null,
         coachName: isLoggedIn && ev.coachFirstName ? `${ev.coachFirstName} ${ev.coachLastName}` : null,
         confirmedCount: counts.confirmed,
         waitlistedCount: counts.waitlisted,
@@ -553,6 +571,7 @@ export function registerEventRoutes(
         guestWaiverText,
         guestWaiverFileName,
         guestWaiverFileData,
+        slackAutoPostHoursBefore: data.slackAutoPostHoursBefore ?? null,
         coachId,
         seriesId,
       });
@@ -579,11 +598,14 @@ export function registerEventRoutes(
 
     let slackResult: { posted: boolean; channels: string[]; error?: string } | undefined;
     if (data.postToSlack) {
-      slackResult = await postEventToSlackChannels({
-        ev: created,
-        actor,
-        slackTargetId: data.slackTargetId,
-      });
+      slackResult = await postEventToSlackChannels(
+        { db, config, slackSender },
+        {
+          ev: created,
+          actor,
+          slackTargetId: data.slackTargetId,
+        },
+      );
       if (slackResult.posted) {
         const [refreshed] = await db.select().from(events).where(eq(events.id, created.id)).limit(1);
         if (refreshed) created = refreshed;
@@ -635,6 +657,7 @@ export function registerEventRoutes(
       "guestWaiverText",
       "guestWaiverFileName",
       "guestWaiverFileData",
+      "slackAutoPostHoursBefore",
       "coachId",
     ] as const;
     if (actor.role !== "admin") {
@@ -680,36 +703,94 @@ export function registerEventRoutes(
     } else if (data.guestWaiverFileName !== undefined) {
       patch.guestWaiverFileName = data.guestWaiverFileName?.trim() || null;
     }
+    if (data.slackAutoPostHoursBefore !== undefined) {
+      patch.slackAutoPostHoursBefore = data.slackAutoPostHoursBefore;
+    }
     if (data.coachId !== undefined) patch.coachId = data.coachId;
 
+    const editScope = data.scope ?? (c.req.query("scope") === "series" ? "series" : "single");
     let updated = existing;
-    if (Object.keys(patch).length > 0) {
-      const [row] = await db
-        .update(events)
-        .set(patch)
-        .where(eq(events.id, id))
-        .returning();
-      updated = row;
+    let updatedCount = 0;
 
-      await logAudit(db, {
-        actorUserId: actor.userId,
-        action:
-          Object.keys(patch).every((k) => k === "workoutNotes" || k === "description")
-            ? "event.workout_updated"
-            : "event.updated",
-        targetType: "event",
-        targetId: id,
-        metadata: { fields: Object.keys(patch), title: updated.title },
-      });
+    if (Object.keys(patch).length > 0) {
+      if (editScope === "series" && existing.seriesId) {
+        const seriesRows = await db
+          .select()
+          .from(events)
+          .where(
+            and(
+              eq(events.seriesId, existing.seriesId),
+              gte(events.startsAt, existing.startsAt),
+              isNull(events.canceledAt),
+            ),
+          )
+          .orderBy(asc(events.startsAt));
+
+        const timeChanged = data.startsAt !== undefined || data.endsAt !== undefined;
+        const startDeltaMs = nextStartsAt.getTime() - existing.startsAt.getTime();
+        const newDurationMs = nextEndsAt.getTime() - nextStartsAt.getTime();
+
+        const batchStatements: BatchItem<"sqlite">[] = [];
+        for (const occ of seriesRows) {
+          const occPatch: Partial<typeof events.$inferInsert> = { ...patch };
+          if (timeChanged) {
+            const shiftedStart = new Date(occ.startsAt.getTime() + startDeltaMs);
+            occPatch.startsAt = shiftedStart;
+            occPatch.endsAt = new Date(shiftedStart.getTime() + newDurationMs);
+          }
+          batchStatements.push(db.update(events).set(occPatch).where(eq(events.id, occ.id)));
+        }
+        if (batchStatements.length > 0) {
+          await db.batch(batchStatements as [BatchItem<"sqlite">, ...BatchItem<"sqlite">[]]);
+        }
+        updatedCount = seriesRows.length;
+        const [refreshed] = await db.select().from(events).where(eq(events.id, id)).limit(1);
+        if (refreshed) updated = refreshed;
+
+        await logAudit(db, {
+          actorUserId: actor.userId,
+          action: "event.series_updated",
+          targetType: "event",
+          targetId: id,
+          metadata: {
+            fields: Object.keys(patch),
+            title: updated.title,
+            seriesId: existing.seriesId,
+            updatedCount,
+          },
+        });
+      } else {
+        const [row] = await db
+          .update(events)
+          .set(patch)
+          .where(eq(events.id, id))
+          .returning();
+        updated = row;
+        updatedCount = 1;
+
+        await logAudit(db, {
+          actorUserId: actor.userId,
+          action:
+            Object.keys(patch).every((k) => k === "workoutNotes" || k === "description")
+              ? "event.workout_updated"
+              : "event.updated",
+          targetType: "event",
+          targetId: id,
+          metadata: { fields: Object.keys(patch), title: updated.title },
+        });
+      }
     }
 
     let slackResult: { posted: boolean; channels: string[]; error?: string } | undefined;
     if (data.postToSlack) {
-      slackResult = await postEventToSlackChannels({
-        ev: updated,
-        actor,
-        slackTargetId: data.slackTargetId,
-      });
+      slackResult = await postEventToSlackChannels(
+        { db, config, slackSender },
+        {
+          ev: updated,
+          actor,
+          slackTargetId: data.slackTargetId,
+        },
+      );
       if (slackResult.posted) {
         const [refreshed] = await db.select().from(events).where(eq(events.id, id)).limit(1);
         if (refreshed) updated = refreshed;
@@ -719,6 +800,7 @@ export function registerEventRoutes(
     return c.json({
       ok: true,
       event: stripWaiverBlob(updated),
+      updatedCount,
       ...(slackResult ? { slack: slackResult } : {}),
     });
   });
@@ -743,11 +825,14 @@ export function registerEventRoutes(
       return c.json({ error: "Invalid Slack post payload", details: parsed.error.flatten() }, 400);
     }
 
-    const slackResult = await postEventToSlackChannels({
-      ev,
-      actor,
-      slackTargetId: parsed.data.slackTargetId,
-    });
+    const slackResult = await postEventToSlackChannels(
+      { db, config, slackSender },
+      {
+        ev,
+        actor,
+        slackTargetId: parsed.data.slackTargetId,
+      },
+    );
     if (!slackResult.posted) {
       return c.json(
         { error: slackResult.error ?? "Failed to post to Slack", slack: slackResult },
@@ -758,7 +843,7 @@ export function registerEventRoutes(
     const [refreshed] = await db.select().from(events).where(eq(events.id, id)).limit(1);
     return c.json({
       ok: true,
-      event: refreshed ?? ev,
+      event: stripWaiverBlob(refreshed ?? ev),
       slack: slackResult,
     });
   });
@@ -1239,6 +1324,7 @@ export function registerEventRoutes(
         guestWaiverSigned: eventRegistrations.guestWaiverSigned,
         notes: eventRegistrations.notes,
         membershipStatus: memberships.status,
+        membershipExpiresAt: memberships.expiresAt,
         waiverCount: sql<number>`case when ${eventRegistrations.userId} is null then 0 else (select cast(count(*) as integer) from waiver_acceptances w where w.user_id = ${eventRegistrations.userId}) end`,
         createdAt: eventRegistrations.createdAt,
       })
@@ -1250,6 +1336,7 @@ export function registerEventRoutes(
       )
       .orderBy(asc(eventRegistrations.createdAt));
 
+    const nowMs = Date.now();
     const roster = rows.map((r) => {
       const isGuest = !r.userId;
       return {
@@ -1258,7 +1345,9 @@ export function registerEventRoutes(
         name: isGuest ? (r.guestName ?? "Walk-up Guest") : `${r.firstName} ${r.lastName}`,
         email: isGuest ? r.guestEmail : r.email,
         isGuest,
-        membershipStatus: isGuest ? "guest" : (r.membershipStatus ?? "pending"),
+        membershipStatus: isGuest
+          ? "guest"
+          : resolveMembershipStatus(r.membershipStatus, r.membershipExpiresAt, nowMs),
         hasWaiver: isGuest || ev.requireEventWaiver ? r.guestWaiverSigned : Number(r.waiverCount) > 0,
         status: r.status,
         paymentStatus: r.paymentStatus,

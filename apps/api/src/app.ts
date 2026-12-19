@@ -29,6 +29,7 @@ import {
   type SlackSender,
 } from "./lib/slack.js";
 import { createQueueRuntime, type QueueRuntime } from "./lib/queue.js";
+import { runScheduledAutomations } from "./lib/cron.js";
 import { buildOpenApiDocsHtml, buildOpenApiSpec } from "./lib/openapi.js";
 import { buildLlmsTxt } from "./lib/llms.js";
 import { registerAuthRoutes } from "./modules/auth/routes.js";
@@ -209,6 +210,34 @@ export function createClubRosterApp(deps: {
     }
 
     return c.json({ ok: true, channelLabel: target.label });
+  });
+
+  app.post("/api/v1/admin/cron/run", async (c) => {
+    const auth = requireRole(c, ["admin"]);
+    if ("error" in auth) return auth.error;
+    const { actor } = auth;
+
+    const result = await runScheduledAutomations({
+      db,
+      config,
+      emailSender,
+      slackSender,
+    });
+
+    await logAudit(db, {
+      actorUserId: actor.userId,
+      action: "cron.manual_run",
+      targetType: "system",
+      targetId: "cron",
+      metadata: {
+        slackPosted: result.slackPosted,
+        announcementsSent: result.announcementsSent,
+        renewalRemindersSent: result.renewalRemindersSent,
+        errorCount: result.errors.length,
+      },
+    });
+
+    return c.json({ ok: true, ...result });
   });
 
   app.get("/llms.txt", (c) =>

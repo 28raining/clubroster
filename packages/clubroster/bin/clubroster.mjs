@@ -296,7 +296,7 @@ Usage:
       Prepare static assets and start local Cloudflare Workers dev server.
 
   clubroster migrate [--config wrangler.jsonc] [--local]
-      Apply pending ClubRoster D1 SQL migrations cleanly (--yes).
+      Apply pending ClubRoster D1 SQL migrations cleanly (-y).
 
   clubroster deploy [--config wrangler.jsonc] [--site ./site] [--skip-migrate]
       Prepare assets, apply pending remote D1 migrations, and deploy to Cloudflare Workers.
@@ -331,7 +331,7 @@ switch (cmd) {
       process.exit(1);
     }
     const locFlag = flags.local ? "--local" : "--remote";
-    runWrangler(["d1", "migrations", "apply", dbName, locFlag, "--yes", "-c", configPath], cwd);
+    runWrangler(["d1", "migrations", "apply", dbName, locFlag, "-y", "-c", configPath], cwd);
     break;
   }
   case "deploy": {
@@ -339,7 +339,7 @@ switch (cmd) {
     if (!flags["skip-migrate"]) {
       const dbName = readDatabaseName(configPath);
       if (dbName) {
-        runWrangler(["d1", "migrations", "apply", dbName, "--remote", "--yes", "-c", configPath], cwd);
+        runWrangler(["d1", "migrations", "apply", dbName, "--remote", "-y", "-c", configPath], cwd);
       }
     }
     runWrangler(["deploy", "-c", configPath], cwd);

@@ -149,6 +149,7 @@ export const events = sqliteTable(
     coachId: text("coach_id").references(() => users.id, { onDelete: "set null" }),
     seriesId: text("series_id"),
     slackPostedAt: integer("slack_posted_at", { mode: "timestamp_ms" }),
+    slackAutoPostHoursBefore: integer("slack_auto_post_hours_before"),
     canceledAt: integer("canceled_at", { mode: "timestamp_ms" }),
     createdAt: nowMs("created_at"),
   },
@@ -221,10 +222,15 @@ export const announcements = sqliteTable(
     bodyMarkdown: text("body_markdown").notNull(),
     bodyHtml: text("body_html").notNull(),
     audienceType: text("audience_type").notNull().default("all_active"),
+    status: text("status").notNull().default("sent"), // draft | scheduled | sent
+    scheduledFor: integer("scheduled_for", { mode: "timestamp_ms" }),
     mailingListId: text("mailing_list_id").references(() => mailingLists.id, {
       onDelete: "set null",
     }),
     eventId: text("event_id").references(() => events.id, { onDelete: "set null" }),
+    memberTypeSlug: text("member_type_slug"),
+    clubRoleSlug: text("club_role_slug"),
+    expiringWithinDays: integer("expiring_within_days"),
     isPublicArchive: integer("is_public_archive", { mode: "boolean" }).notNull().default(true),
     sentBy: text("sent_by").references(() => users.id, { onDelete: "set null" }),
     recipientCount: integer("recipient_count").notNull().default(0),
@@ -441,4 +447,18 @@ export const oauthRefreshTokens = sqliteTable(
     index("oauth_refresh_tokens_user_idx").on(t.userId),
     index("oauth_refresh_tokens_client_idx").on(t.clientId),
   ],
+);
+
+export const renewalReminderLogs = sqliteTable(
+  "renewal_reminder_logs",
+  {
+    id: uuidPk(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+    milestone: text("milestone").notNull(), // e.g. before_30d, before_7d, after_1d
+    sentAt: nowMs("sent_at"),
+  },
+  (t) => [uniqueIndex("renewal_reminder_uidx").on(t.userId, t.expiresAt, t.milestone)],
 );

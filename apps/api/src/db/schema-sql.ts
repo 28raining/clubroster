@@ -107,6 +107,7 @@ export const SCHEMA_STATEMENTS: string[] = [
     coach_id TEXT REFERENCES users(id) ON DELETE SET NULL,
     series_id TEXT,
     slack_posted_at INTEGER,
+    slack_auto_post_hours_before INTEGER,
     canceled_at INTEGER,
     created_at INTEGER NOT NULL
   )`,
@@ -160,8 +161,13 @@ export const SCHEMA_STATEMENTS: string[] = [
     body_markdown TEXT NOT NULL,
     body_html TEXT NOT NULL,
     audience_type TEXT NOT NULL DEFAULT 'all_active',
+    status TEXT NOT NULL DEFAULT 'sent',
+    scheduled_for INTEGER,
     mailing_list_id TEXT REFERENCES mailing_lists(id) ON DELETE SET NULL,
     event_id TEXT REFERENCES events(id) ON DELETE SET NULL,
+    member_type_slug TEXT,
+    club_role_slug TEXT,
+    expiring_within_days INTEGER,
     is_public_archive INTEGER NOT NULL DEFAULT 1,
     sent_by TEXT REFERENCES users(id) ON DELETE SET NULL,
     recipient_count INTEGER NOT NULL DEFAULT 0,
@@ -310,6 +316,15 @@ export const SCHEMA_STATEMENTS: string[] = [
   )`,
   `CREATE INDEX IF NOT EXISTS oauth_refresh_tokens_user_idx ON oauth_refresh_tokens(user_id)`,
   `CREATE INDEX IF NOT EXISTS oauth_refresh_tokens_client_idx ON oauth_refresh_tokens(client_id)`,
+
+  `CREATE TABLE IF NOT EXISTS renewal_reminder_logs (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires_at INTEGER NOT NULL,
+    milestone TEXT NOT NULL,
+    sent_at INTEGER NOT NULL
+  )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS renewal_reminder_uidx ON renewal_reminder_logs(user_id, expires_at, milestone)`,
 ];
 
 export const IDEMPOTENT_ALTER_STATEMENTS: string[] = [
@@ -328,6 +343,12 @@ export const IDEMPOTENT_ALTER_STATEMENTS: string[] = [
   `ALTER TABLE events ADD COLUMN guest_waiver_file_name TEXT`,
   `ALTER TABLE events ADD COLUMN guest_waiver_file_data TEXT`,
   `ALTER TABLE events ADD COLUMN require_event_waiver INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE events ADD COLUMN slack_auto_post_hours_before INTEGER`,
   `ALTER TABLE event_registrations ADD COLUMN guest_waiver_accepted_at INTEGER`,
   `ALTER TABLE event_registrations ADD COLUMN guest_waiver_ip TEXT`,
+  `ALTER TABLE announcements ADD COLUMN status TEXT NOT NULL DEFAULT 'sent'`,
+  `ALTER TABLE announcements ADD COLUMN scheduled_for INTEGER`,
+  `ALTER TABLE announcements ADD COLUMN member_type_slug TEXT`,
+  `ALTER TABLE announcements ADD COLUMN club_role_slug TEXT`,
+  `ALTER TABLE announcements ADD COLUMN expiring_within_days INTEGER`,
 ];

@@ -113,8 +113,17 @@ interface AnnouncementRecord {
   bodyMarkdown?: string | null;
   bodyHtml: string | null;
   audienceType: string;
+  mailingListId?: string | null;
+  eventId?: string | null;
+  memberTypeSlug?: string | null;
+  clubRoleSlug?: string | null;
+  expiringWithinDays?: number | null;
+  status?: "draft" | "scheduled" | "sent";
+  scheduledFor?: string | null;
+  isPublicArchive?: boolean;
   recipientCount: number;
   sentAt: string | null;
+  createdAt?: string | null;
 }
 
 interface UsageReport {
@@ -165,7 +174,21 @@ interface TransactionRecord {
   status: string;
   description: string;
   userEmail: string | null;
+  memberName?: string | null;
+  tierOrEvent?: string | null;
+  estimatedFeeCents?: number;
+  estimatedNetCents?: number;
+  stripeSessionId?: string | null;
+  stripePaymentIntentId?: string | null;
   createdAt: string;
+}
+
+interface TransactionSummary {
+  count: number;
+  succeededCount: number;
+  grossCents: number;
+  estimatedFeeCents: number;
+  estimatedNetCents: number;
 }
 
 interface OAuthConnectionRecord {
@@ -241,6 +264,12 @@ interface PageVisibilityRule {
   access: "public" | "signed_in" | "active_member";
 }
 
+interface RenewalRemindersSetting {
+  enabled: boolean;
+  daysBefore: number[];
+  sendPostExpiry: boolean;
+}
+
 interface FullClubSettings {
   enableCoachCheckin: boolean;
   eventCategories: Array<{ slug: string; label: string; color?: string }>;
@@ -251,6 +280,7 @@ interface FullClubSettings {
   slackWebhooks: SlackWebhookSetting[];
   memberCommunityLinks: MemberCommunityLinksSetting;
   emailTheme: EmailThemeSetting;
+  renewalReminders: RenewalRemindersSetting;
   donationsEnabled: boolean;
   donationSuggestedAmountsCents: number[];
   donationNote: string;
@@ -291,6 +321,11 @@ const DEFAULT_ADMIN_SETTINGS: FullClubSettings = {
     headerTextColor: "#ffffff",
     accentColor: "#0284c7",
     footerNote: "",
+  },
+  renewalReminders: {
+    enabled: false,
+    daysBefore: [30, 7],
+    sendPostExpiry: true,
   },
   donationsEnabled: true,
   donationSuggestedAmountsCents: [2500, 5000, 10000, 25000],
@@ -530,6 +565,18 @@ export function AdminView() {
   const [announcements, setAnnouncements] = useState<AnnouncementRecord[]>([]);
   const [expandedAnnIds, setExpandedAnnIds] = useState<Record<string, boolean>>({});
   const [transactions, setTransactions] = useState<TransactionRecord[]>([]);
+  const [txSummary, setTxSummary] = useState<TransactionSummary>({
+    count: 0,
+    succeededCount: 0,
+    grossCents: 0,
+    estimatedFeeCents: 0,
+    estimatedNetCents: 0,
+  });
+  const [txFrom, setTxFrom] = useState("");
+  const [txTo, setTxTo] = useState("");
+  const [txType, setTxType] = useState("");
+  const [clubName, setClubName] = useState("");
+  const [renewalDaysInput, setRenewalDaysInput] = useState("30, 7");
   const [oauthConnections, setOauthConnections] = useState<OAuthConnectionRecord[]>([]);
   const [lists, setLists] = useState<MailingListRecord[]>([]);
   const [settings, setSettings] = useState<FullClubSettings>(DEFAULT_ADMIN_SETTINGS);
@@ -602,6 +649,7 @@ export function AdminView() {
   const [evGuestWaiverFileName, setEvGuestWaiverFileName] = useState<string | null>(null);
   const [evGuestWaiverFileData, setEvGuestWaiverFileData] = useState<string | null>(null);
   const [evPostToSlack, setEvPostToSlack] = useState(false);
+  const [evSlackAutoHours, setEvSlackAutoHours] = useState("");
   const [evRepeat, setEvRepeat] = useState<"none" | "weekly" | "biweekly" | "monthly">("none");
   const [evRepeatCount, setEvRepeatCount] = useState("4");
 
@@ -620,6 +668,8 @@ export function AdminView() {
   const [editEvWaiverFileName, setEditEvWaiverFileName] = useState<string | null>(null);
   const [editEvWaiverFileUrl, setEditEvWaiverFileUrl] = useState<string | null>(null);
   const [editEvWaiverFileData, setEditEvWaiverFileData] = useState<string | null | undefined>(undefined);
+  const [editEvSlackAutoHours, setEditEvSlackAutoHours] = useState("");
+  const [editEvScope, setEditEvScope] = useState<"single" | "series">("single");
   const [editWorkoutNotes, setEditWorkoutNotes] = useState("");
   const [editDescription, setEditDescription] = useState("");
   const [editSlackTargetId, setEditSlackTargetId] = useState("");
@@ -637,6 +687,20 @@ export function AdminView() {
   const [mtStripePriceId, setMtStripePriceId] = useState("");
   const [mtDesc, setMtDesc] = useState("");
 
+  // Edit Membership Tier modal state
+  const [editingTier, setEditingTier] = useState<MemberTypeRecord | null>(null);
+  const [editMtName, setEditMtName] = useState("");
+  const [editMtPrice, setEditMtPrice] = useState("0");
+  const [editMtInterval, setEditMtInterval] = useState<"year" | "month" | "one_time">("year");
+  const [editMtFixedExp, setEditMtFixedExp] = useState("");
+  const [editMtAvailFrom, setEditMtAvailFrom] = useState("");
+  const [editMtAvailUntil, setEditMtAvailUntil] = useState("");
+  const [editMtStripePriceId, setEditMtStripePriceId] = useState("");
+  const [editMtDesc, setEditMtDesc] = useState("");
+  const [editMtActive, setEditMtActive] = useState(true);
+  const [savingTierEdit, setSavingTierEdit] = useState(false);
+  const [editTierError, setEditTierError] = useState("");
+
   // Mailing List form state
   const [mlSlug, setMlSlug] = useState("");
   const [mlName, setMlName] = useState("");
@@ -644,10 +708,17 @@ export function AdminView() {
   const [mlDefaultSub, setMlDefaultSub] = useState(true);
 
   // Email composer state
+  const [editingAnnId, setEditingAnnId] = useState<string | null>(null);
   const [annSubject, setAnnSubject] = useState("");
   const [annBody, setAnnBody] = useState("");
   const [annAudience, setAnnAudience] = useState("all_active");
   const [annListSlug, setAnnListSlug] = useState("general");
+  const [annEventId, setAnnEventId] = useState("");
+  const [annMemberTypeSlug, setAnnMemberTypeSlug] = useState("");
+  const [annClubRoleSlug, setAnnClubRoleSlug] = useState("");
+  const [annExpiringDays, setAnnExpiringDays] = useState("30");
+  const [annScheduledFor, setAnnScheduledFor] = useState("");
+  const [annPublicArchive, setAnnPublicArchive] = useState(true);
   const [emailPreviewMode, setEmailPreviewMode] = useState<"edit" | "desktop" | "mobile">("edit");
   const [sendingTestEmail, setSendingTestEmail] = useState(false);
   const annTextareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -669,23 +740,44 @@ export function AdminView() {
   const [newSlackCats, setNewSlackCats] = useState<string[]>([]);
   const [donationAmountsText, setDonationAmountsText] = useState("25, 50, 100, 250");
 
+  const loadTransactions = async (opts?: { from?: string; to?: string; type?: string }) => {
+    const qs = new URLSearchParams();
+    const fromVal = opts?.from !== undefined ? opts.from : txFrom;
+    const toVal = opts?.to !== undefined ? opts.to : txTo;
+    const typeVal = opts?.type !== undefined ? opts.type : txType;
+    if (fromVal) qs.set("from", fromVal);
+    if (toVal) qs.set("to", toVal);
+    if (typeVal) qs.set("type", typeVal);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    const tData = await apiFetch<{ transactions: TransactionRecord[]; summary?: TransactionSummary }>(
+      `/api/v1/admin/transactions${suffix}`,
+    );
+    setTransactions(tData.transactions);
+    if (tData.summary) setTxSummary(tData.summary);
+  };
+
   const loadAll = async () => {
     try {
-      const [mData, rData, mtData, eData, aData, tData, kData, lData, sData, uData] = await Promise.all([
+      const [mData, rData, mtData, eData, aData, tData, kData, lData, sData, uData, hData] = await Promise.all([
         apiFetch<{ counts: Record<string, number>; members: AdminMember[] }>(
           "/api/v1/admin/members?includeDeleted=true",
         ),
         apiFetch<{ roles: ClubRoleRecord[] }>("/api/v1/admin/roles"),
         apiFetch<{ memberTypes: MemberTypeRecord[] }>("/api/v1/admin/member-types"),
         apiFetch<{ events: SessionEvent[] }>("/api/v1/events"),
-        apiFetch<{ announcements: AnnouncementRecord[] }>("/api/v1/comms/announcements"),
-        apiFetch<{ transactions: TransactionRecord[] }>("/api/v1/admin/transactions"),
+        apiFetch<{ announcements: AnnouncementRecord[] }>(
+          "/api/v1/comms/announcements?includeDrafts=true",
+        ),
+        apiFetch<{ transactions: TransactionRecord[]; summary?: TransactionSummary }>(
+          "/api/v1/admin/transactions",
+        ),
         apiFetch<{ connections: OAuthConnectionRecord[] }>("/api/v1/admin/oauth/connections").catch(() => ({
           connections: [] as OAuthConnectionRecord[],
         })),
         apiFetch<{ lists: MailingListRecord[] }>("/api/v1/comms/lists"),
         apiFetch<{ settings: FullClubSettings }>("/api/v1/admin/settings"),
         apiFetch<UsageReport>("/api/v1/admin/usage").catch(() => null),
+        apiFetch<{ clubName?: string }>("/api/v1/health").catch(() => ({ clubName: "" })),
       ]);
       setCounts(mData.counts);
       setMembers(mData.members);
@@ -694,11 +786,26 @@ export function AdminView() {
       setEvents(eData.events);
       setAnnouncements(aData.announcements);
       setTransactions(tData.transactions);
+      if (tData.summary) setTxSummary(tData.summary);
+      if (hData.clubName) setClubName(hData.clubName);
       setOauthConnections(kData.connections);
       setLists(lData.lists);
       if (lData.lists.length > 0 && !lData.lists.some((l) => l.slug === annListSlug)) {
         setAnnListSlug(lData.lists[0].slug);
       }
+      if (mtData.memberTypes.length > 0 && !annMemberTypeSlug) {
+        setAnnMemberTypeSlug(mtData.memberTypes[0].slug);
+      }
+      if (rData.roles.length > 0 && !annClubRoleSlug) {
+        setAnnClubRoleSlug(rData.roles[0].slug);
+      }
+      if (eData.events.length > 0 && !annEventId) {
+        setAnnEventId(eData.events[0].id);
+      }
+      const mergedRenewal = {
+        ...DEFAULT_ADMIN_SETTINGS.renewalReminders,
+        ...(sData.settings.renewalReminders ?? {}),
+      };
       setSettings({
         ...DEFAULT_ADMIN_SETTINGS,
         ...sData.settings,
@@ -706,7 +813,9 @@ export function AdminView() {
           ...DEFAULT_ADMIN_SETTINGS.emailTheme,
           ...(sData.settings.emailTheme ?? {}),
         },
+        renewalReminders: mergedRenewal,
       });
+      setRenewalDaysInput(mergedRenewal.daysBefore.join(", "));
       setMonthlyLimitInput(String(sData.settings.monthlyEmailLimit ?? 3000));
       setDonationAmountsText(
         sData.settings.donationSuggestedAmountsCents.map((c) => Math.round(c / 100)).join(", "),
@@ -996,6 +1105,7 @@ export function AdminView() {
               : {}),
             description: evDesc,
             workoutNotes: evWorkout,
+            ...(evSlackAutoHours ? { slackAutoPostHoursBefore: Number(evSlackAutoHours) } : {}),
             ...(evPostToSlack ? { postToSlack: true } : {}),
             ...(recurrence ? { recurrence } : {}),
           }),
@@ -1009,6 +1119,7 @@ export function AdminView() {
         setEvGuestWaiverFileName(null);
         setEvGuestWaiverFileData(null);
         setEvPostToSlack(false);
+        setEvSlackAutoHours("");
         setEvRepeat("none");
         setStatusMsg(
           res.events && res.events.length > 1
@@ -1037,10 +1148,79 @@ export function AdminView() {
     setEditEvWaiverFileName(ev.guestWaiverFileName ?? null);
     setEditEvWaiverFileUrl(ev.guestWaiverFileUrl ?? null);
     setEditEvWaiverFileData(undefined);
+    setEditEvSlackAutoHours(
+      ev.slackAutoPostHoursBefore != null ? String(ev.slackAutoPostHoursBefore) : "",
+    );
+    setEditEvScope("single");
     setEditDescription(ev.description ?? "");
     setEditWorkoutNotes(ev.workoutNotes ?? "");
     setEditSlackTargetId("");
     setEditEventError("");
+  };
+
+  const duplicateEvent = (ev: SessionEvent) => {
+    const startMs = new Date(ev.startsAt).getTime();
+    const endMs = new Date(ev.endsAt).getTime();
+    const weekMs = 7 * 86_400_000;
+    const nextStart = new Date(startMs + weekMs);
+    const nextEnd = new Date(endMs + weekMs);
+    setEvTitle(ev.title);
+    setEvCategory(ev.category);
+    setEvLocation(ev.location);
+    setEvStarts(toLocalDateTimeInput(nextStart.toISOString()));
+    setEvEnds(toLocalDateTimeInput(nextEnd.toISOString()));
+    setEvCap(ev.capacity != null ? String(ev.capacity) : "");
+    setEvPrice(ev.priceCents ? (ev.priceCents / 100).toFixed(2).replace(/\.00$/, "") : "0");
+    setEvDesc(ev.description ?? "");
+    setEvWorkout(ev.workoutNotes ?? "");
+    setEvAllowGuests(!ev.membershipRequired);
+    setEvRequireWaiver(Boolean(ev.requireEventWaiver));
+    setEvGuestWaiverText(ev.guestWaiverText ?? "");
+    setEvGuestWaiverFileName(null);
+    setEvGuestWaiverFileData(null);
+    setEvSlackAutoHours(
+      ev.slackAutoPostHoursBefore != null ? String(ev.slackAutoPostHoursBefore) : "",
+    );
+    setEvRepeat("none");
+    setStatusMsg(`Copied "${ev.title}" into the Create Event form (shifted +7 days). Adjust and click Create Event.`);
+    setError("");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const handlePostEventToSlack = async (ev: SessionEvent) => {
+    await runAction(`event:slack:${ev.id}`, async () => {
+      try {
+        const res = await apiFetch<{
+          ok: boolean;
+          slack?: { posted: boolean; channels: string[]; error?: string };
+        }>(`/api/v1/events/${ev.id}/slack`, {
+          method: "POST",
+          body: JSON.stringify({}),
+        });
+        setStatusMsg(
+          `Posted "${ev.title}" to Slack (${res.slack?.channels.join(", ") || "channel"}).`,
+        );
+        setError("");
+        await loadAll();
+      } catch (err) {
+        setError((err as Error).message);
+      }
+    });
+  };
+
+  const emailEventRegistrants = (ev: SessionEvent) => {
+    setEditingAnnId(null);
+    setAnnAudience("event_attendees");
+    setAnnEventId(ev.id);
+    setAnnSubject(`Update: ${ev.title}`);
+    setAnnBody("");
+    setAnnScheduledFor("");
+    setAnnPublicArchive(false);
+    setEmailPreviewMode("edit");
+    setTab("comms");
+    setStatusMsg(`Composing email to confirmed registrants of "${ev.title}".`);
+    setError("");
+    window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
   const handleSaveEventEdit = async (postToSlack: boolean) => {
@@ -1067,6 +1247,7 @@ export function AdminView() {
       const parsedPriceCents = Math.max(0, Math.round(Number(editEvPrice || 0) * 100));
       const res = await apiFetch<{
         ok: boolean;
+        updatedCount?: number;
         slack?: { posted: boolean; channels: string[]; error?: string };
       }>(`/api/v1/events/${editingEvent.id}`, {
         method: "PATCH",
@@ -1087,20 +1268,31 @@ export function AdminView() {
                 guestWaiverFileData: editEvWaiverFileData,
               }
             : {}),
+          slackAutoPostHoursBefore: editEvSlackAutoHours ? Number(editEvSlackAutoHours) : null,
           description: editDescription,
           workoutNotes: editWorkoutNotes,
+          ...(editingEvent.seriesId ? { scope: editEvScope } : {}),
           ...(postToSlack ? { postToSlack: true } : {}),
           ...(postToSlack && editSlackTargetId ? { slackTargetId: editSlackTargetId } : {}),
         }),
       });
+      const updatedCount = res.updatedCount ?? 1;
       if (postToSlack) {
         if (res.slack?.posted) {
-          setStatusMsg(`Event saved and posted to Slack (${res.slack.channels.join(", ")}).`);
+          setStatusMsg(
+            updatedCount > 1
+              ? `Updated ${updatedCount} events in series and posted to Slack (${res.slack.channels.join(", ")}).`
+              : `Event saved and posted to Slack (${res.slack.channels.join(", ")}).`,
+          );
         } else {
           setError(res.slack?.error ?? "Saved event, but Slack delivery failed.");
         }
       } else {
-        setStatusMsg(`Updated "${editEvTitle.trim()}".`);
+        setStatusMsg(
+          updatedCount > 1
+            ? `Updated ${updatedCount} upcoming events in "${editEvTitle.trim()}" series.`
+            : `Updated "${editEvTitle.trim()}".`,
+        );
         setError("");
       }
       setEditingEvent(null);
@@ -1178,6 +1370,56 @@ export function AdminView() {
         setError((err as Error).message);
       }
     });
+  };
+
+  const openEditTier = (mt: MemberTypeRecord) => {
+    setEditingTier(mt);
+    setEditMtName(mt.name);
+    setEditMtPrice(mt.priceCents ? (mt.priceCents / 100).toFixed(2).replace(/\.00$/, "") : "0");
+    setEditMtInterval(mt.billingInterval);
+    setEditMtFixedExp(mt.fixedExpiresAt ? mt.fixedExpiresAt.slice(0, 10) : "");
+    setEditMtAvailFrom(mt.availableFrom ? mt.availableFrom.slice(0, 10) : "");
+    setEditMtAvailUntil(mt.availableUntil ? mt.availableUntil.slice(0, 10) : "");
+    setEditMtStripePriceId(mt.stripePriceId ?? "");
+    setEditMtDesc(mt.description ?? "");
+    setEditMtActive(Boolean(mt.active));
+    setEditTierError("");
+  };
+
+  const handleSaveTierEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingTier || savingTierEdit) return;
+    if (!editMtName.trim()) {
+      setEditTierError("Tier name is required.");
+      return;
+    }
+    setSavingTierEdit(true);
+    setEditTierError("");
+    try {
+      await apiFetch(`/api/v1/admin/member-types/${editingTier.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          name: editMtName.trim(),
+          description: editMtDesc.trim(),
+          priceCents: Math.max(0, Math.round(Number(editMtPrice || 0) * 100)),
+          billingInterval: editMtInterval,
+          fixedExpiresAt: editMtFixedExp ? new Date(`${editMtFixedExp}T23:59:59Z`).toISOString() : null,
+          availableFrom: editMtAvailFrom ? new Date(`${editMtAvailFrom}T00:00:00Z`).toISOString() : null,
+          availableUntil: editMtAvailUntil ? new Date(`${editMtAvailUntil}T23:59:59Z`).toISOString() : null,
+          stripePriceId: editMtStripePriceId.trim() || null,
+          active: editMtActive,
+        }),
+      });
+      const updatedName = editMtName.trim();
+      setEditingTier(null);
+      setStatusMsg(`Updated membership tier "${updatedName}".`);
+      setError("");
+      await loadAll();
+    } catch (err) {
+      setEditTierError((err as Error).message);
+    } finally {
+      setSavingTierEdit(false);
+    }
   };
 
   const toggleMemberTypeActive = async (mt: MemberTypeRecord) => {
@@ -1271,25 +1513,147 @@ export function AdminView() {
     }
   };
 
+  const resetAnnouncementComposer = () => {
+    setEditingAnnId(null);
+    setAnnSubject("");
+    setAnnBody("");
+    setAnnScheduledFor("");
+    setAnnPublicArchive(true);
+    setEmailPreviewMode("edit");
+  };
+
+  const openEditAnnouncement = (a: AnnouncementRecord) => {
+    setEditingAnnId(a.id);
+    setAnnSubject(a.subject);
+    setAnnBody(a.bodyMarkdown ?? "");
+    setAnnAudience(a.audienceType);
+    if (a.mailingListId) {
+      const matched = lists.find((l) => l.id === a.mailingListId);
+      if (matched) setAnnListSlug(matched.slug);
+    }
+    if (a.eventId) setAnnEventId(a.eventId);
+    if (a.memberTypeSlug) setAnnMemberTypeSlug(a.memberTypeSlug);
+    if (a.clubRoleSlug) setAnnClubRoleSlug(a.clubRoleSlug);
+    if (a.expiringWithinDays) setAnnExpiringDays(String(a.expiringWithinDays));
+    setAnnScheduledFor(a.scheduledFor ? toLocalDateTimeInput(a.scheduledFor) : "");
+    setAnnPublicArchive(a.isPublicArchive ?? true);
+    setEmailPreviewMode("edit");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const submitAnnouncement = async (mode: "send" | "draft" | "schedule") => {
+    if (!annSubject.trim() || !annBody.trim()) {
+      setError("Please enter a subject and message body.");
+      return;
+    }
+    if (mode === "schedule" && !annScheduledFor) {
+      setError("Choose a date and time to schedule this email.");
+      return;
+    }
+    const payload = {
+      subject: annSubject.trim(),
+      bodyMarkdown: annBody,
+      audienceType: annAudience,
+      mailingListSlug: annAudience === "mailing_list" ? annListSlug : undefined,
+      eventId: annAudience === "event_attendees" ? annEventId || null : null,
+      memberTypeSlug: annAudience === "member_tier" ? annMemberTypeSlug || null : null,
+      clubRoleSlug: annAudience === "club_role" ? annClubRoleSlug || null : null,
+      expiringWithinDays:
+        annAudience === "expiring_soon"
+          ? Math.max(1, Math.min(365, Number(annExpiringDays || 30)))
+          : undefined,
+      isPublicArchive: annPublicArchive,
+      ...(mode === "schedule"
+        ? { scheduledFor: new Date(annScheduledFor).toISOString(), sendNow: false }
+        : mode === "draft"
+          ? { scheduledFor: null, sendNow: false }
+          : { scheduledFor: null, sendNow: true }),
+    };
+
+    await runAction(`comms:${mode}`, async () => {
+      try {
+        if (editingAnnId) {
+          await apiFetch(`/api/v1/comms/announcements/${editingAnnId}`, {
+            method: "PATCH",
+            body: JSON.stringify(payload),
+          });
+          if (mode === "send") {
+            await apiFetch(`/api/v1/comms/announcements/${editingAnnId}/send`, {
+              method: "POST",
+            });
+          }
+        } else {
+          await apiFetch("/api/v1/comms/announcements", {
+            method: "POST",
+            body: JSON.stringify(payload),
+          });
+        }
+        resetAnnouncementComposer();
+        setStatusMsg(
+          mode === "draft"
+            ? "Email saved as draft."
+            : mode === "schedule"
+              ? "Club email scheduled for delivery!"
+              : "Club email queued for delivery!",
+        );
+        setError("");
+        await loadAll();
+      } catch (err) {
+        setError((err as Error).message);
+      }
+    });
+  };
+
   const handleSendAnnouncement = async (e: React.FormEvent) => {
     e.preventDefault();
-    await runAction("comms:send", async () => {
+    await submitAnnouncement("send");
+  };
+
+  const handleSendDraftNow = async (a: AnnouncementRecord) => {
+    await runAction(`comms:send-draft:${a.id}`, async () => {
       try {
-        await apiFetch("/api/v1/comms/announcements", {
-          method: "POST",
-          body: JSON.stringify({
-            subject: annSubject,
-            bodyMarkdown: annBody,
-            audienceType: annAudience,
-            mailingListSlug: annAudience === "mailing_list" ? annListSlug : undefined,
-            isPublicArchive: true,
-            sendNow: true,
-          }),
-        });
-        setAnnSubject("");
-        setAnnBody("");
-        setEmailPreviewMode("edit");
-        setStatusMsg("Club email queued for delivery!");
+        await apiFetch(`/api/v1/comms/announcements/${a.id}/send`, { method: "POST" });
+        if (editingAnnId === a.id) resetAnnouncementComposer();
+        setStatusMsg(`Sent "${a.subject}"!`);
+        setError("");
+        await loadAll();
+      } catch (err) {
+        setError((err as Error).message);
+      }
+    });
+  };
+
+  const handleDeleteAnnouncement = async (a: AnnouncementRecord) => {
+    await runAction(`comms:delete:${a.id}`, async () => {
+      try {
+        await apiFetch(`/api/v1/comms/announcements/${a.id}`, { method: "DELETE" });
+        if (editingAnnId === a.id) resetAnnouncementComposer();
+        setStatusMsg(`Deleted "${a.subject}".`);
+        setError("");
+        await loadAll();
+      } catch (err) {
+        setError((err as Error).message);
+      }
+    });
+  };
+
+  const handleRunAutomationsNow = async () => {
+    await runAction("cron:run", async () => {
+      try {
+        const res = await apiFetch<{
+          slackPosted: number;
+          announcementsSent: number;
+          renewalRemindersSent: number;
+          errors: string[];
+        }>("/api/v1/admin/cron/run", { method: "POST" });
+        setStatusMsg(
+          `Automations ran: ${res.slackPosted} Slack post(s), ${res.announcementsSent} scheduled email(s), ${res.renewalRemindersSent} renewal reminder(s).`,
+        );
+        if (res.errors.length > 0) {
+          setError(res.errors.join("; "));
+        } else {
+          setError("");
+        }
         await loadAll();
       } catch (err) {
         setError((err as Error).message);
@@ -2128,14 +2492,28 @@ export function AdminView() {
                 )}
               </button>
               {settings.slackWebhooks.length > 0 && (
-                <label style={{ display: "inline-flex", gap: 6, alignItems: "center", fontSize: 14, cursor: "pointer" }}>
-                  <input
-                    type="checkbox"
-                    checked={evPostToSlack}
-                    onChange={(e) => setEvPostToSlack(e.target.checked)}
-                  />
-                  Post to Slack after creating
-                </label>
+                <>
+                  <label style={{ display: "inline-flex", gap: 6, alignItems: "center", fontSize: 14, cursor: "pointer" }}>
+                    <input
+                      type="checkbox"
+                      checked={evPostToSlack}
+                      onChange={(e) => setEvPostToSlack(e.target.checked)}
+                    />
+                    Post to Slack now
+                  </label>
+                  <select
+                    className="select select-sm"
+                    style={{ width: "auto" }}
+                    aria-label="Slack auto-post schedule"
+                    value={evSlackAutoHours}
+                    onChange={(e) => setEvSlackAutoHours(e.target.value)}
+                  >
+                    <option value="">Auto-post to Slack: Manual only</option>
+                    <option value="12">Auto-post 12h before</option>
+                    <option value="24">Auto-post 24h before</option>
+                    <option value="48">Auto-post 48h before</option>
+                  </select>
+                </>
               )}
             </div>
           </form>
@@ -2165,7 +2543,13 @@ export function AdminView() {
                       ) : null}
                       {ev.seriesId && <span className="badge badge-blue" style={{ marginLeft: 6 }}>Series</span>}
                       {ev.workoutNotes?.trim() && <span className="badge badge-green" style={{ marginLeft: 6 }}>Workout</span>}
-                      {ev.slackPostedAt && <span className="badge badge-slate" style={{ marginLeft: 6 }}>Slack</span>}
+                      {ev.slackPostedAt ? (
+                        <span className="badge badge-slate" style={{ marginLeft: 6 }}>Slack Posted</span>
+                      ) : ev.slackAutoPostHoursBefore ? (
+                        <span className="badge badge-blue" style={{ marginLeft: 6 }}>
+                          Auto-Slack ({ev.slackAutoPostHoursBefore}h)
+                        </span>
+                      ) : null}
                       <div className="muted" style={{ fontSize: 12 }}>{ev.location}</div>
                     </td>
                     <td><span className="badge badge-slate">{ev.category}</span></td>
@@ -2186,6 +2570,47 @@ export function AdminView() {
                             <path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4Z" />
                           </svg>
                         </button>
+                        <button
+                          type="button"
+                          className="btn btn-outline btn-icon"
+                          title={`Duplicate ${ev.title}`}
+                          aria-label={`Duplicate ${ev.title}`}
+                          onClick={() => duplicateEvent(ev)}
+                        >
+                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+                            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                          </svg>
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-outline btn-icon"
+                          title={`Email registrants of ${ev.title}`}
+                          aria-label={`Email registrants of ${ev.title}`}
+                          onClick={() => emailEventRegistrants(ev)}
+                        >
+                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <rect x="2" y="4" width="20" height="16" rx="2" />
+                            <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
+                          </svg>
+                        </button>
+                        {settings.slackWebhooks.length > 0 && (
+                          <button
+                            type="button"
+                            className="btn btn-outline"
+                            style={{ padding: "5px 10px", fontSize: 12 }}
+                            disabled={isBusy(`event:slack:${ev.id}`)}
+                            onClick={() => void handlePostEventToSlack(ev)}
+                          >
+                            {isBusy(`event:slack:${ev.id}`) ? (
+                              <><BusySpinner /> Posting...</>
+                            ) : ev.slackPostedAt ? (
+                              "Re-post Slack"
+                            ) : (
+                              "Post to Slack"
+                            )}
+                          </button>
+                        )}
                         <a href={`/coach?eventId=${ev.id}`} className="btn btn-outline" style={{ padding: "5px 10px", fontSize: 12 }}>
                           Roster
                         </a>
@@ -2223,7 +2648,21 @@ export function AdminView() {
         <div className="grid">
           <form className="card grid" onSubmit={(e) => void handleSendAnnouncement(e)}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-              <h3 style={{ margin: 0 }}>Send Club Email &amp; Announcement</h3>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <h3 style={{ margin: 0 }}>
+                  {editingAnnId ? "Edit Draft / Scheduled Email" : "Send Club Email & Announcement"}
+                </h3>
+                {editingAnnId && (
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    style={{ padding: "3px 9px", fontSize: 12 }}
+                    onClick={resetAnnouncementComposer}
+                  >
+                    Cancel Edit
+                  </button>
+                )}
+              </div>
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
                 <button
                   type="button"
@@ -2253,12 +2692,51 @@ export function AdminView() {
               <select className="select" value={annAudience} onChange={(e) => setAnnAudience(e.target.value)}>
                 <option value="all_active">All Active Members</option>
                 <option value="mailing_list">Specific Mailing List</option>
+                <option value="expiring_soon">Expiring Soon (Renewal Window)</option>
                 <option value="expired">Expired Members (Renewal Campaign)</option>
+                <option value="member_tier">Specific Membership Tier</option>
+                <option value="club_role">Specific Club Role / Committee</option>
+                <option value="event_attendees">Event Registrants</option>
               </select>
               {annAudience === "mailing_list" && (
                 <select className="select" value={annListSlug} onChange={(e) => setAnnListSlug(e.target.value)}>
                   {lists.map((l) => (
                     <option key={l.slug} value={l.slug}>{l.name}</option>
+                  ))}
+                </select>
+              )}
+              {annAudience === "expiring_soon" && (
+                <input
+                  className="input"
+                  type="number"
+                  min={1}
+                  max={365}
+                  placeholder="Expiring within N days (e.g. 30)"
+                  value={annExpiringDays}
+                  onChange={(e) => setAnnExpiringDays(e.target.value)}
+                />
+              )}
+              {annAudience === "member_tier" && (
+                <select className="select" value={annMemberTypeSlug} onChange={(e) => setAnnMemberTypeSlug(e.target.value)}>
+                  {memberTypes.map((mt) => (
+                    <option key={mt.slug} value={mt.slug}>{mt.name}</option>
+                  ))}
+                </select>
+              )}
+              {annAudience === "club_role" && (
+                <select className="select" value={annClubRoleSlug} onChange={(e) => setAnnClubRoleSlug(e.target.value)}>
+                  {clubRoles.map((cr) => (
+                    <option key={cr.slug} value={cr.slug}>{cr.title}</option>
+                  ))}
+                </select>
+              )}
+              {annAudience === "event_attendees" && (
+                <select className="select" value={annEventId} onChange={(e) => setAnnEventId(e.target.value)}>
+                  {events.length === 0 && <option value="">No upcoming events</option>}
+                  {events.map((ev) => (
+                    <option key={ev.id} value={ev.id}>
+                      {ev.title} ({new Date(ev.startsAt).toLocaleDateString()})
+                    </option>
                   ))}
                 </select>
               )}
@@ -2370,7 +2848,7 @@ export function AdminView() {
                           fontWeight: 700,
                         }}
                       >
-                        Email Preview ({emailPreviewMode})
+                        {clubName || "Your Club"} &middot; {emailPreviewMode} preview
                       </div>
                       <div style={{ fontSize: 19, fontWeight: 700, marginTop: 4, color: theme.headerTextColor }}>
                         {annSubject || "(No subject yet)"}
@@ -2403,9 +2881,47 @@ export function AdminView() {
               );
             })()}
 
+            <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", padding: "10px 12px", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: 10 }}>
+              <label style={{ display: "inline-flex", gap: 8, alignItems: "center", fontSize: 13, cursor: "pointer" }}>
+                <input
+                  type="checkbox"
+                  checked={annPublicArchive}
+                  onChange={(e) => setAnnPublicArchive(e.target.checked)}
+                />
+                Show in club announcements archive after sending
+              </label>
+              <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                <label className="muted" style={{ fontSize: 12, fontWeight: 600 }}>Schedule for (optional):</label>
+                <input
+                  className="input"
+                  type="datetime-local"
+                  style={{ width: "auto", padding: "6px 10px", fontSize: 13 }}
+                  value={annScheduledFor}
+                  onChange={(e) => setAnnScheduledFor(e.target.value)}
+                />
+              </div>
+            </div>
+
             <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
               <button type="submit" className="btn" disabled={isBusy("comms:send")}>
-                {isBusy("comms:send") ? (<><BusySpinner /> Sending...</>) : "Send Club Email"}
+                {isBusy("comms:send") ? (<><BusySpinner /> Sending...</>) : "Send Now"}
+              </button>
+              <button
+                type="button"
+                className="btn btn-outline"
+                disabled={isBusy("comms:draft")}
+                onClick={() => void submitAnnouncement("draft")}
+              >
+                {isBusy("comms:draft") ? (<><BusySpinner /> Saving...</>) : editingAnnId ? "Update Draft" : "Save Draft"}
+              </button>
+              <button
+                type="button"
+                className="btn btn-outline"
+                disabled={isBusy("comms:schedule") || !annScheduledFor}
+                title={!annScheduledFor ? "Pick a date and time above to schedule" : "Schedule this email"}
+                onClick={() => void submitAnnouncement("schedule")}
+              >
+                {isBusy("comms:schedule") ? (<><BusySpinner /> Scheduling...</>) : "Schedule Send"}
               </button>
               <button
                 type="button"
@@ -2418,10 +2934,74 @@ export function AdminView() {
             </div>
           </form>
 
+          {announcements.some((a) => a.status === "draft" || a.status === "scheduled") && (
+            <div className="card">
+              <h3 style={{ marginTop: 0 }}>Drafts &amp; Scheduled Emails</h3>
+              <div className="grid">
+                {announcements
+                  .filter((a) => a.status === "draft" || a.status === "scheduled")
+                  .map((a) => (
+                    <div key={a.id} style={{ padding: 12, border: "1px solid #e2e8f0", borderRadius: 10 }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                        <div>
+                          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                            <strong>{a.subject}</strong>
+                            {a.status === "scheduled" ? (
+                              <span className="badge badge-blue">
+                                Scheduled &middot; {a.scheduledFor ? new Date(a.scheduledFor).toLocaleString() : ""}
+                              </span>
+                            ) : (
+                              <span className="badge badge-amber">Draft</span>
+                            )}
+                          </div>
+                          <div className="muted" style={{ fontSize: 12, marginTop: 3 }}>
+                            Audience: {a.audienceType}
+                            {a.memberTypeSlug ? ` (${a.memberTypeSlug})` : ""}
+                            {a.clubRoleSlug ? ` (${a.clubRoleSlug})` : ""}
+                            {a.expiringWithinDays ? ` (next ${a.expiringWithinDays}d)` : ""}
+                          </div>
+                        </div>
+                        <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                          <button
+                            type="button"
+                            className="btn btn-outline"
+                            style={{ padding: "4px 10px", fontSize: 12 }}
+                            onClick={() => openEditAnnouncement(a)}
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            className="btn"
+                            style={{ padding: "4px 10px", fontSize: 12 }}
+                            disabled={isBusy(`comms:send-draft:${a.id}`)}
+                            onClick={() => void handleSendDraftNow(a)}
+                          >
+                            {isBusy(`comms:send-draft:${a.id}`) ? (<><BusySpinner /> Sending...</>) : "Send Now"}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-outline"
+                            style={{ padding: "4px 10px", fontSize: 12, color: "#b91c1c" }}
+                            disabled={isBusy(`comms:delete:${a.id}`)}
+                            onClick={() => void handleDeleteAnnouncement(a)}
+                          >
+                            {isBusy(`comms:delete:${a.id}`) ? <BusySpinner /> : "Delete"}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+              </div>
+            </div>
+          )}
+
           <div className="card">
             <h3 style={{ marginTop: 0 }}>Recent Sent Announcements</h3>
             <div className="grid">
-              {announcements.map((a) => {
+              {announcements
+                .filter((a) => !a.status || a.status === "sent")
+                .map((a) => {
                 const isExpanded = Boolean(expandedAnnIds[a.id]);
                 const renderedHtml =
                   a.bodyHtml?.trim() ||
@@ -2550,16 +3130,30 @@ export function AdminView() {
                     </td>
                     <td>{mt.fixedExpiresAt ? new Date(mt.fixedExpiresAt).toLocaleDateString() : "Rolling"}</td>
                     <td><span className={`badge ${mt.active ? "badge-green" : "badge-slate"}`}>{mt.active ? "Active" : "Hidden"}</span></td>
-                    <td>
-                      <button
-                        type="button"
-                        className="btn btn-outline"
-                        style={{ padding: "5px 10px", fontSize: 12 }}
-                        disabled={isBusy(`tier:toggle:${mt.id}`)}
-                        onClick={() => void toggleMemberTypeActive(mt)}
-                      >
-                        {isBusy(`tier:toggle:${mt.id}`) ? (<><BusySpinner /> Updating...</>) : mt.active ? "Hide" : "Activate"}
-                      </button>
+                    <td style={{ whiteSpace: "nowrap" }}>
+                      <div style={{ display: "inline-flex", gap: 6, alignItems: "center" }}>
+                        <button
+                          type="button"
+                          className="btn btn-outline btn-icon"
+                          title={`Edit ${mt.name}`}
+                          aria-label={`Edit ${mt.name}`}
+                          onClick={() => openEditTier(mt)}
+                        >
+                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="M12 20h9" />
+                            <path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4Z" />
+                          </svg>
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-outline"
+                          style={{ padding: "5px 10px", fontSize: 12 }}
+                          disabled={isBusy(`tier:toggle:${mt.id}`)}
+                          onClick={() => void toggleMemberTypeActive(mt)}
+                        >
+                          {isBusy(`tier:toggle:${mt.id}`) ? (<><BusySpinner /> Updating...</>) : mt.active ? "Hide" : "Activate"}
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -2621,35 +3215,156 @@ export function AdminView() {
       )}
 
       {tab === "money" && (
-        <div className="card table-wrap">
-          <h3 style={{ marginTop: 0 }}>Stripe, Session &amp; Donation Transactions</h3>
-          <table>
-            <thead>
-              <tr>
-                <th>Date</th>
-                <th>Type</th>
-                <th>Member</th>
-                <th>Description</th>
-                <th>Amount</th>
-                <th>Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              {transactions.map((tx) => (
-                <tr key={tx.id}>
-                  <td>{new Date(tx.createdAt).toLocaleDateString()}</td>
-                  <td><span className="badge badge-slate">{tx.type}</span></td>
-                  <td>{tx.userEmail ?? "—"}</td>
-                  <td>{tx.description}</td>
-                  <td>${(tx.amountCents / 100).toFixed(2)}</td>
-                  <td><span className={`badge ${tx.status === "succeeded" ? "badge-green" : "badge-amber"}`}>{tx.status}</span></td>
-                </tr>
-              ))}
-              {transactions.length === 0 && (
-                <tr><td colSpan={6} className="muted">No transactions recorded yet.</td></tr>
+        <div className="grid">
+          <div className="card grid" style={{ gap: 14 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+              <div>
+                <h3 style={{ margin: 0 }}>Stripe, Session &amp; Donation Transactions</h3>
+                <div className="muted" style={{ fontSize: 13, marginTop: 2 }}>
+                  Filter by date range or category and export a reconciliation-ready CSV for your club treasurer.
+                </div>
+              </div>
+              {(() => {
+                const qs = new URLSearchParams({ format: "csv" });
+                if (txFrom) qs.set("from", txFrom);
+                if (txTo) qs.set("to", txTo);
+                if (txType) qs.set("type", txType);
+                return (
+                  <a
+                    href={`/api/v1/admin/export/transactions?${qs.toString()}`}
+                    className="btn"
+                    style={{ padding: "8px 14px", fontSize: 13 }}
+                  >
+                    Export Accounting CSV
+                  </a>
+                );
+              })()}
+            </div>
+
+            <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "flex-end" }}>
+              <div>
+                <label className="muted" style={{ fontSize: 12, display: "block", marginBottom: 4 }}>From</label>
+                <input
+                  className="input"
+                  type="date"
+                  style={{ width: "auto" }}
+                  value={txFrom}
+                  onChange={(e) => setTxFrom(e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="muted" style={{ fontSize: 12, display: "block", marginBottom: 4 }}>To</label>
+                <input
+                  className="input"
+                  type="date"
+                  style={{ width: "auto" }}
+                  value={txTo}
+                  onChange={(e) => setTxTo(e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="muted" style={{ fontSize: 12, display: "block", marginBottom: 4 }}>Type</label>
+                <select
+                  className="select"
+                  style={{ width: "auto", minWidth: 150 }}
+                  value={txType}
+                  onChange={(e) => setTxType(e.target.value)}
+                >
+                  <option value="">All Types</option>
+                  <option value="membership">Membership Dues</option>
+                  <option value="event">Event Registrations</option>
+                  <option value="donation">Donations</option>
+                </select>
+              </div>
+              <button
+                type="button"
+                className="btn btn-outline"
+                disabled={isBusy("tx:filter")}
+                onClick={() =>
+                  void runAction("tx:filter", async () => {
+                    await loadTransactions();
+                  })
+                }
+              >
+                {isBusy("tx:filter") ? (<><BusySpinner /> Filtering...</>) : "Apply Filter"}
+              </button>
+              {(txFrom || txTo || txType) && (
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  disabled={isBusy("tx:clear")}
+                  onClick={() => {
+                    setTxFrom("");
+                    setTxTo("");
+                    setTxType("");
+                    void runAction("tx:clear", async () => {
+                      await loadTransactions({ from: "", to: "", type: "" });
+                    });
+                  }}
+                >
+                  Clear
+                </button>
               )}
-            </tbody>
-          </table>
+            </div>
+
+            <div className="stats-grid">
+              <div className="stat-card">
+                <div className="stat-num" style={{ fontSize: 22, color: "#059669" }}>
+                  ${(txSummary.grossCents / 100).toFixed(2)}
+                </div>
+                <div className="stat-label">
+                  Gross Succeeded ({txSummary.succeededCount} of {txSummary.count})
+                </div>
+              </div>
+              <div className="stat-card">
+                <div className="stat-num" style={{ fontSize: 22, color: "#475569" }}>
+                  ${(txSummary.estimatedFeeCents / 100).toFixed(2)}
+                </div>
+                <div className="stat-label">Est. Stripe Fees (2.9% + $0.30)</div>
+              </div>
+              <div className="stat-card">
+                <div className="stat-num" style={{ fontSize: 22, color: "#0284c7" }}>
+                  ${(txSummary.estimatedNetCents / 100).toFixed(2)}
+                </div>
+                <div className="stat-label">Est. Net Proceeds</div>
+              </div>
+            </div>
+          </div>
+
+          <div className="card table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Type</th>
+                  <th>Member</th>
+                  <th>Tier / Event</th>
+                  <th>Description</th>
+                  <th>Amount</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {transactions.map((tx) => (
+                  <tr key={tx.id}>
+                    <td style={{ whiteSpace: "nowrap" }}>{new Date(tx.createdAt).toLocaleDateString()}</td>
+                    <td><span className="badge badge-slate">{tx.type}</span></td>
+                    <td>
+                      {tx.memberName && <div style={{ fontWeight: 600 }}>{tx.memberName}</div>}
+                      <div className="muted" style={{ fontSize: 12 }}>{tx.userEmail ?? "—"}</div>
+                    </td>
+                    <td className="muted" style={{ fontSize: 13 }}>{tx.tierOrEvent ?? "—"}</td>
+                    <td>{tx.description}</td>
+                    <td style={{ whiteSpace: "nowrap" }}>${(tx.amountCents / 100).toFixed(2)}</td>
+                    <td><span className={`badge ${tx.status === "succeeded" ? "badge-green" : "badge-amber"}`}>{tx.status}</span></td>
+                  </tr>
+                ))}
+                {transactions.length === 0 && (
+                  <tr><td colSpan={7} className="muted">No transactions match the selected filters.</td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 
@@ -3349,7 +4064,7 @@ export function AdminView() {
                         />
                       )}
                       <div style={{ fontSize: 10, letterSpacing: "0.08em", textTransform: "uppercase", color: eyebrow, opacity: light ? 1 : 0.88, fontWeight: 700 }}>
-                        Your Club Name
+                        {clubName || "Your Club Name"}
                       </div>
                       <div style={{ fontSize: 16, fontWeight: 700, marginTop: 3, color: t.headerTextColor }}>
                         Weekly Training &amp; Club Update
@@ -3404,6 +4119,105 @@ export function AdminView() {
                 }}
               >
                 {isBusy("settings:email-theme") ? (<><BusySpinner /> Saving...</>) : "Save Email Theme"}
+              </button>
+            </div>
+          </div>
+
+          <div className="card grid">
+            <div>
+              <h3 style={{ margin: 0 }}>Automated Membership Renewal Reminders &amp; Schedules</h3>
+              <p className="muted" style={{ margin: "4px 0 0", fontSize: 13 }}>
+                Automatically email members before (and right after) their membership expires with a direct link to renew. Each milestone is tracked so members are never double-emailed.
+              </p>
+            </div>
+            <label style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 16, padding: "12px 14px", border: "1px solid #e2e8f0", borderRadius: 10, cursor: "pointer" }}>
+              <div>
+                <strong>Enable Automated Renewal Reminder Emails</strong>
+                <div className="muted" style={{ fontSize: 13 }}>Uses your club&rsquo;s Email Branding &amp; Theme above.</div>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.renewalReminders.enabled}
+                style={{ width: 20, height: 20 }}
+                onChange={(e) =>
+                  setSettings({
+                    ...settings,
+                    renewalReminders: {
+                      ...settings.renewalReminders,
+                      enabled: e.target.checked,
+                    },
+                  })
+                }
+              />
+            </label>
+            <div style={{ display: "grid", gap: 10, gridTemplateColumns: "1fr 1fr" }}>
+              <div>
+                <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>
+                  Remind Before Expiry (days, comma-separated)
+                </label>
+                <input
+                  className="input"
+                  placeholder="30, 7"
+                  value={renewalDaysInput}
+                  onChange={(e) => setRenewalDaysInput(e.target.value)}
+                />
+              </div>
+              <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, paddingTop: 22, cursor: "pointer" }}>
+                <input
+                  type="checkbox"
+                  checked={settings.renewalReminders.sendPostExpiry}
+                  onChange={(e) =>
+                    setSettings({
+                      ...settings,
+                      renewalReminders: {
+                        ...settings.renewalReminders,
+                        sendPostExpiry: e.target.checked,
+                      },
+                    })
+                  }
+                />
+                Also send 1 post-expiry reminder after expiration
+              </label>
+            </div>
+            <div className="muted" style={{ fontSize: 12, lineHeight: 1.55 }}>
+              <strong>Background schedule:</strong> To run scheduled emails, Slack auto-posts, and renewal reminders automatically, uncomment the optional <code>triggers.crons</code> block (e.g. <code>*/15 * * * *</code>) in your <code>wrangler.jsonc</code> (included free on Cloudflare Workers Free tier). You can also run due tasks manually anytime below.
+            </div>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className="btn"
+                disabled={isBusy("settings:renewal")}
+                onClick={() => {
+                  const days = Array.from(
+                    new Set(
+                      renewalDaysInput
+                        .split(",")
+                        .map((s) => Math.floor(Number(s.trim())))
+                        .filter((n) => Number.isFinite(n) && n >= 1 && n <= 180),
+                    ),
+                  ).sort((a, b) => b - a);
+                  void saveSettingsPatch(
+                    {
+                      renewalReminders: {
+                        enabled: settings.renewalReminders.enabled,
+                        daysBefore: days.length > 0 ? days : [30, 7],
+                        sendPostExpiry: settings.renewalReminders.sendPostExpiry,
+                      },
+                    },
+                    "Renewal reminder settings saved.",
+                    "settings:renewal",
+                  );
+                }}
+              >
+                {isBusy("settings:renewal") ? (<><BusySpinner /> Saving...</>) : "Save Renewal Settings"}
+              </button>
+              <button
+                type="button"
+                className="btn btn-outline"
+                disabled={isBusy("cron:run")}
+                onClick={() => void handleRunAutomationsNow()}
+              >
+                {isBusy("cron:run") ? (<><BusySpinner /> Running...</>) : "Run Due Automations Now"}
               </button>
             </div>
           </div>
@@ -4213,6 +5027,38 @@ export function AdminView() {
               <div className="alert-err" style={{ marginBottom: 12 }}>{editEventError}</div>
             )}
             <div className="grid">
+              {editingEvent.seriesId && (
+                <div style={{ padding: "10px 12px", border: "1px solid #bae6fd", background: "#f0f9ff", borderRadius: 10, display: "grid", gap: 6 }}>
+                  <div style={{ fontSize: 13, fontWeight: 700, color: "#0369a1" }}>
+                    Recurring Event Series — Apply changes to:
+                  </div>
+                  <div style={{ display: "flex", gap: 16, flexWrap: "wrap", fontSize: 13 }}>
+                    <label style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+                      <input
+                        type="radio"
+                        name="editEvScope"
+                        checked={editEvScope === "single"}
+                        onChange={() => setEditEvScope("single")}
+                      />
+                      This event only
+                    </label>
+                    <label style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+                      <input
+                        type="radio"
+                        name="editEvScope"
+                        checked={editEvScope === "series"}
+                        onChange={() => setEditEvScope("series")}
+                      />
+                      This &amp; all future events in series
+                    </label>
+                  </div>
+                  {editEvScope === "series" && (
+                    <div className="muted" style={{ fontSize: 12 }}>
+                      Any start/end time change will shift all future occurrences by the same offset and duration.
+                    </div>
+                  )}
+                </div>
+              )}
               <div style={{ display: "grid", gap: 10, gridTemplateColumns: "2fr 1fr" }}>
                 <div>
                   <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Event Title</label>
@@ -4395,6 +5241,23 @@ export function AdminView() {
                   onChange={(e) => setEditWorkoutNotes(e.target.value)}
                 />
               </div>
+              {settings.slackWebhooks.length > 0 && (
+                <div>
+                  <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>
+                    Automated Slack Reminder (requires Cron Trigger)
+                  </label>
+                  <select
+                    className="select"
+                    value={editEvSlackAutoHours}
+                    onChange={(e) => setEditEvSlackAutoHours(e.target.value)}
+                  >
+                    <option value="">Manual only</option>
+                    <option value="12">Auto-post 12 hours before start</option>
+                    <option value="24">Auto-post 24 hours before start</option>
+                    <option value="48">Auto-post 48 hours before start</option>
+                  </select>
+                </div>
+              )}
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", justifyContent: "flex-end" }}>
                 <button
                   type="button"
@@ -4445,6 +5308,146 @@ export function AdminView() {
                 )}
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {editingTier && (
+        <div
+          className="modal-bg"
+          onClick={(e) => e.target === e.currentTarget && !savingTierEdit && setEditingTier(null)}
+        >
+          <div className="modal-panel" style={{ maxWidth: 540 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+              <h3 style={{ margin: 0 }}>Edit Membership Tier: {editingTier.name}</h3>
+              <button
+                type="button"
+                className="btn btn-outline"
+                disabled={savingTierEdit}
+                onClick={() => setEditingTier(null)}
+              >
+                Close
+              </button>
+            </div>
+            {editTierError && (
+              <div className="alert-err" style={{ marginBottom: 12 }}>{editTierError}</div>
+            )}
+            <form className="grid" onSubmit={(e) => void handleSaveTierEdit(e)}>
+              <div style={{ display: "grid", gap: 10, gridTemplateColumns: "2fr 1fr" }}>
+                <div>
+                  <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Tier Name</label>
+                  <input
+                    className="input"
+                    value={editMtName}
+                    onChange={(e) => setEditMtName(e.target.value)}
+                    required
+                  />
+                </div>
+                <div>
+                  <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Slug (read-only)</label>
+                  <input className="input" value={editingTier.slug} disabled />
+                </div>
+              </div>
+
+              <div style={{ display: "grid", gap: 10, gridTemplateColumns: "1fr 1fr 1fr" }}>
+                <div>
+                  <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Price (USD)</label>
+                  <input
+                    className="input"
+                    type="number"
+                    min={0}
+                    step="0.01"
+                    value={editMtPrice}
+                    onChange={(e) => setEditMtPrice(e.target.value)}
+                    required
+                  />
+                </div>
+                <div>
+                  <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Billing Interval</label>
+                  <select
+                    className="select"
+                    value={editMtInterval}
+                    onChange={(e) => setEditMtInterval(e.target.value as "year" | "month" | "one_time")}
+                  >
+                    <option value="year">Annual (1 year)</option>
+                    <option value="month">Monthly</option>
+                    <option value="one_time">One-Time / Seasonal</option>
+                  </select>
+                </div>
+                <div>
+                  <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Stripe Price ID</label>
+                  <input
+                    className="input"
+                    placeholder="Optional"
+                    value={editMtStripePriceId}
+                    onChange={(e) => setEditMtStripePriceId(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              <div style={{ display: "grid", gap: 10, gridTemplateColumns: "1fr 1fr 1fr" }}>
+                <div>
+                  <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Sale Starts</label>
+                  <input
+                    className="input"
+                    type="date"
+                    value={editMtAvailFrom}
+                    onChange={(e) => setEditMtAvailFrom(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Sale Ends</label>
+                  <input
+                    className="input"
+                    type="date"
+                    value={editMtAvailUntil}
+                    onChange={(e) => setEditMtAvailUntil(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Fixed Expiry</label>
+                  <input
+                    className="input"
+                    type="date"
+                    value={editMtFixedExp}
+                    onChange={(e) => setEditMtFixedExp(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Description</label>
+                <input
+                  className="input"
+                  placeholder="Shown on the Join page"
+                  value={editMtDesc}
+                  onChange={(e) => setEditMtDesc(e.target.value)}
+                />
+              </div>
+
+              <label style={{ display: "inline-flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer" }}>
+                <input
+                  type="checkbox"
+                  checked={editMtActive}
+                  onChange={(e) => setEditMtActive(e.target.checked)}
+                />
+                Active (visible on the public Join page)
+              </label>
+
+              <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", marginTop: 4 }}>
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  disabled={savingTierEdit}
+                  onClick={() => setEditingTier(null)}
+                >
+                  Cancel
+                </button>
+                <button type="submit" className="btn" disabled={savingTierEdit}>
+                  {savingTierEdit ? (<><BusySpinner /> Saving...</>) : "Save Tier"}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

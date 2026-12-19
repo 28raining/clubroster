@@ -4,7 +4,9 @@ import { createD1Db } from "./db/d1.js";
 import { runMigrationsOnDb } from "./db/migrate.js";
 import { ensureDemoSeeded, resetDemoClubOnDb } from "./seed.js";
 import { CLUBROSTER_VERSION, createClubRosterApp } from "./app.js";
-import type { CloudflareSendEmailBinding } from "./lib/email.js";
+import { createEmailSender, type CloudflareSendEmailBinding } from "./lib/email.js";
+import { createSlackSender } from "./lib/slack.js";
+import { runScheduledAutomations } from "./lib/cron.js";
 import { buildLlmsTxt } from "./lib/llms.js";
 import { checkPageVisibility } from "./lib/page-visibility.js";
 
@@ -32,8 +34,10 @@ async function probeSchemaReady(d1: D1Database, requireSeededUser: boolean): Pro
       d1.prepare("SELECT available_from FROM member_types LIMIT 1"),
       d1.prepare("SELECT id FROM club_roles LIMIT 1"),
       d1.prepare("SELECT client_id FROM oauth_clients LIMIT 1"),
-      d1.prepare("SELECT guest_waiver_file_name, require_event_waiver FROM events LIMIT 1"),
+      d1.prepare("SELECT guest_waiver_file_name, require_event_waiver, slack_auto_post_hours_before FROM events LIMIT 1"),
       d1.prepare("SELECT guest_waiver_accepted_at FROM event_registrations LIMIT 1"),
+      d1.prepare("SELECT status, scheduled_for, member_type_slug FROM announcements LIMIT 1"),
+      d1.prepare("SELECT id FROM renewal_reminder_logs LIMIT 1"),
     ]);
     if (requireSeededUser) {
       return Array.isArray(uRes?.results) && uRes.results.length > 0;
@@ -179,11 +183,23 @@ export default {
     return app.fetch(request);
   },
 
-  async scheduled(_controller: ScheduledController, env: WorkerEnv, ctx: ExecutionContext) {
+  async scheduled(controller: ScheduledController, env: WorkerEnv, ctx: ExecutionContext) {
     const config = loadConfig({ NODE_ENV: "production", ...env });
-    if (config.DEMO_MODE) {
-      const db = createD1Db(env.DB);
-      ctx.waitUntil(resetDemoClubOnDb(db));
-    }
+    ctx.waitUntil(
+      (async () => {
+        await ensureBootstrapped(env, config.DEMO_MODE || config.AUTO_SEED);
+        const db = createD1Db(env.DB);
+        if (config.DEMO_MODE && controller.cron === "0 8 * * *") {
+          await resetDemoClubOnDb(db);
+          return;
+        }
+        const emailSender = createEmailSender(config, {
+          db,
+          cfEmailBinding: env.SEND_EMAIL,
+        });
+        const slackSender = createSlackSender();
+        await runScheduledAutomations({ db, config, emailSender, slackSender });
+      })(),
+    );
   },
 };

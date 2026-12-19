@@ -1,5 +1,5 @@
 import type { Hono } from "hono";
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq, gte, lte } from "drizzle-orm";
 import { DonateCheckoutSchema, JoinCheckoutSchema } from "@clubroster/shared";
 import type { Database } from "../../db/index.js";
 import type { AppConfig } from "../../config.js";
@@ -683,11 +683,44 @@ export function registerBillingRoutes(
     return c.json({ received: true });
   });
 
-  app.get("/api/v1/admin/transactions", async (c) => {
-    const auth = requireRole(c, ["admin"]);
-    if ("error" in auth) return auth.error;
+  function csvEscape(value: unknown): string {
+    const str = value == null ? "" : String(value);
+    if (str.includes(",") || str.includes('"') || str.includes("\n")) {
+      return `"${str.replace(/"/g, '""')}"`;
+    }
+    return str;
+  }
 
-    const rows = await db
+  function parseDateBoundary(raw: string | undefined, endOfDay: boolean): Date | null {
+    if (!raw || !raw.trim()) return null;
+    const trimmed = raw.trim();
+    const iso = /^\d{4}-\d{2}-\d{2}$/.test(trimmed)
+      ? `${trimmed}${endOfDay ? "T23:59:59.999Z" : "T00:00:00.000Z"}`
+      : trimmed;
+    const d = new Date(iso);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+
+  async function queryAdminTransactions(opts: {
+    from?: string;
+    to?: string;
+    type?: string;
+    status?: string;
+    limit?: number;
+  }) {
+    const conditions = [];
+    const fromDate = parseDateBoundary(opts.from, false);
+    const toDate = parseDateBoundary(opts.to, true);
+    if (fromDate) conditions.push(gte(transactions.createdAt, fromDate));
+    if (toDate) conditions.push(lte(transactions.createdAt, toDate));
+    if (opts.type && ["membership", "event", "donation"].includes(opts.type)) {
+      conditions.push(eq(transactions.type, opts.type));
+    }
+    if (opts.status && ["pending", "succeeded", "failed", "refunded"].includes(opts.status)) {
+      conditions.push(eq(transactions.status, opts.status));
+    }
+
+    const baseQuery = db
       .select({
         id: transactions.id,
         type: transactions.type,
@@ -695,16 +728,151 @@ export function registerBillingRoutes(
         currency: transactions.currency,
         status: transactions.status,
         description: transactions.description,
+        stripeSessionId: transactions.stripeSessionId,
+        stripePaymentIntentId: transactions.stripePaymentIntentId,
         createdAt: transactions.createdAt,
         userEmail: users.email,
         userFirstName: users.firstName,
         userLastName: users.lastName,
+        eventTitle: events.title,
+        memberTypeName: memberTypes.name,
       })
       .from(transactions)
       .leftJoin(users, eq(users.id, transactions.userId))
-      .orderBy(desc(transactions.createdAt))
-      .limit(200);
+      .leftJoin(events, eq(events.id, transactions.eventId))
+      .leftJoin(memberships, eq(memberships.userId, transactions.userId))
+      .leftJoin(memberTypes, eq(memberTypes.id, memberships.memberTypeId))
+      .where(conditions.length > 0 ? and(...conditions) : undefined)
+      .orderBy(desc(transactions.createdAt));
 
-    return c.json({ transactions: rows });
+    const rows = opts.limit ? await baseQuery.limit(opts.limit) : await baseQuery;
+
+    let succeededCount = 0;
+    let grossCents = 0;
+    let estimatedFeeCents = 0;
+
+    const enriched = rows.map((r) => {
+      const feeCents =
+        r.status === "succeeded" && r.amountCents > 0
+          ? Math.round(r.amountCents * 0.029) + 30
+          : 0;
+      const netCents = r.status === "succeeded" ? Math.max(0, r.amountCents - feeCents) : 0;
+      if (r.status === "succeeded") {
+        succeededCount += 1;
+        grossCents += r.amountCents;
+        estimatedFeeCents += feeCents;
+      }
+      const memberName = [r.userFirstName, r.userLastName].filter(Boolean).join(" ").trim() || null;
+      const tierOrEvent =
+        r.type === "event"
+          ? r.eventTitle
+          : r.type === "membership"
+            ? r.memberTypeName
+            : "Donation";
+      return {
+        ...r,
+        memberName,
+        tierOrEvent: tierOrEvent ?? null,
+        estimatedFeeCents: feeCents,
+        estimatedNetCents: netCents,
+      };
+    });
+
+    return {
+      transactions: enriched,
+      summary: {
+        count: enriched.length,
+        succeededCount,
+        grossCents,
+        estimatedFeeCents,
+        estimatedNetCents: Math.max(0, grossCents - estimatedFeeCents),
+      },
+    };
+  }
+
+  app.get("/api/v1/admin/transactions", async (c) => {
+    const auth = requireRole(c, ["admin"]);
+    if ("error" in auth) return auth.error;
+
+    const result = await queryAdminTransactions({
+      from: c.req.query("from"),
+      to: c.req.query("to"),
+      type: c.req.query("type"),
+      status: c.req.query("status"),
+      limit: 500,
+    });
+
+    return c.json(result);
+  });
+
+  app.get("/api/v1/admin/export/transactions", async (c) => {
+    const auth = requireRole(c, ["admin"]);
+    if ("error" in auth) return auth.error;
+
+    const format = c.req.query("format") === "json" ? "json" : "csv";
+    const from = c.req.query("from");
+    const to = c.req.query("to");
+    const type = c.req.query("type");
+    const status = c.req.query("status");
+
+    const result = await queryAdminTransactions({ from, to, type, status });
+
+    if (format === "json") {
+      return c.json({
+        exportedAt: new Date().toISOString(),
+        filters: { from: from ?? null, to: to ?? null, type: type ?? null, status: status ?? null },
+        summary: result.summary,
+        transactions: result.transactions,
+      });
+    }
+
+    const headers = [
+      "date",
+      "transaction_id",
+      "type",
+      "member_name",
+      "member_email",
+      "tier_or_event",
+      "description",
+      "gross_usd",
+      "estimated_stripe_fee_usd",
+      "estimated_net_usd",
+      "currency",
+      "status",
+      "stripe_session_id",
+      "stripe_payment_intent_id",
+    ];
+    const lines = [
+      headers.join(","),
+      ...result.transactions.map((t) =>
+        [
+          t.createdAt.toISOString(),
+          t.id,
+          t.type,
+          t.memberName ?? "",
+          t.userEmail ?? "",
+          t.tierOrEvent ?? "",
+          t.description,
+          (t.amountCents / 100).toFixed(2),
+          (t.estimatedFeeCents / 100).toFixed(2),
+          (t.estimatedNetCents / 100).toFixed(2),
+          t.currency.toUpperCase(),
+          t.status,
+          t.stripeSessionId ?? "",
+          t.stripePaymentIntentId ?? "",
+        ]
+          .map(csvEscape)
+          .join(","),
+      ),
+    ];
+
+    const dateSuffix =
+      from || to ? `-${from || "start"}-to-${to || "now"}` : "";
+    return new Response(lines.join("\n"), {
+      headers: {
+        "Content-Type": "text/csv; charset=utf-8",
+        "Content-Disposition": `attachment; filename="clubroster-transactions${dateSuffix}.csv"`,
+      },
+    });
   });
 }

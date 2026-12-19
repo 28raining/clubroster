@@ -176,10 +176,27 @@ interface RawRoleRow {
   title: string;
 }
 
+export function resolveMembershipStatus(
+  status: string | null | undefined,
+  expiresAt: unknown,
+  nowMs = Date.now(),
+): "active" | "pending" | "expired" | "canceled" {
+  const base = (status ?? "pending") as "active" | "pending" | "expired" | "canceled";
+  if (base === "active") {
+    const exp = toDateOrNull(expiresAt);
+    if (exp && exp.getTime() < nowMs) {
+      return "expired";
+    }
+  }
+  return base;
+}
+
 export async function listAdminMembers(
   db: Database,
   params: ListAdminMembersParams = {},
 ): Promise<ListAdminMembersResult> {
+  const nowMs = Date.now();
+  const effectiveStatusSql = sql`CASE WHEN m.status IS NULL THEN 'pending' WHEN m.status = 'active' AND m.expires_at IS NOT NULL AND m.expires_at < ${nowMs} THEN 'expired' ELSE m.status END`;
   const statusParam = params.status?.trim().toLowerCase() || undefined;
   const roleParam = params.role?.trim().toLowerCase() || undefined;
   const memberTypeSlugParam = params.memberTypeSlug?.trim().toLowerCase() || undefined;
@@ -206,6 +223,12 @@ export async function listAdminMembers(
   if (statusParam && statusParam !== "deleted") {
     if (statusParam === "pending") {
       conditions.push(sql`(m.status = 'pending' OR m.status IS NULL)`);
+    } else if (statusParam === "active") {
+      conditions.push(sql`(m.status = 'active' AND (m.expires_at IS NULL OR m.expires_at >= ${nowMs}))`);
+    } else if (statusParam === "expired") {
+      conditions.push(
+        sql`(m.status = 'expired' OR (m.status = 'active' AND m.expires_at IS NOT NULL AND m.expires_at < ${nowMs}))`,
+      );
     } else {
       conditions.push(sql`m.status = ${statusParam}`);
     }
@@ -266,7 +289,7 @@ export async function listAdminMembers(
     `),
     db.all<RawCountRow>(sql`
       SELECT
-        CASE WHEN u.deleted_at IS NOT NULL THEN 'deleted' ELSE COALESCE(m.status, 'pending') END AS status,
+        CASE WHEN u.deleted_at IS NOT NULL THEN 'deleted' ELSE ${effectiveStatusSql} END AS status,
         CAST(COUNT(*) AS INTEGER) AS count
       FROM users u
       LEFT JOIN memberships m ON m.user_id = u.id
@@ -276,13 +299,13 @@ export async function listAdminMembers(
       SELECT
         mt.slug AS slug,
         mt.name AS name,
-        COALESCE(m.status, 'pending') AS status,
+        ${effectiveStatusSql} AS status,
         CAST(COUNT(*) AS INTEGER) AS count
       FROM users u
       LEFT JOIN memberships m ON m.user_id = u.id
       LEFT JOIN member_types mt ON mt.id = m.member_type_id
       WHERE u.deleted_at IS NULL
-      GROUP BY mt.slug, mt.name, COALESCE(m.status, 'pending')
+      GROUP BY mt.slug, mt.name, 3
       ORDER BY CASE WHEN mt.slug IS NULL THEN 1 ELSE 0 END ASC, mt.name ASC
     `),
     db.all<RawRoleRow>(sql`
@@ -374,7 +397,7 @@ export async function listAdminMembers(
   const members: AdminMemberListItem[] = new Array(rows.length);
   for (let i = 0; i < rows.length; i += 1) {
     const r = rows[i];
-    const resolvedStatus = r.membership_status ?? "pending";
+    const resolvedStatus = resolveMembershipStatus(r.membership_status, r.expires_at, nowMs);
     members[i] = {
       id: r.id,
       email: r.email,

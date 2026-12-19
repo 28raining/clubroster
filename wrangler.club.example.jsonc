@@ -42,6 +42,14 @@
       "migrations_dir": "node_modules/clubroster/migrations"
     }
   ]
+  // Optional: uncomment to enable Cloudflare Workers Cron Triggers for:
+  //   - Scheduled Club Emails
+  //   - Automated Event Slack Auto-Posting (X hours before start)
+  //   - Automated Membership Renewal Reminder Emails
+  // (Works on Cloudflare Workers Free tier — up to 5 cron triggers free!)
+  // "triggers": {
+  //   "crons": ["*/15 * * * *"]
+  // },
   // Optional: uncomment if switching EMAIL_PROVIDER to "cloudflare" on Workers Paid ($5/mo)
   // "send_email": [
   //   {

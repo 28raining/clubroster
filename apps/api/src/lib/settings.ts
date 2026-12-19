@@ -39,6 +39,11 @@ export const DEFAULT_CLUB_SETTINGS: ClubSettings = {
     accentColor: "#0284c7",
     footerNote: "",
   },
+  renewalReminders: {
+    enabled: false,
+    daysBefore: [30, 7],
+    sendPostExpiry: true,
+  },
   donationsEnabled: true,
   donationSuggestedAmountsCents: [2500, 5000, 10000, 25000],
   donationNote: "Thank you for supporting our community club and local athlete programs.",
@@ -133,6 +138,28 @@ function mergeSettings(raw: Partial<ClubSettings> | undefined): ClubSettings {
           ? val.emailTheme.footerNote.trim().slice(0, 300)
           : DEFAULT_CLUB_SETTINGS.emailTheme.footerNote,
     },
+    renewalReminders: {
+      enabled:
+        typeof val.renewalReminders?.enabled === "boolean"
+          ? val.renewalReminders.enabled
+          : DEFAULT_CLUB_SETTINGS.renewalReminders.enabled,
+      daysBefore:
+        Array.isArray(val.renewalReminders?.daysBefore)
+          ? Array.from(
+              new Set(
+                val.renewalReminders.daysBefore
+                  .map((d) => Math.floor(Number(d)))
+                  .filter((d) => Number.isFinite(d) && d >= 1 && d <= 180),
+              ),
+            )
+              .sort((a, b) => b - a)
+              .slice(0, 5)
+          : DEFAULT_CLUB_SETTINGS.renewalReminders.daysBefore,
+      sendPostExpiry:
+        typeof val.renewalReminders?.sendPostExpiry === "boolean"
+          ? val.renewalReminders.sendPostExpiry
+          : DEFAULT_CLUB_SETTINGS.renewalReminders.sendPostExpiry,
+    },
     donationsEnabled:
       typeof val.donationsEnabled === "boolean"
         ? val.donationsEnabled
@@ -199,6 +226,7 @@ export function toPublicClubSettings(
     slackWebhooks: _slackWebhooks,
     memberCommunityLinks,
     emailTheme: _emailTheme,
+    renewalReminders: _renewalReminders,
     contactRecipients,
     monthlyEmailLimit: _monthlyEmailLimit,
     ...rest

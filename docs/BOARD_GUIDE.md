@@ -10,7 +10,7 @@ This guide is for club presidents, treasurers, membership directors, and board v
 
 ## 2. Managing Members, Multiple Admins & Board Positions
 In the **People** tab, you can:
-- See live counts of **Active**, **Pending**, **Expired**, **Canceled**, and **Deleted** members (click any top summary card to jump straight to that view), view each member's **Membership Tier** directly in the roster, filter by **Membership Tier** (with live per-tier counts composable with status), and search instantly by name, email, phone, tier, or club role.
+- See live counts of **Active**, **Pending**, **Expired**, **Canceled**, and **Deleted** members (members automatically become **Expired** the moment their expiration date passes — no manual status updates needed; click any top summary card to jump straight to that view), view each member's **Membership Tier** directly in the roster, filter by **Membership Tier** (with live per-tier counts composable with status), and search instantly by name, email, phone, tier, or club role.
 - Click the **Edit** icon on any member to update their name, email address, phone number, access level, membership tier, start/expiry dates, board/club positions, custom profile fields, directory opt-in, or email bounce status.
 - Change any member's access level right from the table (**Member**, **Coach**, or **Admin**) — clubs can have as many **Admins** and **Coaches** as needed (ClubRoster prevents accidentally removing or deleting yourself or the last remaining admin).
 - Soft-delete inactive or duplicate members into the **Deleted** section (deleted members cannot sign in or receive club emails, and can be restored anytime from **People → Deleted** — permanent deletion is never exposed in the UI or MCP).
@@ -23,20 +23,22 @@ In the **Board & Roles** tab, you can:
 ## 3. Scheduling Workouts, Recurring Series & Paid Clinics
 In the **Sessions & Calendar** tab:
 - Create one-off events or **recurring weekly, biweekly, or monthly series** (up to 52 sessions at once) for regular swims, track nights, group rides, socials, races, or board meetings.
-- Click the **Edit** icon on any event to update its title, category, location, date/time, capacity, price, membership requirement, description, or weekly workout notes (and optionally post it straight to Slack; coaches can also update workouts from `/coach`).
+- Click the **Edit** icon on any event to update its title, category, location, date/time, capacity, price, membership requirement, description, or weekly workout notes — for recurring series, choose **This event only** or **This & all future events in series** (time edits shift all future occurrences cleanly).
+- Click the **Duplicate** icon on any event to copy its details (+7 days) into the Create Event form, click the **Email** icon to message confirmed registrants directly, or click **Post to Slack** to announce an event in Slack immediately (or set **Auto-post 12h/24h/48h before** when a Cron Trigger is enabled).
 - Cancel a single session or cancel all future sessions in a series in one click.
 - Set optional capacity limits — free sessions automatically open a waitlist when full and promote the next waitlisted athlete if someone unregisters.
 - All events are **members-only** by default (hiding times, locations, and rosters from signed-out visitors), or check **Allow non-member guests to register & sign a waiver** for open events and/or **Require all attendees (including club members) to sign an event-specific waiver** for special events. You can upload a PDF or text waiver (displayed inline right on the website) so attendees sign digitally before registering and appear on `/coach` with a **Waiver** badge.
 
 ## 4. Managing Membership Tiers & Mailing Lists
 In the **Tiers & Lists** tab:
-- Create, edit, or hide **Membership Tiers** (annual, monthly, one-time, free trials, or seasonal tiers with a fixed calendar expiration date) — no technical setup required.
+- Create, **Edit** (click the pencil icon on any tier to update name, price, billing interval, Stripe Price ID, sale window, fixed expiry, or description), or hide **Membership Tiers** (annual, monthly, one-time, free trials, or seasonal tiers with a fixed calendar expiration date) — no technical setup required.
 - Create or remove **Mailing Lists** (e.g., Masters Swim, Weekend Rides, Volunteers) and choose whether new members are subscribed automatically.
 
-## 5. Sending Club Emails & Announcements
+## 5. Sending Club Emails, Targeted Segments, Drafts & Scheduled Sends
 In the **Club Emails** tab:
 - Write your message using the formatting toolbar (headings, bold/italic text, bullet lists, links, and images), preview it in **Desktop** or **Mobile** view (with your club's live email theme & logo), and click **Send Test Email to Me** to verify how it looks before sending.
-- Choose your audience: **All Active Members**, **Expired Members** (great for renewal reminders), a specific **Mailing List** (e.g., Masters Swim or Bike & Run), or **Event Attendees**.
+- Choose your audience: **All Active Members**, **Expiring Soon (Renewal Window)** (next N days), **Expired Members**, a specific **Mailing List**, a specific **Membership Tier** (e.g. Trial members), a specific **Club Role / Committee**, or **Event Registrants**.
+- **Save Draft** to finish later, **Schedule Send** for a future date and time (dispatched automatically when Cloudflare Workers Cron Triggers are enabled, or manually via **Run Due Automations Now**), or click **Send Now**. Manage saved drafts and upcoming scheduled emails in the **Drafts & Scheduled Emails** section (drafts are never shown publicly).
 - Click **Preview Email** on any item under **Recent Sent Announcements** to inspect the full rendered email body, formatting, images, and links right inside `/admin`.
 - ClubRoster delivers messages directly to members' inboxes, skips bounced email addresses, and respects one-click unsubscribes.
 
@@ -44,7 +46,8 @@ In the **Club Emails** tab:
 In **Settings**, your board can customize:
 - **Privacy Controls (Non-Member Visibility):** Independently toggle whether signed-out visitors can see the activities list, date/time, location, descriptions, roster counts, announcement titles, and announcement bodies (enforced across the calendar, iCal feed, and announcements).
 - **Page-Level Visibility Rules:** Restrict individual club pages (such as `/kit.html` or `/volunteers/*`) to **Signed-In Members Only** or **Active Members Only**.
-- **Email Branding & Theme:** Pick a preset or customize your club's HTTPS PNG/JPG logo, header background/text colors, link/button accent color, and email footer note with a live preview (automatically applied to club announcements, test emails, and sign-in emails).
+- **Email Branding & Theme:** Pick a preset or customize your club's HTTPS PNG/JPG logo, header background/text colors, link/button accent color, and email footer note with a live preview (automatically applied to club announcements, test emails, renewal reminders, and sign-in emails).
+- **Automated Membership Renewal Reminders & Schedules:** Enable automated pre-expiry reminders (e.g. 30 and 7 days before expiration) and an optional post-expiry follow-up email with a direct renewal link — each milestone is tracked so members are never double-emailed. Enable the optional Cloudflare Workers Cron Trigger in `wrangler.jsonc` (included free) to run renewal reminders, scheduled emails, and Slack auto-posts automatically, or click **Run Due Automations Now** anytime.
 - **Coach Deck Check-In:** Turn check-in buttons on or off on `/coach`.
 - **Liability Waiver:** Update your club's waiver text and version number shown on the Join page.
 - **Calendar Categories:** Add or remove event categories (such as Social, Race, Volunteer, Board, or Training Programs).
@@ -55,7 +58,7 @@ In **Settings**, your board can customize:
 - **Club Donations:** Turn nonprofit donations on or off, set suggested amounts, and customize your tax-deductible note.
 
 ## 7. Payments, Usage & Quotas, and Backups
-- **Payments:** The **Money** tab lists membership dues, paid session charges, and club donations processed through Stripe. Refunds, receipts, and nonprofit billing settings are managed in your club's Stripe Dashboard.
+- **Payments & Treasurer CSV Export:** The **Money** tab lists membership dues, paid session charges, and club donations processed through Stripe, with date-range and transaction-type filters, live Gross / Estimated Stripe Fee / Estimated Net summary totals, and a one-click **Export Accounting CSV** button for treasurer reconciliation. Refunds, receipts, and nonprofit billing settings are managed in your club's Stripe Dashboard.
 - **Usage & Quotas:** Under **Settings → Usage & Quotas**, track monthly emails sent (club announcements plus sign-in links/codes) against your club's configurable monthly warning threshold (default 3,000/month), view live database record counts, check if external email delivery recently fell back to `/dev-inbox`, and optionally view live Cloudflare Workers & D1 usage when `CF_ACCOUNT_ID` and a read-only `CF_API_TOKEN` are configured.
 - **Backups:** Your member database is backed up automatically (30-day point-in-time recovery on Cloudflare, or automated nightly encrypted backups when self-hosted), and you can download a fresh CSV export from `/admin` whenever you like.
 

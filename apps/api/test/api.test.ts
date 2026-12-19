@@ -3314,4 +3314,276 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
     expect(mcpTrialSummary?.active).toBe(2);
     expect(mcpTrialSummary?.total).toBe(4);
   });
+
+  it("computes membership expiration dynamically across roster, directory, page visibility, and email segments", async () => {
+    const admin = await signInAs("admin@thedemoclub.org");
+    const pastExpiry = new Date(Date.now() - 3 * 86_400_000).toISOString();
+
+    // Create a member with status='active' in DB, but expiresAt in the past
+    const createRes = await inject({
+      method: "POST",
+      url: "/api/v1/admin/members",
+      headers: { cookie: admin.cookie },
+      payload: {
+        email: "past.expiry@example.com",
+        firstName: "Past",
+        lastName: "Expiry",
+        status: "active",
+        expiresAt: pastExpiry,
+        directoryOptIn: true,
+      },
+    });
+    expect(createRes.statusCode).toBe(201);
+
+    // 1. Admin members list dynamically reports status='expired' and excludes from status=active
+    const activeList = await inject({
+      method: "GET",
+      url: "/api/v1/admin/members?status=active&q=past.expiry@example.com",
+      headers: { cookie: admin.cookie },
+    });
+    expect(activeList.statusCode).toBe(200);
+    expect(activeList.json().total).toBe(0);
+
+    const expiredList = await inject({
+      method: "GET",
+      url: "/api/v1/admin/members?status=expired&q=past.expiry@example.com",
+      headers: { cookie: admin.cookie },
+    });
+    expect(expiredList.statusCode).toBe(200);
+    expect(expiredList.json().total).toBe(1);
+    expect(expiredList.json().members[0].status).toBe("expired");
+    expect(expiredList.json().members[0].membershipStatus).toBe("expired");
+
+    // 2. Member directory excludes dynamically expired member
+    const dirRes = await inject({
+      method: "GET",
+      url: "/api/v1/members/directory?q=past.expiry",
+      headers: { cookie: admin.cookie },
+    });
+    expect(dirRes.statusCode).toBe(200);
+    expect(dirRes.json().members).toHaveLength(0);
+
+    // 3. Page visibility rule treats dynamically expired member as expired (403)
+    const pastMember = await signInAs("past.expiry@example.com");
+    await inject({
+      method: "PATCH",
+      url: "/api/v1/admin/settings",
+      headers: { cookie: admin.cookie },
+      payload: { pageVisibilityRules: [{ path: "/members-secret.html", access: "active_member" }] },
+    });
+    const gateRes = await checkPageVisibility(
+      new Request("http://localhost:3000/members-secret.html", {
+        headers: { cookie: pastMember.cookie },
+      }),
+      testDb,
+      testConfig,
+    );
+    expect(gateRes?.status).toBe(403);
+    await inject({
+      method: "PATCH",
+      url: "/api/v1/admin/settings",
+      headers: { cookie: admin.cookie },
+      payload: { pageVisibilityRules: [] },
+    });
+  });
+
+  it("supports series editing, email drafts & targeted segments, scheduled automations cron, and treasurer CSV export", async () => {
+    const admin = await signInAs("admin@thedemoclub.org");
+
+    // 1. Create a 3-week recurring series with Slack auto-post 24h before
+    const soonStart = new Date(Date.now() + 6 * 3_600_000); // 6h from now (inside 24h window!)
+    const soonEnd = new Date(soonStart.getTime() + 3_600_000);
+    const seriesCreate = await inject({
+      method: "POST",
+      url: "/api/v1/events",
+      headers: { cookie: admin.cookie },
+      payload: {
+        title: "Tuesday Track Series",
+        category: "run",
+        location: "Old Track",
+        startsAt: soonStart.toISOString(),
+        endsAt: soonEnd.toISOString(),
+        slackAutoPostHoursBefore: 24,
+        recurrence: { frequency: "weekly", count: 3 },
+      },
+    });
+    expect(seriesCreate.statusCode).toBe(201);
+    const createdSeries = seriesCreate.json().events as Array<{ id: string; startsAt: string; endsAt: string }>;
+    expect(createdSeries).toHaveLength(3);
+
+    // 2. Edit series (scope='series') shifting start by +1 hour and updating location
+    const shiftedStart = new Date(soonStart.getTime() + 3_600_000);
+    const shiftedEnd = new Date(shiftedStart.getTime() + 90 * 60_000);
+    const seriesPatch = await inject({
+      method: "PATCH",
+      url: `/api/v1/events/${createdSeries[0].id}`,
+      headers: { cookie: admin.cookie },
+      payload: {
+        location: "New Stadium Track",
+        startsAt: shiftedStart.toISOString(),
+        endsAt: shiftedEnd.toISOString(),
+        scope: "series",
+      },
+    });
+    expect(seriesPatch.statusCode).toBe(200);
+    expect(seriesPatch.json().updatedCount).toBe(3);
+
+    const eventsAfterPatch = await inject({
+      method: "GET",
+      url: "/api/v1/events",
+      headers: { cookie: admin.cookie },
+    });
+    const updatedOccs = (eventsAfterPatch.json().events as Array<{ id: string; location: string; startsAt: string; endsAt: string }>)
+      .filter((e) => createdSeries.some((cs) => cs.id === e.id));
+    expect(updatedOccs).toHaveLength(3);
+    expect(updatedOccs.every((e) => e.location === "New Stadium Track")).toBe(true);
+    // Second occurrence should also be shifted by +1 hour and have 90-minute duration
+    const secondOcc = updatedOccs.find((e) => e.id === createdSeries[1].id)!;
+    expect(new Date(secondOcc.endsAt).getTime() - new Date(secondOcc.startsAt).getTime()).toBe(90 * 60_000);
+
+    // 3. Targeted email segments: expiring_soon, member_tier, club_role + drafts & scheduled sends
+    const expiringDate = new Date(Date.now() + 5 * 86_400_000).toISOString();
+    await inject({
+      method: "POST",
+      url: "/api/v1/admin/members",
+      headers: { cookie: admin.cookie },
+      payload: {
+        email: "expiring.soon@example.com",
+        firstName: "Soon",
+        lastName: "Expiring",
+        status: "active",
+        expiresAt: expiringDate,
+      },
+    });
+
+    // Save a draft -> must NOT appear in public GET /api/v1/comms/announcements
+    const draftRes = await inject({
+      method: "POST",
+      url: "/api/v1/comms/announcements",
+      headers: { cookie: admin.cookie },
+      payload: {
+        subject: "Secret Draft Subject",
+        bodyMarkdown: "Draft body text",
+        audienceType: "expiring_soon",
+        expiringWithinDays: 14,
+        isPublicArchive: true,
+        sendNow: false,
+      },
+    });
+    expect(draftRes.statusCode).toBe(201);
+    const draftId = draftRes.json().announcement.id as string;
+    expect(draftRes.json().announcement.status).toBe("draft");
+
+    const publicAnnRes = await inject({ method: "GET", url: "/api/v1/comms/announcements" });
+    expect(
+      (publicAnnRes.json().announcements as Array<{ id: string }>).some((a) => a.id === draftId),
+    ).toBe(false);
+
+    const adminDraftsRes = await inject({
+      method: "GET",
+      url: "/api/v1/comms/announcements?includeDrafts=true",
+      headers: { cookie: admin.cookie },
+    });
+    expect(
+      (adminDraftsRes.json().announcements as Array<{ id: string }>).some((a) => a.id === draftId),
+    ).toBe(true);
+
+    // Edit draft into a due scheduled email (scheduled 1 minute ago)
+    const pastSchedule = new Date(Date.now() - 60_000).toISOString();
+    const patchDraft = await inject({
+      method: "PATCH",
+      url: `/api/v1/comms/announcements/${draftId}`,
+      headers: { cookie: admin.cookie },
+      payload: {
+        subject: "Scheduled Expiring Soon Notice",
+        scheduledFor: pastSchedule,
+      },
+    });
+    expect(patchDraft.statusCode).toBe(200);
+    expect(patchDraft.json().announcement.status).toBe("scheduled");
+
+    // Configure Slack webhook + enable automated renewal reminders
+    await inject({
+      method: "PATCH",
+      url: "/api/v1/admin/settings",
+      headers: { cookie: admin.cookie },
+      payload: {
+        slackWebhooks: [
+          {
+            id: "track-ch",
+            label: "#track",
+            webhookUrl: "https://hooks.slack.com/services/T000/B000/AUTOTEST",
+            categories: ["run"],
+          },
+        ],
+        renewalReminders: {
+          enabled: true,
+          daysBefore: [30, 7],
+          sendPostExpiry: true,
+        },
+      },
+    });
+
+    // 4. Run scheduled automations via POST /api/v1/admin/cron/run
+    built.emailSender.clearMemory();
+    const prevSlackCount = sentSlackMessages.length;
+    const cronRun1 = await inject({
+      method: "POST",
+      url: "/api/v1/admin/cron/run",
+      headers: { cookie: admin.cookie },
+    });
+    expect(cronRun1.statusCode).toBe(200);
+    const c1 = cronRun1.json();
+    expect(c1.slackPosted).toBeGreaterThanOrEqual(1);
+    expect(sentSlackMessages.length).toBeGreaterThan(prevSlackCount);
+    expect(c1.announcementsSent).toBe(1);
+    expect(c1.renewalRemindersSent).toBeGreaterThanOrEqual(1);
+
+    const sentEmails = built.emailSender.getSentMemory();
+    expect(
+      sentEmails.some(
+        (m) => m.to === "expiring.soon@example.com" && m.subject === "Scheduled Expiring Soon Notice",
+      ),
+    ).toBe(true);
+    expect(
+      sentEmails.some(
+        (m) => m.to === "expiring.soon@example.com" && m.subject.includes("expires in"),
+      ),
+    ).toBe(true);
+
+    // Running cron a second time must be 100% idempotent (0 duplicate sends!)
+    const cronRun2 = await inject({
+      method: "POST",
+      url: "/api/v1/admin/cron/run",
+      headers: { cookie: admin.cookie },
+    });
+    expect(cronRun2.statusCode).toBe(200);
+    expect(cronRun2.json().slackPosted).toBe(0);
+    expect(cronRun2.json().announcementsSent).toBe(0);
+    expect(cronRun2.json().renewalRemindersSent).toBe(0);
+
+    // 5. Treasurer Accounting CSV Export with filters
+    const txCsvRes = await inject({
+      method: "GET",
+      url: "/api/v1/admin/export/transactions?format=csv",
+      headers: { cookie: admin.cookie },
+    });
+    expect(txCsvRes.statusCode).toBe(200);
+    expect(txCsvRes.headers.get("content-type")).toContain("text/csv");
+    expect(txCsvRes.body).toContain(
+      "date,transaction_id,type,member_name,member_email,tier_or_event,description,gross_usd,estimated_stripe_fee_usd,estimated_net_usd,currency,status,stripe_session_id,stripe_payment_intent_id",
+    );
+
+    const txJsonRes = await inject({
+      method: "GET",
+      url: "/api/v1/admin/transactions?type=membership",
+      headers: { cookie: admin.cookie },
+    });
+    expect(txJsonRes.statusCode).toBe(200);
+    expect(txJsonRes.json().summary).toBeDefined();
+    expect(typeof txJsonRes.json().summary.grossCents).toBe("number");
+    expect(
+      (txJsonRes.json().transactions as Array<{ type: string }>).every((t) => t.type === "membership"),
+    ).toBe(true);
+  });
 });

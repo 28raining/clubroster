@@ -1,5 +1,5 @@
 import type { Hono } from "hono";
-import { and, asc, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNull, or, sql } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import {
   AcceptWaiverSchema,
@@ -34,6 +34,7 @@ import { logAudit } from "../../lib/audit.js";
 import {
   bulkUpsertAdminMembers,
   listAdminMembers,
+  resolveMembershipStatus,
   restoreAdminMembers,
   softDeleteAdminMembers,
   upsertSingleAdminMember,
@@ -203,6 +204,7 @@ export function registerMemberRoutes(app: Hono<AppEnv>, deps: { db: Database }) 
 
     const q = (c.req.query("q") ?? "").trim().toLowerCase();
     const pattern = `%${q}%`;
+    const now = new Date();
     const rows = await db
       .select({
         id: users.id,
@@ -218,6 +220,7 @@ export function registerMemberRoutes(app: Hono<AppEnv>, deps: { db: Database }) 
         and(
           isNull(users.deletedAt),
           eq(memberships.status, "active"),
+          or(isNull(memberships.expiresAt), gte(memberships.expiresAt, now)),
           eq(users.directoryOptIn, true),
           q
             ? or(
@@ -269,10 +272,11 @@ export function registerMemberRoutes(app: Hono<AppEnv>, deps: { db: Database }) 
       .orderBy(asc(users.lastName), asc(users.firstName))
       .limit(25);
 
+    const nowMs = Date.now();
     return c.json({
       members: rows.map((r) => ({
         ...r,
-        membershipStatus: r.membershipStatus ?? "pending",
+        membershipStatus: resolveMembershipStatus(r.membershipStatus, r.expiresAt, nowMs),
         hasWaiver: Number(r.waiverCount) > 0,
       })),
     });
@@ -557,8 +561,9 @@ export function registerMemberRoutes(app: Hono<AppEnv>, deps: { db: Database }) 
       roleSlugsByUser.set(rr.userId, list);
     }
 
+    const nowMs = Date.now();
     const enrichedRows = rows.map((r) => {
-      const resolvedStatus = r.membershipStatus ?? "pending";
+      const resolvedStatus = resolveMembershipStatus(r.membershipStatus, r.expiresAt, nowMs);
       return {
         ...r,
         status: resolvedStatus,

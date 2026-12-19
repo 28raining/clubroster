@@ -162,6 +162,7 @@ export async function checkPageVisibility(
       .select({
         role: users.role,
         membershipStatus: memberships.status,
+        expiresAt: memberships.expiresAt,
       })
       .from(sessions)
       .innerJoin(users, eq(users.id, sessions.userId))
@@ -169,9 +170,13 @@ export async function checkPageVisibility(
       .where(and(eq(sessions.tokenHash, tokenHash), gt(sessions.expiresAt, new Date())))
       .limit(1);
     if (row) {
+      let resolvedStatus = row.membershipStatus ?? "pending";
+      if (resolvedStatus === "active" && row.expiresAt && row.expiresAt.getTime() < Date.now()) {
+        resolvedStatus = "expired";
+      }
       user = {
         role: row.role,
-        membershipStatus: row.membershipStatus ?? "pending",
+        membershipStatus: resolvedStatus,
       };
     }
   }

@@ -391,6 +391,7 @@ export const CreateEventSchema = z.object({
   recurrence: EventRecurrenceSchema.optional(),
   postToSlack: z.boolean().optional(),
   slackTargetId: z.string().trim().max(40).optional(),
+  slackAutoPostHoursBefore: z.number().int().min(1).max(168).nullable().optional(),
 });
 
 export const UpdateEventSchema = z.object({
@@ -411,6 +412,8 @@ export const UpdateEventSchema = z.object({
   coachId: z.string().trim().min(1).max(120).nullable().optional(),
   postToSlack: z.boolean().optional(),
   slackTargetId: z.string().trim().max(40).optional(),
+  slackAutoPostHoursBefore: z.number().int().min(1).max(168).nullable().optional(),
+  scope: z.enum(["single", "series"]).optional(),
 });
 
 export const PostEventToSlackSchema = z.object({
@@ -482,6 +485,9 @@ export const JoinCheckoutSchema = z.object({
 export const AnnouncementAudienceSchema = z.enum([
   "all_active",
   "expired",
+  "expiring_soon",
+  "member_tier",
+  "club_role",
   "mailing_list",
   "event_attendees",
 ]);
@@ -493,9 +499,15 @@ export const CreateAnnouncementSchema = z.object({
   audienceType: AnnouncementAudienceSchema.default("all_active"),
   mailingListSlug: z.string().trim().optional(),
   eventId: z.string().trim().min(1).max(120).optional(),
+  memberTypeSlug: z.string().trim().min(1).max(80).optional(),
+  clubRoleSlug: z.string().trim().min(1).max(80).optional(),
+  expiringWithinDays: z.number().int().min(1).max(365).optional(),
   isPublicArchive: z.boolean().default(true),
   sendNow: z.boolean().default(true),
+  scheduledFor: z.string().datetime().nullable().optional(),
 });
+
+export const UpdateAnnouncementSchema = CreateAnnouncementSchema.partial();
 
 export const TestAnnouncementEmailSchema = z.object({
   subject: z.string().trim().min(2).max(200),
@@ -529,6 +541,13 @@ export const EmailThemeSchema = z.object({
   footerNote: z.string().trim().max(300).default(""),
 });
 export type EmailTheme = z.infer<typeof EmailThemeSchema>;
+
+export const RenewalRemindersSettingsSchema = z.object({
+  enabled: z.boolean().default(false),
+  daysBefore: z.array(z.number().int().min(1).max(180)).max(5).default([30, 7]),
+  sendPostExpiry: z.boolean().default(true),
+});
+export type RenewalRemindersSettings = z.infer<typeof RenewalRemindersSettingsSchema>;
 
 export const MemberCommunityLinksSchema = z.object({
   slackEnabled: z.boolean().default(false),
@@ -570,6 +589,7 @@ export const ClubSettingsSchema = z.object({
   slackWebhooks: z.array(SlackWebhookTargetSchema).max(20),
   memberCommunityLinks: MemberCommunityLinksSchema,
   emailTheme: EmailThemeSchema,
+  renewalReminders: RenewalRemindersSettingsSchema,
   donationsEnabled: z.boolean(),
   donationSuggestedAmountsCents: z.array(z.number().int().min(100).max(10000000)).min(1).max(8),
   donationNote: z.string().max(500),
@@ -587,7 +607,12 @@ export interface PublicMemberCommunityLinks {
 export interface PublicClubSettings
   extends Omit<
     ClubSettings,
-    "contactRecipients" | "slackWebhooks" | "memberCommunityLinks" | "emailTheme" | "monthlyEmailLimit"
+    | "contactRecipients"
+    | "slackWebhooks"
+    | "memberCommunityLinks"
+    | "emailTheme"
+    | "renewalReminders"
+    | "monthlyEmailLimit"
   > {
   contactRecipients: Array<{ id: string; label: string }>;
   memberCommunityLinks?: PublicMemberCommunityLinks;

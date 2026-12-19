@@ -1,11 +1,12 @@
 import type { Hono } from "hono";
-import { and, asc, desc, eq, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, gte, isNull, lt, lte, or } from "drizzle-orm";
 import {
   BounceWebhookSchema,
   ContactFormSchema,
   CreateAnnouncementSchema,
   CreateMailingListSchema,
   TestAnnouncementEmailSchema,
+  UpdateAnnouncementSchema,
   UpdateMailingListSchema,
 } from "@clubroster/shared";
 import { getClubSettings } from "../../lib/settings.js";
@@ -22,6 +23,7 @@ import {
   mailingLists,
   mailingListSubscriptions,
   memberships,
+  memberTypes,
   users,
 } from "../../db/schema.js";
 import { readJsonBody, requireAuth, requireRole, type AppEnv } from "../../lib/auth-context.js";
@@ -48,20 +50,84 @@ export async function dispatchAnnouncement(
 
   type Recipient = { email: string; unsubscribeToken?: string };
   const recipientMap = new Map<string, Recipient>();
+  const now = new Date();
 
   if (ann.audienceType === "all_active") {
     const rows = await db
       .select({ email: users.email })
       .from(users)
       .innerJoin(memberships, eq(memberships.userId, users.id))
-      .where(and(eq(memberships.status, "active"), eq(users.emailBounced, false), isNull(users.deletedAt)));
+      .where(
+        and(
+          eq(memberships.status, "active"),
+          or(isNull(memberships.expiresAt), gte(memberships.expiresAt, now)),
+          eq(users.emailBounced, false),
+          isNull(users.deletedAt),
+        ),
+      );
     for (const r of rows) recipientMap.set(r.email, { email: r.email });
   } else if (ann.audienceType === "expired") {
     const rows = await db
       .select({ email: users.email })
       .from(users)
       .innerJoin(memberships, eq(memberships.userId, users.id))
-      .where(and(eq(memberships.status, "expired"), eq(users.emailBounced, false), isNull(users.deletedAt)));
+      .where(
+        and(
+          or(
+            eq(memberships.status, "expired"),
+            and(eq(memberships.status, "active"), lt(memberships.expiresAt, now)),
+          ),
+          eq(users.emailBounced, false),
+          isNull(users.deletedAt),
+        ),
+      );
+    for (const r of rows) recipientMap.set(r.email, { email: r.email });
+  } else if (ann.audienceType === "expiring_soon") {
+    const days = Math.max(1, Math.min(365, ann.expiringWithinDays ?? 30));
+    const cutoff = new Date(now.getTime() + days * 86_400_000);
+    const rows = await db
+      .select({ email: users.email })
+      .from(users)
+      .innerJoin(memberships, eq(memberships.userId, users.id))
+      .where(
+        and(
+          eq(memberships.status, "active"),
+          gte(memberships.expiresAt, now),
+          lte(memberships.expiresAt, cutoff),
+          eq(users.emailBounced, false),
+          isNull(users.deletedAt),
+        ),
+      );
+    for (const r of rows) recipientMap.set(r.email, { email: r.email });
+  } else if (ann.audienceType === "member_tier" && ann.memberTypeSlug) {
+    const rows = await db
+      .select({ email: users.email })
+      .from(users)
+      .innerJoin(memberships, eq(memberships.userId, users.id))
+      .innerJoin(memberTypes, eq(memberTypes.id, memberships.memberTypeId))
+      .where(
+        and(
+          eq(memberTypes.slug, ann.memberTypeSlug),
+          eq(memberships.status, "active"),
+          or(isNull(memberships.expiresAt), gte(memberships.expiresAt, now)),
+          eq(users.emailBounced, false),
+          isNull(users.deletedAt),
+        ),
+      );
+    for (const r of rows) recipientMap.set(r.email, { email: r.email });
+  } else if (ann.audienceType === "club_role" && ann.clubRoleSlug) {
+    const rows = await db
+      .select({ email: users.email })
+      .from(users)
+      .innerJoin(clubRoleAssignments, eq(clubRoleAssignments.userId, users.id))
+      .innerJoin(clubRoles, eq(clubRoles.id, clubRoleAssignments.roleId))
+      .where(
+        and(
+          eq(clubRoles.slug, ann.clubRoleSlug),
+          eq(users.emailBounced, false),
+          isNull(users.deletedAt),
+        ),
+      );
     for (const r of rows) recipientMap.set(r.email, { email: r.email });
   } else if (ann.audienceType === "mailing_list" && ann.mailingListId) {
     const rows = await db
@@ -163,7 +229,7 @@ export async function dispatchAnnouncement(
 
   await db
     .update(announcements)
-    .set({ recipientCount: sent, sentAt: new Date() })
+    .set({ status: "sent", recipientCount: sent, sentAt: new Date() })
     .where(eq(announcements.id, ann.id));
 
   return { sent, failed };
@@ -272,12 +338,24 @@ function sanitizeRichEmailHtml(rawHtml: string): string {
 }
 
   app.get("/api/v1/comms/announcements", async (c) => {
-    const isLoggedIn = Boolean(c.get("actor"));
+    const actor = c.get("actor");
+    const isLoggedIn = Boolean(actor);
+    const includeDrafts =
+      c.req.query("includeDrafts") === "true" &&
+      Boolean(actor && (actor.role === "admin" || actor.role === "coach"));
     const settings = isLoggedIn ? null : await getClubSettings(db);
     const privacy = settings?.privacy;
 
     if (!isLoggedIn && privacy && !privacy.publicShowAnnouncementTitles) {
       return c.json({ announcements: [], announcementsHidden: true });
+    }
+
+    const whereConditions = [];
+    if (!includeDrafts) {
+      whereConditions.push(eq(announcements.status, "sent"));
+    }
+    if (!isLoggedIn) {
+      whereConditions.push(eq(announcements.isPublicArchive, true));
     }
 
     const rows = await db
@@ -287,15 +365,22 @@ function sanitizeRichEmailHtml(rawHtml: string): string {
         bodyMarkdown: announcements.bodyMarkdown,
         bodyHtml: announcements.bodyHtml,
         audienceType: announcements.audienceType,
+        mailingListId: announcements.mailingListId,
+        eventId: announcements.eventId,
+        memberTypeSlug: announcements.memberTypeSlug,
+        clubRoleSlug: announcements.clubRoleSlug,
+        expiringWithinDays: announcements.expiringWithinDays,
+        status: announcements.status,
+        scheduledFor: announcements.scheduledFor,
         isPublicArchive: announcements.isPublicArchive,
         recipientCount: announcements.recipientCount,
         sentAt: announcements.sentAt,
         createdAt: announcements.createdAt,
       })
       .from(announcements)
-      .where(isLoggedIn ? undefined : eq(announcements.isPublicArchive, true))
+      .where(whereConditions.length > 0 ? and(...whereConditions) : undefined)
       .orderBy(desc(announcements.createdAt))
-      .limit(50);
+      .limit(100);
 
     const showBodies = isLoggedIn || Boolean(privacy?.publicShowAnnouncementBodies);
 
@@ -446,7 +531,22 @@ function sanitizeRichEmailHtml(rawHtml: string): string {
     if (data.audienceType === "event_attendees" && !data.eventId) {
       return c.json({ error: "eventId is required for event_attendees audience" }, 400);
     }
+    if (data.audienceType === "member_tier" && !data.memberTypeSlug) {
+      return c.json({ error: "memberTypeSlug is required for member_tier audience" }, 400);
+    }
+    if (data.audienceType === "club_role" && !data.clubRoleSlug) {
+      return c.json({ error: "clubRoleSlug is required for club_role audience" }, 400);
+    }
 
+    let scheduledDate: Date | null = null;
+    if (data.scheduledFor) {
+      scheduledDate = new Date(data.scheduledFor);
+      if (Number.isNaN(scheduledDate.getTime())) {
+        return c.json({ error: "Invalid scheduledFor datetime" }, 400);
+      }
+    }
+
+    const initialStatus = scheduledDate ? "scheduled" : data.sendNow ? "sent" : "draft";
     const bodyHtml = data.bodyHtml?.trim()
       ? sanitizeRichEmailHtml(data.bodyHtml.trim())
       : renderMarkdownToHtml(data.bodyMarkdown);
@@ -459,21 +559,37 @@ function sanitizeRichEmailHtml(rawHtml: string): string {
         audienceType: data.audienceType,
         mailingListId,
         eventId: data.eventId ?? null,
+        memberTypeSlug: data.memberTypeSlug ?? null,
+        clubRoleSlug: data.clubRoleSlug ?? null,
+        expiringWithinDays:
+          data.audienceType === "expiring_soon" ? (data.expiringWithinDays ?? 30) : null,
+        status: initialStatus,
+        scheduledFor: scheduledDate,
         isPublicArchive: data.isPublicArchive,
         sentBy: actor.userId,
       })
       .returning();
 
-    if (data.sendNow) {
+    if (initialStatus === "sent") {
       await queue.enqueueAnnouncement(created.id);
     }
 
     await logAudit(db, {
       actorUserId: actor.userId,
-      action: "announcement.created",
+      action:
+        initialStatus === "draft"
+          ? "announcement.draft_saved"
+          : initialStatus === "scheduled"
+            ? "announcement.scheduled"
+            : "announcement.created",
       targetType: "announcement",
       targetId: created.id,
-      metadata: { subject: created.subject, audienceType: created.audienceType },
+      metadata: {
+        subject: created.subject,
+        audienceType: created.audienceType,
+        status: initialStatus,
+        ...(scheduledDate ? { scheduledFor: scheduledDate.toISOString() } : {}),
+      },
     });
 
     const [refreshed] = await db
@@ -483,6 +599,171 @@ function sanitizeRichEmailHtml(rawHtml: string): string {
       .limit(1);
 
     return c.json({ announcement: refreshed ?? created }, 201);
+  });
+
+  app.patch("/api/v1/comms/announcements/:id", async (c) => {
+    const auth = requireRole(c, ["coach", "admin"]);
+    if ("error" in auth) return auth.error;
+    const { actor } = auth;
+    const id = c.req.param("id");
+
+    const [existing] = await db
+      .select()
+      .from(announcements)
+      .where(eq(announcements.id, id))
+      .limit(1);
+    if (!existing) return c.json({ error: "Announcement not found" }, 404);
+    if (existing.status === "sent") {
+      return c.json({ error: "Sent announcements cannot be edited." }, 400);
+    }
+
+    const body = await readJsonBody(c);
+    const parsed = UpdateAnnouncementSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: "Invalid announcement update", details: parsed.error.flatten() }, 400);
+    }
+    const data = parsed.data;
+
+    const nextAudience = data.audienceType ?? existing.audienceType;
+    let mailingListId = existing.mailingListId;
+    if (data.mailingListSlug !== undefined) {
+      if (!data.mailingListSlug) {
+        mailingListId = null;
+      } else {
+        const [list] = await db
+          .select()
+          .from(mailingLists)
+          .where(eq(mailingLists.slug, data.mailingListSlug))
+          .limit(1);
+        if (!list) return c.json({ error: "Mailing list not found" }, 404);
+        mailingListId = list.id;
+      }
+    }
+
+    const patch: Partial<typeof announcements.$inferInsert> = {};
+    if (data.subject !== undefined) patch.subject = data.subject;
+    if (data.bodyMarkdown !== undefined) patch.bodyMarkdown = data.bodyMarkdown;
+    if (data.bodyHtml !== undefined) {
+      patch.bodyHtml = data.bodyHtml?.trim()
+        ? sanitizeRichEmailHtml(data.bodyHtml.trim())
+        : renderMarkdownToHtml(data.bodyMarkdown ?? existing.bodyMarkdown);
+    } else if (data.bodyMarkdown !== undefined) {
+      patch.bodyHtml = renderMarkdownToHtml(data.bodyMarkdown);
+    }
+    if (data.audienceType !== undefined) patch.audienceType = data.audienceType;
+    if (data.mailingListSlug !== undefined) patch.mailingListId = mailingListId;
+    if (data.eventId !== undefined) patch.eventId = data.eventId;
+    if (data.memberTypeSlug !== undefined) patch.memberTypeSlug = data.memberTypeSlug;
+    if (data.clubRoleSlug !== undefined) patch.clubRoleSlug = data.clubRoleSlug;
+    if (data.expiringWithinDays !== undefined) patch.expiringWithinDays = data.expiringWithinDays;
+    if (data.isPublicArchive !== undefined) patch.isPublicArchive = data.isPublicArchive;
+    if (data.scheduledFor !== undefined) {
+      if (data.scheduledFor === null) {
+        patch.scheduledFor = null;
+        patch.status = "draft";
+      } else {
+        const dt = new Date(data.scheduledFor);
+        if (Number.isNaN(dt.getTime())) {
+          return c.json({ error: "Invalid scheduledFor datetime" }, 400);
+        }
+        patch.scheduledFor = dt;
+        patch.status = "scheduled";
+      }
+    }
+
+    if (nextAudience === "event_attendees" && !(patch.eventId ?? existing.eventId)) {
+      return c.json({ error: "eventId is required for event_attendees audience" }, 400);
+    }
+    if (nextAudience === "member_tier" && !(patch.memberTypeSlug ?? existing.memberTypeSlug)) {
+      return c.json({ error: "memberTypeSlug is required for member_tier audience" }, 400);
+    }
+    if (nextAudience === "club_role" && !(patch.clubRoleSlug ?? existing.clubRoleSlug)) {
+      return c.json({ error: "clubRoleSlug is required for club_role audience" }, 400);
+    }
+
+    const [updated] = await db
+      .update(announcements)
+      .set(patch)
+      .where(eq(announcements.id, id))
+      .returning();
+
+    await logAudit(db, {
+      actorUserId: actor.userId,
+      action: "announcement.updated",
+      targetType: "announcement",
+      targetId: id,
+      metadata: { fields: Object.keys(patch), status: updated.status },
+    });
+
+    return c.json({ announcement: updated });
+  });
+
+  app.delete("/api/v1/comms/announcements/:id", async (c) => {
+    const auth = requireRole(c, ["coach", "admin"]);
+    if ("error" in auth) return auth.error;
+    const { actor } = auth;
+    const id = c.req.param("id");
+
+    const [existing] = await db
+      .select()
+      .from(announcements)
+      .where(eq(announcements.id, id))
+      .limit(1);
+    if (!existing) return c.json({ error: "Announcement not found" }, 404);
+    if (existing.status === "sent") {
+      return c.json({ error: "Sent announcements cannot be deleted." }, 400);
+    }
+
+    await db.delete(announcements).where(eq(announcements.id, id));
+    await logAudit(db, {
+      actorUserId: actor.userId,
+      action: "announcement.deleted",
+      targetType: "announcement",
+      targetId: id,
+      metadata: { subject: existing.subject, previousStatus: existing.status },
+    });
+
+    return c.json({ ok: true });
+  });
+
+  app.post("/api/v1/comms/announcements/:id/send", async (c) => {
+    const auth = requireRole(c, ["coach", "admin"]);
+    if ("error" in auth) return auth.error;
+    const { actor } = auth;
+    const id = c.req.param("id");
+
+    const [existing] = await db
+      .select()
+      .from(announcements)
+      .where(eq(announcements.id, id))
+      .limit(1);
+    if (!existing) return c.json({ error: "Announcement not found" }, 404);
+    if (existing.status === "sent") {
+      return c.json({ error: "This announcement has already been sent." }, 400);
+    }
+
+    await db
+      .update(announcements)
+      .set({ scheduledFor: null, status: "sent" })
+      .where(eq(announcements.id, id));
+
+    await queue.enqueueAnnouncement(id);
+
+    await logAudit(db, {
+      actorUserId: actor.userId,
+      action: "announcement.sent_from_draft",
+      targetType: "announcement",
+      targetId: id,
+      metadata: { subject: existing.subject, previousStatus: existing.status },
+    });
+
+    const [refreshed] = await db
+      .select()
+      .from(announcements)
+      .where(eq(announcements.id, id))
+      .limit(1);
+
+    return c.json({ ok: true, announcement: refreshed ?? existing });
   });
 
   app.post("/api/v1/admin/mailing-lists", async (c) => {

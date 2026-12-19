@@ -20,6 +20,7 @@ import {
   MagicLinkRequestSchema,
   PostEventToSlackSchema,
   TestAnnouncementEmailSchema,
+  UpdateAnnouncementSchema,
   UpdateClubRoleSchema,
   UpdateEventSchema,
   UpdateMailingListSchema,
@@ -120,6 +121,7 @@ export function buildOpenApiSpec(config: AppConfig, version = "0.3.1") {
     JoinCheckoutRequest: zodToJsonSchema(JoinCheckoutSchema),
     DonateCheckoutRequest: zodToJsonSchema(DonateCheckoutSchema),
     CreateAnnouncementRequest: zodToJsonSchema(CreateAnnouncementSchema),
+    UpdateAnnouncementRequest: zodToJsonSchema(UpdateAnnouncementSchema),
     TestAnnouncementEmailRequest: zodToJsonSchema(TestAnnouncementEmailSchema),
     ContactFormRequest: zodToJsonSchema(ContactFormSchema),
     BounceWebhookRequest: zodToJsonSchema(BounceWebhookSchema),
@@ -279,6 +281,7 @@ export function buildOpenApiSpec(config: AppConfig, version = "0.3.1") {
         guestWaiverFileUrl: { type: ["string", "null"] },
         seriesId: { type: ["string", "null"] },
         slackPostedAt: { type: ["string", "null"], format: "date-time" },
+        slackAutoPostHoursBefore: { type: ["integer", "null"] },
         coachName: { type: ["string", "null"] },
         confirmedCount: { type: ["integer", "null"] },
         waitlistedCount: { type: ["integer", "null"] },
@@ -1049,11 +1052,12 @@ export function buildOpenApiSpec(config: AppConfig, version = "0.3.1") {
           parameters: [pathParam("id", "Event ID")],
           requestBody: jsonBody("UpdateEventRequest"),
           responses: {
-            "200": jsonResponse("Updated event", {
+            "200": jsonResponse("Updated event or series", {
               type: "object",
               properties: {
                 ok: { type: "boolean" },
                 event: ref("EventItem"),
+                updatedCount: { type: "integer" },
                 slack: ref("SlackDeliverySummary"),
               },
             }),
@@ -1212,9 +1216,53 @@ export function buildOpenApiSpec(config: AppConfig, version = "0.3.1") {
       "/api/v1/admin/transactions": {
         get: {
           tags: ["admin"],
-          summary: "List payment transactions (admin)",
+          summary: "List payment transactions with optional date range, type, and status filters plus totals summary (admin)",
           security: AUTH_SECURITY,
-          responses: { "200": jsonResponse("Transactions list", { type: "object", additionalProperties: true }), ...standardErrorResponses(true) },
+          parameters: [
+            queryParam("from", "Start date filter (YYYY-MM-DD or ISO-8601)"),
+            queryParam("to", "End date filter (YYYY-MM-DD or ISO-8601)"),
+            queryParam("type", "Filter by transaction type", { type: "string", enum: ["membership", "event", "donation"] }),
+            queryParam("status", "Filter by payment status", { type: "string", enum: ["pending", "succeeded", "failed", "refunded"] }),
+          ],
+          responses: { "200": jsonResponse("Transactions list and summary", { type: "object", additionalProperties: true }), ...standardErrorResponses(true) },
+        },
+      },
+      "/api/v1/admin/export/transactions": {
+        get: {
+          tags: ["admin"],
+          summary: "Export treasurer accounting CSV or JSON of transactions with gross, estimated Stripe fees, and net totals (admin)",
+          security: AUTH_SECURITY,
+          parameters: [
+            queryParam("format", "Output format ('csv' default or 'json')", { type: "string", enum: ["csv", "json"] }),
+            queryParam("from", "Start date filter (YYYY-MM-DD or ISO-8601)"),
+            queryParam("to", "End date filter (YYYY-MM-DD or ISO-8601)"),
+            queryParam("type", "Filter by transaction type", { type: "string", enum: ["membership", "event", "donation"] }),
+            queryParam("status", "Filter by payment status", { type: "string", enum: ["pending", "succeeded", "failed", "refunded"] }),
+          ],
+          responses: {
+            "200": { description: "Accounting CSV download or JSON export" },
+            ...standardErrorResponses(true),
+          },
+        },
+      },
+      "/api/v1/admin/cron/run": {
+        post: {
+          tags: ["admin"],
+          summary: "Manually run due scheduled automations: Slack auto-posts, scheduled emails, and renewal reminder emails (admin)",
+          security: AUTH_SECURITY,
+          responses: {
+            "200": jsonResponse("Automation run summary", {
+              type: "object",
+              properties: {
+                ok: { type: "boolean" },
+                slackPosted: { type: "integer" },
+                announcementsSent: { type: "integer" },
+                renewalRemindersSent: { type: "integer" },
+                errors: { type: "array", items: { type: "string" } },
+              },
+            }),
+            ...standardErrorResponses(true),
+          },
         },
       },
       "/api/v1/admin/usage": {
@@ -1254,15 +1302,44 @@ export function buildOpenApiSpec(config: AppConfig, version = "0.3.1") {
       "/api/v1/comms/announcements": {
         get: {
           tags: ["comms"],
-          summary: "List club announcements archive (respects board privacy settings when signed out)",
+          summary: "List club announcements archive (respects board privacy settings; coaches/admins may pass ?includeDrafts=true)",
+          parameters: [
+            queryParam("includeDrafts", "Include draft and scheduled announcements (coach/admin only)", { type: "boolean" }),
+          ],
           responses: { "200": jsonResponse("Announcements archive", { type: "object", additionalProperties: true }) },
         },
         post: {
           tags: ["comms"],
-          summary: "Create and send a club email announcement (coach/admin)",
+          summary: "Create, save as draft, schedule, or send a club email announcement (coach/admin)",
           security: AUTH_SECURITY,
           requestBody: jsonBody("CreateAnnouncementRequest"),
           responses: { "201": jsonResponse("Announcement created/sent", { type: "object", additionalProperties: true }), ...standardErrorResponses(true) },
+        },
+      },
+      "/api/v1/comms/announcements/{id}": {
+        patch: {
+          tags: ["comms"],
+          summary: "Edit a draft or scheduled club email (coach/admin)",
+          security: AUTH_SECURITY,
+          parameters: [pathParam("id", "Announcement ID")],
+          requestBody: jsonBody("UpdateAnnouncementRequest"),
+          responses: { "200": jsonResponse("Announcement updated", { type: "object", additionalProperties: true }), ...standardErrorResponses(true) },
+        },
+        delete: {
+          tags: ["comms"],
+          summary: "Delete a draft or scheduled club email (coach/admin)",
+          security: AUTH_SECURITY,
+          parameters: [pathParam("id", "Announcement ID")],
+          responses: { "200": jsonResponse("Announcement deleted"), ...standardErrorResponses(true) },
+        },
+      },
+      "/api/v1/comms/announcements/{id}/send": {
+        post: {
+          tags: ["comms"],
+          summary: "Immediately send a draft or scheduled club email (coach/admin)",
+          security: AUTH_SECURITY,
+          parameters: [pathParam("id", "Announcement ID")],
+          responses: { "200": jsonResponse("Announcement sent", { type: "object", additionalProperties: true }), ...standardErrorResponses(true) },
         },
       },
       "/api/v1/comms/announcements/test": {

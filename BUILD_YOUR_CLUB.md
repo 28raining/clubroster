@@ -149,10 +149,10 @@ Verify the full flow before deploying:
    npx wrangler secret put STRIPE_WEBHOOK_SECRET
    ```
 4. **Apply migrations & deploy:**
-   - **Decoupled repo:** `npx clubroster deploy` (safely copies `site/`, applies pending D1 migrations with `--yes`, and deploys!)
+   - **Decoupled repo:** `npx clubroster deploy` (safely copies `site/`, applies pending D1 migrations with `-y`, and deploys!)
    - **Monorepo checkout:**
      ```bash
-     npx wrangler d1 migrations apply <short>-db --remote --yes -c wrangler.<short>.jsonc
+     npx wrangler d1 migrations apply <short>-db --remote -y -c wrangler.<short>.jsonc
      CLUB_SITE_DIR=../myclub-website/site WRANGLER_CONFIG=wrangler.<short>.jsonc pnpm deploy:cf
      ```
 5. **Bootstrap the club** (see `docs/SETUP_GUIDE.md` for copy-paste SQL): insert the first Board Admin user + active membership + waiver acceptance, then configure Membership Tiers, Mailing Lists, Waiver text, Calendar Categories, Contact Departments, and Recurring Workouts right inside `/admin`!

@@ -44,6 +44,7 @@ export interface SessionEvent {
   guestWaiverFileUrl?: string | null;
   seriesId?: string | null;
   slackPostedAt?: string | null;
+  slackAutoPostHoursBefore?: number | null;
   confirmedCount: number;
   checkedInCount: number;
 }

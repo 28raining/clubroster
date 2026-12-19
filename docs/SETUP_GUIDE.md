@@ -75,7 +75,7 @@ npx clubroster deploy
   npx wrangler login
   npx wrangler d1 create clubroster-db --update-config=false
   # Copy database_id into wrangler.jsonc
-  npx wrangler d1 migrations apply clubroster-db --remote --yes
+  npx wrangler d1 migrations apply clubroster-db --remote -y
   pnpm deploy:cf
   ```
 - **Real Club from a monorepo checkout:**
@@ -83,7 +83,7 @@ npx clubroster deploy
   2. Update `"main": "apps/api/src/worker.ts"`, `"migrations_dir": "apps/api/migrations"`, `"name"`, `"database_name"`, `"database_id"`, and your club's `"vars"`.
   3. Apply migrations and deploy:
      ```bash
-     npx wrangler d1 migrations apply myclub-db --remote --yes -c wrangler.myclub.jsonc
+     npx wrangler d1 migrations apply myclub-db --remote -y -c wrangler.myclub.jsonc
      CLUB_SITE_DIR=../myclub-website/site WRANGLER_CONFIG=wrangler.myclub.jsonc pnpm deploy:cf
      ```
   *(Note: `prepare-cf-assets.mjs` automatically filters out `.git/`, `.env*`, `.wrangler/`, `wrangler*.jsonc`, `*.sql`, and `*.md` so private repo files are never exposed as public static assets.)*
