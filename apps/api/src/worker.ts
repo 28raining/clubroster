@@ -1,4 +1,9 @@
-import type { D1Database, ExecutionContext, ScheduledController } from "@cloudflare/workers-types";
+import type {
+  D1Database,
+  ExecutionContext,
+  ForwardableEmailMessage,
+  ScheduledController,
+} from "@cloudflare/workers-types";
 import { loadConfig } from "./config.js";
 import { createD1Db } from "./db/d1.js";
 import { runMigrationsOnDb } from "./db/migrate.js";
@@ -7,6 +12,7 @@ import { CLUBROSTER_VERSION, createClubRosterApp } from "./app.js";
 import { createEmailSender, type CloudflareSendEmailBinding } from "./lib/email.js";
 import { createSlackSender } from "./lib/slack.js";
 import { runScheduledAutomations } from "./lib/cron.js";
+import { handleInboundEmail } from "./lib/inbound-email.js";
 import { buildLlmsTxt } from "./lib/llms.js";
 import { checkPageVisibility } from "./lib/page-visibility.js";
 
@@ -201,5 +207,12 @@ export default {
         await runScheduledAutomations({ db, config, emailSender, slackSender });
       })(),
     );
+  },
+
+  async email(message: ForwardableEmailMessage, env: WorkerEnv, _ctx: ExecutionContext) {
+    const config = loadConfig({ NODE_ENV: "production", ...env });
+    await ensureBootstrapped(env, config.DEMO_MODE || config.AUTO_SEED);
+    const db = createD1Db(env.DB);
+    await handleInboundEmail({ db, config, message });
   },
 };

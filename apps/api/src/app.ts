@@ -30,6 +30,7 @@ import {
 } from "./lib/slack.js";
 import { createQueueRuntime, type QueueRuntime } from "./lib/queue.js";
 import { runScheduledAutomations } from "./lib/cron.js";
+import { normalizeClubDomain } from "./lib/inbound-email.js";
 import { buildOpenApiDocsHtml, buildOpenApiSpec } from "./lib/openapi.js";
 import { buildLlmsTxt } from "./lib/llms.js";
 import { registerAuthRoutes } from "./modules/auth/routes.js";
@@ -94,6 +95,7 @@ export function createClubRosterApp(deps: {
       service: "clubroster-api",
       version: CLUBROSTER_VERSION,
       clubName: config.CLUB_NAME,
+      clubDomain: normalizeClubDomain(config.CLUB_DOMAIN),
       billingMode: billing.isLiveStripe() ? "stripe" : "mock",
       emailProvider: config.EMAIL_PROVIDER,
       demoMode: config.DEMO_MODE,

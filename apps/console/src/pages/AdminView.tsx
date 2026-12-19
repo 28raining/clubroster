@@ -546,10 +546,36 @@ function MemberAssignPicker({
   );
 }
 
+interface EmailRoutingStatus {
+  clubDomain: string;
+  outbound: {
+    provider: string;
+    emailFrom: string;
+    resendConfigured: boolean;
+    resendDomainStatus?: "verified" | "pending" | "not_found" | "error";
+    resendDomainName?: string | null;
+    error?: string;
+  };
+  cloudflare: {
+    configured: boolean;
+    zoneId?: string | null;
+    zoneName?: string | null;
+    routingEnabled?: boolean | null;
+    routingStatus?: string | null;
+    catchAllEnabled?: boolean | null;
+    catchAllAction?: string | null;
+    catchAllWorker?: string | null;
+    destinationsChecked: boolean;
+    destinations: Record<string, "verified" | "pending" | "unverified">;
+    error?: string;
+  };
+}
+
 export function AdminView() {
   const [tab, setTab] = useState<
-    "members" | "roles" | "events" | "comms" | "tiers" | "money" | "settings"
+    "members" | "events" | "comms" | "tiers" | "money" | "settings"
   >("members");
+  const [commsSection, setCommsSection] = useState<"compose" | "aliases">("compose");
   const [settingsSection, setSettingsSection] = useState<"general" | "mcp" | "usage">("general");
   const [memberStatusFilter, setMemberStatusFilter] = useState<
     "all" | "active" | "pending" | "expired" | "canceled" | "deleted"
@@ -576,6 +602,8 @@ export function AdminView() {
   const [txTo, setTxTo] = useState("");
   const [txType, setTxType] = useState("");
   const [clubName, setClubName] = useState("");
+  const [clubDomain, setClubDomain] = useState("yourclub.org");
+  const [emailRoutingStatus, setEmailRoutingStatus] = useState<EmailRoutingStatus | null>(null);
   const [renewalDaysInput, setRenewalDaysInput] = useState("30, 7");
   const [oauthConnections, setOauthConnections] = useState<OAuthConnectionRecord[]>([]);
   const [lists, setLists] = useState<MailingListRecord[]>([]);
@@ -600,11 +628,11 @@ export function AdminView() {
     }
   };
 
-  // Club Role / Board Position creation state
+  // Email Alias / Role creation state
+  const [aliasSlug, setAliasSlug] = useState("");
+  const [aliasSlugEdited, setAliasSlugEdited] = useState(false);
   const [roleTitle, setRoleTitle] = useState("");
   const [roleDesc, setRoleDesc] = useState("");
-  const [roleOrder, setRoleOrder] = useState("10");
-  const [rolePublic, setRolePublic] = useState(true);
   const [roleContact, setRoleContact] = useState(true);
 
   // Quick Add Member state
@@ -756,9 +784,19 @@ export function AdminView() {
     if (tData.summary) setTxSummary(tData.summary);
   };
 
+  const loadEmailRoutingStatus = async () => {
+    const status = await apiFetch<EmailRoutingStatus>("/api/v1/admin/email-routing/status").catch(
+      () => null,
+    );
+    if (status) {
+      setEmailRoutingStatus(status);
+      if (status.clubDomain) setClubDomain(status.clubDomain);
+    }
+  };
+
   const loadAll = async () => {
     try {
-      const [mData, rData, mtData, eData, aData, tData, kData, lData, sData, uData, hData] = await Promise.all([
+      const [mData, rData, mtData, eData, aData, tData, kData, lData, sData, uData, hData, erData] = await Promise.all([
         apiFetch<{ counts: Record<string, number>; members: AdminMember[] }>(
           "/api/v1/admin/members?includeDeleted=true",
         ),
@@ -777,7 +815,11 @@ export function AdminView() {
         apiFetch<{ lists: MailingListRecord[] }>("/api/v1/comms/lists"),
         apiFetch<{ settings: FullClubSettings }>("/api/v1/admin/settings"),
         apiFetch<UsageReport>("/api/v1/admin/usage").catch(() => null),
-        apiFetch<{ clubName?: string }>("/api/v1/health").catch(() => ({ clubName: "" })),
+        apiFetch<{ clubName?: string; clubDomain?: string }>("/api/v1/health").catch(() => ({
+          clubName: "",
+          clubDomain: "",
+        })),
+        apiFetch<EmailRoutingStatus>("/api/v1/admin/email-routing/status").catch(() => null),
       ]);
       setCounts(mData.counts);
       setMembers(mData.members);
@@ -788,6 +830,11 @@ export function AdminView() {
       setTransactions(tData.transactions);
       if (tData.summary) setTxSummary(tData.summary);
       if (hData.clubName) setClubName(hData.clubName);
+      if (hData.clubDomain) setClubDomain(hData.clubDomain);
+      if (erData) {
+        setEmailRoutingStatus(erData);
+        if (erData.clubDomain) setClubDomain(erData.clubDomain);
+      }
       setOauthConnections(kData.connections);
       setLists(lData.lists);
       if (lData.lists.length > 0 && !lData.lists.some((l) => l.slug === annListSlug)) {
@@ -1002,20 +1049,67 @@ export function AdminView() {
     e.preventDefault();
     await runAction("role:create", async () => {
       try {
+        const cleanedSlug = aliasSlug
+          .trim()
+          .toLowerCase()
+          .replace(/@.*$/, "")
+          .replace(/[^a-z0-9._-]+/g, "-")
+          .replace(/^[-._]+|[-._]+$/g, "");
         await apiFetch("/api/v1/admin/roles", {
           method: "POST",
           body: JSON.stringify({
+            ...(cleanedSlug ? { slug: cleanedSlug } : {}),
             title: roleTitle.trim(),
             description: roleDesc.trim(),
-            sortOrder: Number(roleOrder || 0),
-            isPublic: rolePublic,
+            isPublic: false,
             showInContact: roleContact,
           }),
         });
+        setAliasSlug("");
+        setAliasSlugEdited(false);
         setRoleTitle("");
         setRoleDesc("");
-        setStatusMsg("Club role created.");
+        setStatusMsg(`Created email alias ${cleanedSlug || roleTitle.trim().toLowerCase()}@${clubDomain}.`);
+        setError("");
         await loadAll();
+      } catch (err) {
+        setError((err as Error).message);
+      }
+    });
+  };
+
+  const handleSendDestinationVerify = async (email: string) => {
+    const normalized = email.trim().toLowerCase();
+    await runAction(`alias:verify:${normalized}`, async () => {
+      try {
+        const res = await apiFetch<{ ok: boolean; status: "verified" | "pending" }>(
+          "/api/v1/admin/email-routing/verify-destination",
+          {
+            method: "POST",
+            body: JSON.stringify({ email: normalized }),
+          },
+        );
+        setEmailRoutingStatus((prev) =>
+          prev
+            ? {
+                ...prev,
+                cloudflare: {
+                  ...prev.cloudflare,
+                  destinationsChecked: true,
+                  destinations: {
+                    ...prev.cloudflare.destinations,
+                    [normalized]: res.status,
+                  },
+                },
+              }
+            : prev,
+        );
+        setStatusMsg(
+          res.status === "verified"
+            ? `${normalized} is already verified in Cloudflare Email Routing.`
+            : `Sent Cloudflare verification link to ${normalized}. Ask them to click the confirmation link in their inbox.`,
+        );
+        setError("");
       } catch (err) {
         setError((err as Error).message);
       }
@@ -1218,6 +1312,7 @@ export function AdminView() {
     setAnnPublicArchive(false);
     setEmailPreviewMode("edit");
     setTab("comms");
+    setCommsSection("compose");
     setStatusMsg(`Composing email to confirmed registrants of "${ev.title}".`);
     setError("");
     window.scrollTo({ top: 0, behavior: "smooth" });
@@ -1815,7 +1910,6 @@ export function AdminView() {
         {(
           [
             ["members", "People"],
-            ["roles", "Board & Roles"],
             ["events", "Sessions & Calendar"],
             ["comms", "Club Emails"],
             ["tiers", "Tiers & Lists"],
@@ -2196,175 +2290,6 @@ export function AdminView() {
         </div>
       )}
 
-      {tab === "roles" && (
-        <div className="grid">
-          <form className="card grid" onSubmit={(e) => void handleCreateClubRole(e)}>
-            <div>
-              <h3 style={{ margin: 0 }}>Create Club Role / Board Position</h3>
-              <p className="muted" style={{ margin: "4px 0 0", fontSize: 13 }}>
-                Define leadership or volunteer roles (e.g., President, Treasurer, Swim Director, Race Coordinator) and assign club members to them. Roles enabled for Contact Form automatically route messages to whoever currently holds that position.
-              </p>
-            </div>
-            <div style={{ display: "grid", gap: 10, gridTemplateColumns: "repeat(auto-fit,minmax(190px,1fr))" }}>
-              <input className="input" placeholder="Position Title (e.g. Swim Director)" value={roleTitle} onChange={(e) => setRoleTitle(e.target.value)} required />
-              <input className="input" placeholder="Short description (optional)" value={roleDesc} onChange={(e) => setRoleDesc(e.target.value)} />
-              <input className="input" type="number" min={0} placeholder="Sort order" value={roleOrder} onChange={(e) => setRoleOrder(e.target.value)} />
-            </div>
-            <div style={{ display: "flex", gap: 20, flexWrap: "wrap", fontSize: 14 }}>
-              <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <input type="checkbox" checked={rolePublic} onChange={(e) => setRolePublic(e.target.checked)} />
-                Show on public Board &amp; Leadership directory
-              </label>
-              <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <input type="checkbox" checked={roleContact} onChange={(e) => setRoleContact(e.target.checked)} />
-                Include in Contact Us dropdown
-              </label>
-            </div>
-            <div>
-              <button type="submit" className="btn" disabled={isBusy("role:create")}>
-                {isBusy("role:create") ? (<><BusySpinner /> Creating...</>) : "Create Role"}
-              </button>
-            </div>
-          </form>
-
-          <div className="grid">
-            {clubRoles.map((role) => {
-              const assignedIds = new Set(role.members.map((m) => m.id));
-              const unassignedMembers = members.filter((m) => !m.deletedAt && !assignedIds.has(m.id));
-              return (
-                <div key={role.id} className="card grid" style={{ gap: 12 }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, flexWrap: "wrap" }}>
-                    <div>
-                      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                        <h3 style={{ margin: 0 }}>{role.title}</h3>
-                        <code className="muted" style={{ fontSize: 12 }}>{role.slug}</code>
-                        {role.isPublic && <span className="badge badge-green">Public</span>}
-                        {role.showInContact && <span className="badge badge-blue">Contactable</span>}
-                      </div>
-                      {role.description && <div className="muted" style={{ fontSize: 13, marginTop: 4 }}>{role.description}</div>}
-                    </div>
-                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                      <button
-                        type="button"
-                        className="btn btn-outline"
-                        style={{ padding: "5px 10px", fontSize: 12 }}
-                        disabled={isBusy(`role:public:${role.id}`)}
-                        onClick={() =>
-                          void patchClubRole(
-                            role,
-                            { isPublic: !role.isPublic },
-                            `${role.title} ${role.isPublic ? "hidden from" : "shown on"} public board list.`,
-                            `role:public:${role.id}`,
-                          )
-                        }
-                      >
-                        {isBusy(`role:public:${role.id}`) ? (
-                          <><BusySpinner /> Updating...</>
-                        ) : role.isPublic ? (
-                          "Hide Public"
-                        ) : (
-                          "Show Public"
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-outline"
-                        style={{ padding: "5px 10px", fontSize: 12 }}
-                        disabled={isBusy(`role:contact:${role.id}`)}
-                        onClick={() =>
-                          void patchClubRole(
-                            role,
-                            { showInContact: !role.showInContact },
-                            `${role.title} ${role.showInContact ? "removed from" : "added to"} Contact Form.`,
-                            `role:contact:${role.id}`,
-                          )
-                        }
-                      >
-                        {isBusy(`role:contact:${role.id}`) ? (
-                          <><BusySpinner /> Updating...</>
-                        ) : role.showInContact ? (
-                          "Disable Contact"
-                        ) : (
-                          "Enable Contact"
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-outline"
-                        style={{ padding: "5px 10px", fontSize: 12, color: "#b91c1c" }}
-                        disabled={isBusy(`role:delete:${role.id}`)}
-                        onClick={() => void handleDeleteClubRole(role)}
-                      >
-                        {isBusy(`role:delete:${role.id}`) ? (<><BusySpinner /> Deleting...</>) : "Delete Role"}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div>
-                    <div className="muted" style={{ fontSize: 12, fontWeight: 700, textTransform: "uppercase", marginBottom: 6 }}>
-                      Assigned Members ({role.members.length})
-                    </div>
-                    <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-                      {role.members.length === 0 && <span className="muted" style={{ fontSize: 13 }}>Vacant — assign a member below.</span>}
-                      {role.members.map((holder) => (
-                        <span
-                          key={holder.id}
-                          style={{
-                            display: "inline-flex",
-                            alignItems: "center",
-                            gap: 6,
-                            padding: "5px 10px",
-                            background: "#f1f5f9",
-                            borderRadius: 999,
-                            fontSize: 13,
-                            fontWeight: 600,
-                          }}
-                        >
-                          {holder.firstName} {holder.lastName}
-                          <button
-                            type="button"
-                            aria-label={`Remove ${holder.firstName} ${holder.lastName} from ${role.title}`}
-                            disabled={isBusy(`role:remove:${role.id}:${holder.id}`)}
-                            style={{ border: "none", background: "none", cursor: "pointer", padding: 0, fontWeight: 700, color: "#64748b" }}
-                            onClick={() =>
-                              void updateRoleMembers(
-                                role,
-                                role.members.filter((m) => m.id !== holder.id).map((m) => m.id),
-                                `Removed ${holder.firstName} ${holder.lastName} from ${role.title}.`,
-                                `role:remove:${role.id}:${holder.id}`,
-                              )
-                            }
-                          >
-                            {isBusy(`role:remove:${role.id}:${holder.id}`) ? <BusySpinner /> : <>&times;</>}
-                          </button>
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-
-                  <MemberAssignPicker
-                    candidates={unassignedMembers}
-                    roleTitle={role.title}
-                    busy={isBusy(`role:assign:${role.id}`)}
-                    onAssign={(picked) =>
-                      void updateRoleMembers(
-                        role,
-                        [...role.members.map((m) => m.id), picked.id],
-                        `Assigned ${picked.firstName} ${picked.lastName} to ${role.title}.`,
-                        `role:assign:${role.id}`,
-                      )
-                    }
-                  />
-                </div>
-              );
-            })}
-            {clubRoles.length === 0 && (
-              <div className="card muted">No board or club leadership roles created yet.</div>
-            )}
-          </div>
-        </div>
-      )}
-
       {tab === "events" && (
         <div className="grid">
           <form className="card grid" onSubmit={(e) => void handleCreateEvent(e)}>
@@ -2646,6 +2571,32 @@ export function AdminView() {
 
       {tab === "comms" && (
         <div className="grid">
+          <div className="subtabs">
+            <button
+              type="button"
+              className={`subtab ${commsSection === "compose" ? "active" : ""}`}
+              onClick={() => setCommsSection("compose")}
+            >
+              Send &amp; Drafts
+            </button>
+            <button
+              type="button"
+              className={`subtab ${commsSection === "aliases" ? "active" : ""}`}
+              onClick={() => setCommsSection("aliases")}
+            >
+              Email Aliases (@{clubDomain})
+              {emailRoutingStatus?.cloudflare.configured &&
+                (emailRoutingStatus.cloudflare.routingEnabled === false ||
+                  Object.values(emailRoutingStatus.cloudflare.destinations).some(
+                    (s) => s !== "verified",
+                  )) && (
+                  <span className="badge badge-amber" style={{ marginLeft: 6 }}>!</span>
+                )}
+            </button>
+          </div>
+
+          {commsSection === "compose" && (
+            <>
           <form className="card grid" onSubmit={(e) => void handleSendAnnouncement(e)}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
               <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
@@ -2695,7 +2646,7 @@ export function AdminView() {
                 <option value="expiring_soon">Expiring Soon (Renewal Window)</option>
                 <option value="expired">Expired Members (Renewal Campaign)</option>
                 <option value="member_tier">Specific Membership Tier</option>
-                <option value="club_role">Specific Club Role / Committee</option>
+                <option value="club_role">Specific Email Alias / Group</option>
                 <option value="event_attendees">Event Registrants</option>
               </select>
               {annAudience === "mailing_list" && (
@@ -3063,6 +3014,395 @@ export function AdminView() {
               )}
             </div>
           </div>
+            </>
+          )}
+
+          {commsSection === "aliases" && (
+            <div className="grid">
+              <div className="card grid">
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                  <div>
+                    <h3 style={{ margin: 0 }}>Custom Domain Email Setup (@{clubDomain})</h3>
+                    <div className="muted" style={{ fontSize: 13, marginTop: 2 }}>
+                      ClubRoster is your single source of truth for custom addresses like <code>president@{clubDomain}</code> and <code>board@{clubDomain}</code>. Unmatched addresses are automatically rejected.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    style={{ padding: "6px 12px", fontSize: 12 }}
+                    disabled={isBusy("aliases:status")}
+                    onClick={() =>
+                      void runAction("aliases:status", async () => {
+                        await loadEmailRoutingStatus();
+                        setStatusMsg("Email routing setup status refreshed.");
+                      })
+                    }
+                  >
+                    {isBusy("aliases:status") ? (<><BusySpinner /> Checking...</>) : "Refresh Status"}
+                  </button>
+                </div>
+
+                {emailRoutingStatus && (
+                  <div className="stats-grid">
+                    <div className="stat-card">
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                        <strong style={{ fontSize: 13 }}>Outbound ({emailRoutingStatus.outbound.provider})</strong>
+                        {emailRoutingStatus.outbound.provider === "resend" ? (
+                          <span
+                            className={`badge ${
+                              emailRoutingStatus.outbound.resendDomainStatus === "verified"
+                                ? "badge-green"
+                                : emailRoutingStatus.outbound.resendDomainStatus === "pending"
+                                  ? "badge-amber"
+                                  : "badge-slate"
+                            }`}
+                          >
+                            {emailRoutingStatus.outbound.resendDomainStatus === "verified"
+                              ? "Verified"
+                              : emailRoutingStatus.outbound.resendDomainStatus === "pending"
+                                ? "Pending DNS"
+                                : emailRoutingStatus.outbound.resendConfigured
+                                  ? "Not Found"
+                                  : "No API Key"}
+                          </span>
+                        ) : (
+                          <span className="badge badge-blue">{emailRoutingStatus.outbound.provider}</span>
+                        )}
+                      </div>
+                      <div className="muted" style={{ fontSize: 12, marginTop: 6, wordBreak: "break-all" }}>
+                        From: <code>{emailRoutingStatus.outbound.emailFrom}</code>
+                      </div>
+                    </div>
+
+                    <div className="stat-card">
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                        <strong style={{ fontSize: 13 }}>Cloudflare Email Routing</strong>
+                        {!emailRoutingStatus.cloudflare.configured ? (
+                          <span className="badge badge-slate">Not Connected</span>
+                        ) : emailRoutingStatus.cloudflare.routingEnabled ? (
+                          <span className="badge badge-green">Enabled</span>
+                        ) : emailRoutingStatus.cloudflare.routingEnabled === false ? (
+                          <span className="badge badge-red">Disabled</span>
+                        ) : (
+                          <span className="badge badge-amber">Check Permissions</span>
+                        )}
+                      </div>
+                      <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>
+                        Domain: <code>{emailRoutingStatus.cloudflare.zoneName || clubDomain}</code>
+                        {emailRoutingStatus.cloudflare.routingStatus ? ` · ${emailRoutingStatus.cloudflare.routingStatus}` : ""}
+                      </div>
+                    </div>
+
+                    <div className="stat-card">
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                        <strong style={{ fontSize: 13 }}>Catch-All &rarr; Worker</strong>
+                        {!emailRoutingStatus.cloudflare.configured ? (
+                          <span className="badge badge-slate">Not Connected</span>
+                        ) : emailRoutingStatus.cloudflare.catchAllEnabled &&
+                          emailRoutingStatus.cloudflare.catchAllAction === "worker" ? (
+                          <span className="badge badge-green">Active</span>
+                        ) : (
+                          <span className="badge badge-amber">Needs Setup</span>
+                        )}
+                      </div>
+                      <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>
+                        {emailRoutingStatus.cloudflare.catchAllWorker
+                          ? <>Worker: <code>{emailRoutingStatus.cloudflare.catchAllWorker}</code></>
+                          : emailRoutingStatus.cloudflare.catchAllAction
+                            ? `Action: ${emailRoutingStatus.cloudflare.catchAllAction}`
+                            : "Point Catch-All to ClubRoster Worker"}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {emailRoutingStatus?.cloudflare.error && (
+                  <div className="alert-warn" style={{ fontSize: 13 }}>
+                    {emailRoutingStatus.cloudflare.error}
+                  </div>
+                )}
+                {emailRoutingStatus && !emailRoutingStatus.cloudflare.configured && (
+                  <div className="muted" style={{ fontSize: 12, lineHeight: 1.55 }}>
+                    <strong>Want live setup &amp; member verification badges here?</strong> Set{" "}
+                    <code>CF_ACCOUNT_ID</code> and <code>CF_API_TOKEN</code> (with{" "}
+                    <strong>Zone:Read</strong>, <strong>Email Routing Rules:Read</strong>, and{" "}
+                    <strong>Email Routing Addresses:Edit</strong>) in your Worker secrets or GitHub Actions Secrets — the same token also powers <strong>Settings &rarr; Usage &amp; Quotas</strong>.
+                  </div>
+                )}
+
+                <details style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: 10, padding: "10px 14px", fontSize: 13 }}>
+                  <summary style={{ cursor: "pointer", fontWeight: 700, color: "#0f172a" }}>
+                    1-Time Setup Guide: Receiving &amp; Replying as @{clubDomain} ($0/mo)
+                  </summary>
+                  <ol style={{ margin: "10px 0 4px", paddingLeft: 20, lineHeight: 1.65, color: "#334155" }}>
+                    <li>
+                      <strong>Enable Cloudflare Email Routing (Free):</strong> In Cloudflare Dashboard &rarr; <code>{clubDomain}</code> &rarr; <strong>Email</strong> &rarr; <strong>Email Routing</strong>, click <strong>Enable</strong> (Cloudflare adds the MX records automatically). This works alongside both <strong>Resend</strong> (which sends via <code>send.{clubDomain}</code>) and <strong>Cloudflare Email Sending</strong> with zero DNS conflicts.
+                    </li>
+                    <li>
+                      <strong>Connect Catch-All to your ClubRoster Worker:</strong> Under <strong>Routing Rules</strong> &rarr; <strong>Catch-all address</strong>, click <strong>Edit</strong>, choose <strong>Send to a Worker</strong>, select your ClubRoster Worker, and toggle it <strong>Active</strong>. You never need to edit routing rules in Cloudflare again — ClubRoster&rsquo;s aliases below become your single source of truth, and unknown addresses are rejected automatically.
+                    </li>
+                    <li>
+                      <strong>Verify each officer&rsquo;s personal email once:</strong> Cloudflare requires each destination email (e.g. <code>jane@gmail.com</code>) to click a one-time confirmation link under <strong>Email Routing &rarr; Destination addresses</strong> (or click <strong>Verify</strong> next to their name below when <code>CF_API_TOKEN</code> is configured).
+                    </li>
+                    <li>
+                      <strong>Optional — Reply as <code>president@{clubDomain}</code> from Gmail (Resend):</strong> In Gmail &rarr; Settings &rarr; Accounts &rarr; <strong>Send mail as</strong> &rarr; Add <code>president@{clubDomain}</code> &rarr; SMTP server <code>smtp.resend.com</code>, Port <code>465</code> (SSL), Username <code>resend</code>, Password = a Resend sending API key.
+                    </li>
+                  </ol>
+                </details>
+              </div>
+
+              <form className="card grid" onSubmit={(e) => void handleCreateClubRole(e)}>
+                <div>
+                  <h3 style={{ margin: 0 }}>Create Email Alias</h3>
+                  <p className="muted" style={{ margin: "4px 0 0", fontSize: 13 }}>
+                    Create an address like <code>president@{clubDomain}</code> or a group alias like <code>board@{clubDomain}</code> and assign one or more club members below.
+                  </p>
+                </div>
+                <div style={{ display: "grid", gap: 10, gridTemplateColumns: "repeat(auto-fit,minmax(200px,1fr))" }}>
+                  <div>
+                    <label style={{ fontWeight: 700, fontSize: 12, display: "block", marginBottom: 4 }}>
+                      Email Address
+                    </label>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                      <input
+                        className="input"
+                        placeholder="president"
+                        value={aliasSlug}
+                        onChange={(e) => {
+                          setAliasSlug(e.target.value);
+                          setAliasSlugEdited(true);
+                        }}
+                        required
+                      />
+                      <span className="muted" style={{ fontSize: 13, whiteSpace: "nowrap" }}>
+                        @{clubDomain}
+                      </span>
+                    </div>
+                  </div>
+                  <div>
+                    <label style={{ fontWeight: 700, fontSize: 12, display: "block", marginBottom: 4 }}>
+                      Display Label
+                    </label>
+                    <input
+                      className="input"
+                      placeholder="President"
+                      value={roleTitle}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setRoleTitle(val);
+                        if (!aliasSlugEdited) {
+                          setAliasSlug(
+                            val
+                              .toLowerCase()
+                              .replace(/[^a-z0-9]+/g, "-")
+                              .replace(/^-|-$/g, "")
+                              .slice(0, 48),
+                          );
+                        }
+                      }}
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label style={{ fontWeight: 700, fontSize: 12, display: "block", marginBottom: 4 }}>
+                      Notes (optional)
+                    </label>
+                    <input
+                      className="input"
+                      placeholder="e.g. Board inquiries & sponsors"
+                      value={roleDesc}
+                      onChange={(e) => setRoleDesc(e.target.value)}
+                    />
+                  </div>
+                </div>
+                <label style={{ display: "inline-flex", alignItems: "center", gap: 8, fontSize: 14, cursor: "pointer" }}>
+                  <input type="checkbox" checked={roleContact} onChange={(e) => setRoleContact(e.target.checked)} />
+                  Also include in website Contact Us dropdown
+                </label>
+                <div>
+                  <button type="submit" className="btn" disabled={isBusy("role:create")}>
+                    {isBusy("role:create") ? (<><BusySpinner /> Creating...</>) : "Create Email Alias"}
+                  </button>
+                </div>
+              </form>
+
+              <div className="grid">
+                {clubRoles.map((role) => {
+                  const assignedIds = new Set(role.members.map((m) => m.id));
+                  const unassignedMembers = members.filter((m) => !m.deletedAt && !assignedIds.has(m.id));
+                  const fullAddress = `${role.slug}@${clubDomain}`;
+                  const destMap = emailRoutingStatus?.cloudflare.destinations ?? {};
+                  const destChecked = Boolean(emailRoutingStatus?.cloudflare.destinationsChecked);
+                  const canTriggerVerify = Boolean(emailRoutingStatus?.cloudflare.configured);
+
+                  return (
+                    <div key={role.id} className="card grid" style={{ gap: 12 }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, flexWrap: "wrap" }}>
+                        <div>
+                          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                            <code style={{ fontSize: 15, fontWeight: 700, color: "#0f172a" }}>{fullAddress}</code>
+                            <button
+                              type="button"
+                              className="btn btn-outline"
+                              style={{ padding: "2px 8px", fontSize: 11 }}
+                              onClick={() => {
+                                void navigator.clipboard?.writeText(fullAddress).then(() => {
+                                  setStatusMsg(`Copied ${fullAddress}`);
+                                });
+                              }}
+                            >
+                              Copy
+                            </button>
+                            <span className="muted" style={{ fontSize: 13 }}>{role.title}</span>
+                            {role.showInContact && <span className="badge badge-blue">Contact Form</span>}
+                            {role.members.length === 0 && (
+                              <span className="badge badge-amber">Vacant (Rejects Mail)</span>
+                            )}
+                          </div>
+                          {role.description && (
+                            <div className="muted" style={{ fontSize: 13, marginTop: 4 }}>{role.description}</div>
+                          )}
+                        </div>
+                        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                          <button
+                            type="button"
+                            className="btn btn-outline"
+                            style={{ padding: "5px 10px", fontSize: 12 }}
+                            disabled={isBusy(`role:contact:${role.id}`)}
+                            onClick={() =>
+                              void patchClubRole(
+                                role,
+                                { showInContact: !role.showInContact },
+                                `${fullAddress} ${role.showInContact ? "removed from" : "added to"} Contact Form.`,
+                                `role:contact:${role.id}`,
+                              )
+                            }
+                          >
+                            {isBusy(`role:contact:${role.id}`) ? (
+                              <><BusySpinner /> Updating...</>
+                            ) : role.showInContact ? (
+                              "Hide from Contact Form"
+                            ) : (
+                              "Add to Contact Form"
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-outline"
+                            style={{ padding: "5px 10px", fontSize: 12, color: "#b91c1c" }}
+                            disabled={isBusy(`role:delete:${role.id}`)}
+                            onClick={() => void handleDeleteClubRole(role)}
+                          >
+                            {isBusy(`role:delete:${role.id}`) ? (<><BusySpinner /> Deleting...</>) : "Delete"}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div>
+                        <div className="muted" style={{ fontSize: 12, fontWeight: 700, textTransform: "uppercase", marginBottom: 6 }}>
+                          Forwards To ({role.members.length} {role.members.length === 1 ? "member" : "members"})
+                        </div>
+                        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                          {role.members.length === 0 && (
+                            <span className="muted" style={{ fontSize: 13 }}>
+                              No members assigned yet — incoming mail to <code>{fullAddress}</code> will be rejected until you assign a member below.
+                            </span>
+                          )}
+                          {role.members.map((holder) => {
+                            const emailLower = (holder.email ?? "").toLowerCase();
+                            const verifyState = destChecked && emailLower ? destMap[emailLower] : undefined;
+                            return (
+                              <span
+                                key={holder.id}
+                                style={{
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: 6,
+                                  padding: "5px 10px",
+                                  background: "#f1f5f9",
+                                  borderRadius: 999,
+                                  fontSize: 13,
+                                  fontWeight: 600,
+                                  flexWrap: "wrap",
+                                }}
+                              >
+                                <span>
+                                  {holder.firstName} {holder.lastName}
+                                  {holder.email ? (
+                                    <span className="muted" style={{ fontWeight: 400, marginLeft: 5, fontSize: 12 }}>
+                                      ({holder.email})
+                                    </span>
+                                  ) : null}
+                                </span>
+                                {verifyState === "verified" && (
+                                  <span className="badge badge-green" style={{ fontSize: 10 }}>Verified</span>
+                                )}
+                                {verifyState === "pending" && (
+                                  <span className="badge badge-amber" style={{ fontSize: 10 }}>Pending Verify</span>
+                                )}
+                                {verifyState === "unverified" && (
+                                  <>
+                                    <span className="badge badge-red" style={{ fontSize: 10 }}>Unverified</span>
+                                    {canTriggerVerify && holder.email && (
+                                      <button
+                                        type="button"
+                                        className="btn btn-outline"
+                                        style={{ padding: "1px 7px", fontSize: 11, borderRadius: 999 }}
+                                        disabled={isBusy(`alias:verify:${emailLower}`)}
+                                        onClick={() => void handleSendDestinationVerify(holder.email!)}
+                                      >
+                                        {isBusy(`alias:verify:${emailLower}`) ? <BusySpinner /> : "Send Verify"}
+                                      </button>
+                                    )}
+                                  </>
+                                )}
+                                <button
+                                  type="button"
+                                  aria-label={`Remove ${holder.firstName} ${holder.lastName} from ${fullAddress}`}
+                                  disabled={isBusy(`role:remove:${role.id}:${holder.id}`)}
+                                  style={{ border: "none", background: "none", cursor: "pointer", padding: 0, fontWeight: 700, color: "#64748b" }}
+                                  onClick={() =>
+                                    void updateRoleMembers(
+                                      role,
+                                      role.members.filter((m) => m.id !== holder.id).map((m) => m.id),
+                                      `Removed ${holder.firstName} ${holder.lastName} from ${fullAddress}.`,
+                                      `role:remove:${role.id}:${holder.id}`,
+                                    )
+                                  }
+                                >
+                                  {isBusy(`role:remove:${role.id}:${holder.id}`) ? <BusySpinner /> : <>&times;</>}
+                                </button>
+                              </span>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <MemberAssignPicker
+                        candidates={unassignedMembers}
+                        roleTitle={fullAddress}
+                        busy={isBusy(`role:assign:${role.id}`)}
+                        onAssign={(picked) =>
+                          void updateRoleMembers(
+                            role,
+                            [...role.members.map((m) => m.id), picked.id],
+                            `Assigned ${picked.firstName} ${picked.lastName} to ${fullAddress}.`,
+                            `role:assign:${role.id}`,
+                          )
+                        }
+                      />
+                    </div>
+                  );
+                })}
+                {clubRoles.length === 0 && (
+                  <div className="card muted">
+                    No email aliases created yet. Create one above like <code>president@{clubDomain}</code> or <code>board@{clubDomain}</code>.
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -4912,7 +5252,7 @@ export function AdminView() {
               {clubRoles.length > 0 && (
                 <div>
                   <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 6 }}>
-                    Board &amp; Club Positions
+                    Email Aliases &amp; Groups
                   </label>
                   <div style={{ display: "flex", gap: 12, flexWrap: "wrap", fontSize: 13 }}>
                     {clubRoles.map((cr) => {

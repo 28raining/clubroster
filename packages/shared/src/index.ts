@@ -112,7 +112,7 @@ export const CreateClubRoleSchema = z.object({
     .string()
     .trim()
     .toLowerCase()
-    .regex(/^[a-z0-9][a-z0-9_-]{0,47}$/, "Slug must be lowercase alphanumeric/hyphen/underscore")
+    .regex(/^[a-z0-9][a-z0-9._-]{0,63}$/, "Alias must start with a letter or number and contain only lowercase letters, numbers, dots, hyphens, or underscores")
     .optional(),
   description: z.string().max(500).default(""),
   sortOrder: z.number().int().min(0).max(9999).default(0),

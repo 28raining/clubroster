@@ -14,11 +14,7 @@ In the **People** tab, you can:
 - Click the **Edit** icon on any member to update their name, email address, phone number, access level, membership tier, start/expiry dates, board/club positions, custom profile fields, directory opt-in, or email bounce status.
 - Change any member's access level right from the table (**Member**, **Coach**, or **Admin**) — clubs can have as many **Admins** and **Coaches** as needed (ClubRoster prevents accidentally removing or deleting yourself or the last remaining admin).
 - Soft-delete inactive or duplicate members into the **Deleted** section (deleted members cannot sign in or receive club emails, and can be restored anytime from **People → Deleted** — permanent deletion is never exposed in the UI or MCP).
-- See each member's assigned board/leadership roles and click **Export CSV** anytime to download a complete backup spreadsheet of your roster (including membership tier, start date, expiry date, and club roles for clean round-trip imports).
-
-In the **Board & Roles** tab, you can:
-- Create custom club roles and board positions (such as **President**, **Treasurer**, **Swim Director**, **Bike Coordinator**, or **Volunteer Lead**) and assign one or more members to each role.
-- When board positions rotate each year, simply swap the assigned member — your public website's leadership directory updates automatically, and any role marked for the **Contact Form** automatically routes inquiries to whoever currently holds that position without exposing personal emails online.
+- See each member's assigned email aliases/groups and click **Export CSV** anytime to download a complete backup spreadsheet of your roster (including membership tier, start date, expiry date, and assigned aliases for clean round-trip imports).
 
 ## 3. Scheduling Workouts, Recurring Series & Paid Clinics
 In the **Sessions & Calendar** tab:
@@ -34,13 +30,21 @@ In the **Tiers & Lists** tab:
 - Create, **Edit** (click the pencil icon on any tier to update name, price, billing interval, Stripe Price ID, sale window, fixed expiry, or description), or hide **Membership Tiers** (annual, monthly, one-time, free trials, or seasonal tiers with a fixed calendar expiration date) — no technical setup required.
 - Create or remove **Mailing Lists** (e.g., Masters Swim, Weekend Rides, Volunteers) and choose whether new members are subscribed automatically.
 
-## 5. Sending Club Emails, Targeted Segments, Drafts & Scheduled Sends
-In the **Club Emails** tab:
+## 5. Sending Club Emails, Email Aliases (`@yourclub.org`), Drafts & Scheduled Sends
+In the **Club Emails** tab, you have two sections:
+
+### Send & Drafts
 - Write your message using the formatting toolbar (headings, bold/italic text, bullet lists, links, and images), preview it in **Desktop** or **Mobile** view (with your club's live email theme & logo), and click **Send Test Email to Me** to verify how it looks before sending.
-- Choose your audience: **All Active Members**, **Expiring Soon (Renewal Window)** (next N days), **Expired Members**, a specific **Mailing List**, a specific **Membership Tier** (e.g. Trial members), a specific **Club Role / Committee**, or **Event Registrants**.
+- Choose your audience: **All Active Members**, **Expiring Soon (Renewal Window)** (next N days), **Expired Members**, a specific **Mailing List**, a specific **Membership Tier** (e.g. Trial members), a specific **Email Alias / Group** (e.g. `board`), or **Event Registrants**.
 - **Save Draft** to finish later, **Schedule Send** for a future date and time (dispatched automatically when Cloudflare Workers Cron Triggers are enabled, or manually via **Run Due Automations Now**), or click **Send Now**. Manage saved drafts and upcoming scheduled emails in the **Drafts & Scheduled Emails** section (drafts are never shown publicly).
 - Click **Preview Email** on any item under **Recent Sent Announcements** to inspect the full rendered email body, formatting, images, and links right inside `/admin`.
 - ClubRoster delivers messages directly to members' inboxes, skips bounced email addresses, and respects one-click unsubscribes.
+
+### Email Aliases (`@yourclub.org`)
+- Create custom club addresses like `president@yourclub.org`, `treasurer@yourclub.org`, or multi-member group aliases like `board@yourclub.org` and assign members from your roster.
+- **Single source of truth:** After a one-time Cloudflare Email Routing Catch-All setup pointing to your ClubRoster Worker (works free alongside both **Resend** and **Cloudflare Email Sending**), incoming mail is routed live from ClubRoster's database, and unknown or vacant addresses are rejected automatically. When board officers rotate each year, simply swap the assigned member in `/admin`.
+- **Live Setup Status & Verification Badges:** When `CF_ACCOUNT_ID` and `CF_API_TOKEN` are configured, ClubRoster checks whether Cloudflare Email Routing and the Catch-All Worker rule are active, shows live Resend domain verification status, displays a **Verified / Pending / Unverified** badge next to each assigned member, and offers a 1-click **Send Verify** button to trigger Cloudflare's destination confirmation email.
+- Toggle **Add to Contact Form** on any alias to also route website Contact Us inquiries to whoever currently holds that alias without exposing personal email addresses publicly.
 
 ## 6. Settings (General, AI & MCP, and Usage & Quotas)
 In **Settings**, your board can customize:

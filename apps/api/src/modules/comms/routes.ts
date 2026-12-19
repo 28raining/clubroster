@@ -29,6 +29,10 @@ import {
 import { readJsonBody, requireAuth, requireRole, type AppEnv } from "../../lib/auth-context.js";
 import { randomToken } from "../../lib/crypto.js";
 import { logAudit } from "../../lib/audit.js";
+import {
+  getEmailRoutingSetupStatus,
+  sendCloudflareDestinationVerification,
+} from "../../lib/inbound-email.js";
 
 export interface AnnouncementJobQueue {
   enqueueAnnouncement(announcementId: string): Promise<void>;
@@ -863,6 +867,53 @@ function sanitizeRichEmailHtml(rawHtml: string): string {
     });
 
     return c.json({ ok: true });
+  });
+
+  // Live setup status for Cloudflare Email Routing & outbound Resend domain verification
+  app.get("/api/v1/admin/email-routing/status", async (c) => {
+    const auth = requireRole(c, ["admin"]);
+    if ("error" in auth) return auth.error;
+
+    const assignedRows = await db
+      .select({ email: users.email })
+      .from(clubRoleAssignments)
+      .innerJoin(users, eq(users.id, clubRoleAssignments.userId))
+      .where(isNull(users.deletedAt));
+
+    const status = await getEmailRoutingSetupStatus({
+      config,
+      assignedEmails: assignedRows.map((r) => r.email),
+    });
+
+    return c.json(status);
+  });
+
+  // Trigger Cloudflare's one-time destination email verification link for a member
+  app.post("/api/v1/admin/email-routing/verify-destination", async (c) => {
+    const auth = requireRole(c, ["admin"]);
+    if ("error" in auth) return auth.error;
+    const { actor } = auth;
+
+    const body = await readJsonBody<{ email?: string }>(c);
+    const email = (body.email ?? "").trim().toLowerCase();
+    if (!email || !email.includes("@")) {
+      return c.json({ error: "A valid member email address is required." }, 400);
+    }
+
+    const res = await sendCloudflareDestinationVerification({ config, email });
+    if (!res.ok) {
+      return c.json({ error: res.error }, 400);
+    }
+
+    await logAudit(db, {
+      actorUserId: actor.userId,
+      action: "email_routing.verification_sent",
+      targetType: "email_destination",
+      targetId: email,
+      metadata: { status: res.status },
+    });
+
+    return c.json({ ok: true, email, status: res.status });
   });
 
   // Email bounce webhook (flags undeliverable member emails automatically)

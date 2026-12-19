@@ -11,6 +11,11 @@ import { bytesToBase64Url, sha256Base64Url } from "../src/lib/crypto.js";
 import { createEmailSender, parseEmailAddress } from "../src/lib/email.js";
 import { computeMembershipExpiry } from "../src/modules/billing/routes.js";
 import { checkPageVisibility } from "../src/lib/page-visibility.js";
+import {
+  getEmailRoutingSetupStatus,
+  handleInboundEmail,
+  sendCloudflareDestinationVerification,
+} from "../src/lib/inbound-email.js";
 import type { Database } from "../src/db/index.js";
 import type { AppConfig } from "../src/config.js";
 
@@ -3585,5 +3590,247 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
     expect(
       (txJsonRes.json().transactions as Array<{ type: string }>).every((t) => t.type === "membership"),
     ).toBe(true);
+  });
+
+  it("routes inbound custom-domain email aliases from D1, rejects unknown/vacant addresses, and reports live Cloudflare/Resend setup status", async () => {
+    const admin = await signInAs("admin@thedemoclub.org");
+
+    // Create two officers + one loop-domain user
+    const u1 = await inject({
+      method: "POST",
+      url: "/api/v1/admin/members",
+      headers: { cookie: admin.cookie },
+      payload: {
+        email: "officer.one@gmail.com",
+        firstName: "Officer",
+        lastName: "One",
+        status: "active",
+      },
+    });
+    const u2 = await inject({
+      method: "POST",
+      url: "/api/v1/admin/members",
+      headers: { cookie: admin.cookie },
+      payload: {
+        email: "officer.two@gmail.com",
+        firstName: "Officer",
+        lastName: "Two",
+        status: "active",
+      },
+    });
+    const loopUser = await inject({
+      method: "POST",
+      url: "/api/v1/admin/members",
+      headers: { cookie: admin.cookie },
+      payload: {
+        email: "loopback@thedemoclub.local",
+        firstName: "Loop",
+        lastName: "Back",
+        status: "active",
+      },
+    });
+
+    const boardAliasRes = await inject({
+      method: "POST",
+      url: "/api/v1/admin/roles",
+      headers: { cookie: admin.cookie },
+      payload: {
+        slug: "board-routing",
+        title: "Board Group",
+        isPublic: false,
+        showInContact: true,
+        userIds: [u1.json().userId, u2.json().userId, loopUser.json().userId],
+      },
+    });
+    expect(boardAliasRes.statusCode).toBe(201);
+
+    const vacantAliasRes = await inject({
+      method: "POST",
+      url: "/api/v1/admin/roles",
+      headers: { cookie: admin.cookie },
+      payload: {
+        slug: "vacant-alias",
+        title: "Vacant Alias",
+        isPublic: false,
+        showInContact: false,
+      },
+    });
+    expect(vacantAliasRes.statusCode).toBe(201);
+
+    // 1. Multi-member group alias forwards to both personal emails and skips loop domain
+    const forwarded: string[] = [];
+    let rejectedReason: string | null = null;
+    const res1 = await handleInboundEmail({
+      db: testDb,
+      config: testConfig,
+      message: {
+        from: "athlete@example.com",
+        to: '"Club Board" <board-routing+sponsor@thedemoclub.local>',
+        async forward(rcptTo) {
+          forwarded.push(rcptTo);
+        },
+        setReject(reason) {
+          rejectedReason = reason;
+        },
+      },
+    });
+    expect(res1.action).toBe("forwarded");
+    expect(res1.alias).toBe("board-routing");
+    expect(forwarded.sort()).toEqual(["officer.one@gmail.com", "officer.two@gmail.com"]);
+    expect(rejectedReason).toBeNull();
+
+    // 2. Per-recipient failure isolation (1 unverified fails, other still succeeds)
+    const partialForwarded: string[] = [];
+    const resPartial = await handleInboundEmail({
+      db: testDb,
+      config: testConfig,
+      message: {
+        from: "athlete@example.com",
+        to: "board-routing@thedemoclub.local",
+        async forward(rcptTo) {
+          if (rcptTo === "officer.one@gmail.com") throw new Error("Destination address not verified");
+          partialForwarded.push(rcptTo);
+        },
+        setReject(reason) {
+          rejectedReason = reason;
+        },
+      },
+    });
+    expect(resPartial.action).toBe("forwarded");
+    expect(partialForwarded).toEqual(["officer.two@gmail.com"]);
+    expect(resPartial.failed).toHaveLength(1);
+    expect(rejectedReason).toBeNull();
+
+    // 3. Unknown and vacant addresses are rejected by default
+    let unknownReject: string | null = null;
+    const resUnknown = await handleInboundEmail({
+      db: testDb,
+      config: testConfig,
+      message: {
+        from: "spammer@example.com",
+        to: "doesnotexist@thedemoclub.local",
+        async forward() {},
+        setReject(reason) {
+          unknownReject = reason;
+        },
+      },
+    });
+    expect(resUnknown.action).toBe("rejected");
+    expect(unknownReject).toBe("Address not found");
+
+    let vacantReject: string | null = null;
+    const resVacant = await handleInboundEmail({
+      db: testDb,
+      config: testConfig,
+      message: {
+        from: "athlete@example.com",
+        to: "vacant-alias@thedemoclub.local",
+        async forward() {},
+        setReject(reason) {
+          vacantReject = reason;
+        },
+      },
+    });
+    expect(resVacant.action).toBe("rejected");
+    expect(vacantReject).toBe("Address not found");
+
+    // 4. REST status endpoint + mocked Cloudflare & Resend live setup status check
+    const statusRes = await inject({
+      method: "GET",
+      url: "/api/v1/admin/email-routing/status",
+      headers: { cookie: admin.cookie },
+    });
+    expect(statusRes.statusCode).toBe(200);
+    expect(statusRes.json().clubDomain).toBe(testConfig.CLUB_DOMAIN);
+    expect(statusRes.json().cloudflare.configured).toBe(false);
+
+    const mockFetch = (async (url: string | URL, init?: RequestInit) => {
+      const u = String(url);
+      if (u.includes("api.resend.com/domains")) {
+        return new Response(
+          JSON.stringify({ data: [{ name: "svtriclub.org", status: "verified" }] }),
+          { status: 200 },
+        );
+      }
+      if (u.includes("/zones?name=")) {
+        return new Response(
+          JSON.stringify({ success: true, result: [{ id: "zone-123", name: "svtriclub.org" }] }),
+          { status: 200 },
+        );
+      }
+      if (u.endsWith("/email/routing")) {
+        return new Response(
+          JSON.stringify({ success: true, result: { enabled: true, status: "ready" } }),
+          { status: 200 },
+        );
+      }
+      if (u.endsWith("/rules/catch_all")) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            result: { enabled: true, actions: [{ type: "worker", value: ["svtc-clubroster"] }] },
+          }),
+          { status: 200 },
+        );
+      }
+      if (u.includes("/email/routing/addresses") && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({ success: true, result: { email: "new@gmail.com", verified: null } }),
+          { status: 200 },
+        );
+      }
+      if (u.includes("/email/routing/addresses")) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            result: [
+              { email: "officer.one@gmail.com", verified: "2026-01-01T00:00:00Z" },
+              { email: "officer.two@gmail.com", verified: null },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("{}", { status: 404 });
+    }) as typeof fetch;
+
+    const liveStatus = await getEmailRoutingSetupStatus({
+      config: {
+        ...testConfig,
+        CLUB_DOMAIN: "https://www.svtriclub.org/",
+        EMAIL_PROVIDER: "resend",
+        EMAIL_FROM: "SVTC <noreply@svtriclub.org>",
+        RESEND_API_KEY: "re_test_123",
+        CF_ACCOUNT_ID: "acct-123",
+        CF_API_TOKEN: "cf-tok-123",
+      },
+      assignedEmails: ["officer.one@gmail.com", "officer.two@gmail.com", "new@gmail.com"],
+      fetchImpl: mockFetch,
+    });
+    expect(liveStatus.clubDomain).toBe("svtriclub.org");
+    expect(liveStatus.outbound.resendDomainStatus).toBe("verified");
+    expect(liveStatus.cloudflare.routingEnabled).toBe(true);
+    expect(liveStatus.cloudflare.catchAllEnabled).toBe(true);
+    expect(liveStatus.cloudflare.catchAllWorker).toBe("svtc-clubroster");
+    expect(liveStatus.cloudflare.destinations).toEqual({
+      "officer.one@gmail.com": "verified",
+      "officer.two@gmail.com": "pending",
+      "new@gmail.com": "unverified",
+    });
+
+    const verifyTrigger = await sendCloudflareDestinationVerification({
+      config: {
+        ...testConfig,
+        CF_ACCOUNT_ID: "acct-123",
+        CF_API_TOKEN: "cf-tok-123",
+      },
+      email: "new@gmail.com",
+      fetchImpl: mockFetch,
+    });
+    expect(verifyTrigger).toEqual({ ok: true, status: "pending" });
+
+    // Clean up aliases
+    await inject({ method: "DELETE", url: `/api/v1/admin/roles/${boardAliasRes.json().role.id}`, headers: { cookie: admin.cookie } });
+    await inject({ method: "DELETE", url: `/api/v1/admin/roles/${vacantAliasRes.json().role.id}`, headers: { cookie: admin.cookie } });
   });
 });

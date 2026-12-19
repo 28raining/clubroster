@@ -1274,6 +1274,25 @@ export function buildOpenApiSpec(config: AppConfig, version = "0.3.1") {
           responses: { "200": jsonResponse("Usage and quota metrics", { type: "object", additionalProperties: true }), ...standardErrorResponses(true) },
         },
       },
+      "/api/v1/admin/email-routing/status": {
+        get: {
+          tags: ["admin"],
+          summary:
+            "Live setup status for outbound email (Resend/Cloudflare) and Cloudflare Email Routing (enabled, catch-all Worker rule, and per-member destination verification) (admin)",
+          security: AUTH_SECURITY,
+          responses: { "200": jsonResponse("Email routing setup status", { type: "object", additionalProperties: true }), ...standardErrorResponses(true) },
+        },
+      },
+      "/api/v1/admin/email-routing/verify-destination": {
+        post: {
+          tags: ["admin"],
+          summary:
+            "Trigger Cloudflare's one-time destination address verification email for a member (requires CF_API_TOKEN with Email Routing Addresses:Edit) (admin)",
+          security: AUTH_SECURITY,
+          requestBody: jsonBody({ type: "object", properties: { email: { type: "string", format: "email" } }, required: ["email"] }),
+          responses: { "200": jsonResponse("Verification triggered", { type: "object", additionalProperties: true }), ...standardErrorResponses(true) },
+        },
+      },
       "/api/v1/comms/lists": {
         get: {
           tags: ["comms"],
