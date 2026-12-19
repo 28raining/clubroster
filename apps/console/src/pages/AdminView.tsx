@@ -3167,7 +3167,7 @@ export function AdminView() {
                               className="btn btn-outline"
                               style={{ padding: "5px 10px", fontSize: 12 }}
                             >
-                              Create Cloudflare API Token &nearr;
+                              Create Cloudflare API Token ↗
                             </a>
                             <a
                               href="https://dash.cloudflare.com/?to=/:account/workers-and-pages"
@@ -3176,7 +3176,7 @@ export function AdminView() {
                               className="btn btn-outline"
                               style={{ padding: "5px 10px", fontSize: 12 }}
                             >
-                              Add Worker Secrets in Cloudflare &nearr;
+                              Add Worker Secrets in Cloudflare ↗
                             </a>
                           </>
                         )}
@@ -3189,7 +3189,7 @@ export function AdminView() {
                               className="btn btn-outline"
                               style={{ padding: "5px 10px", fontSize: 12 }}
                             >
-                              Get Resend API Key &nearr;
+                              Get Resend API Key ↗
                             </a>
                           )}
                       </div>
@@ -3223,7 +3223,7 @@ export function AdminView() {
                       <strong>Verify assigned officers in 1 click:</strong> Assign members to an alias below and click <strong>Send Verify</strong> next to any <strong>Unverified</strong> badge. Once they click the confirmation link in their inbox, their badge turns <strong>Verified</strong>.
                     </li>
                     <li>
-                      <strong>Optional &mdash; Reply as <code>president@{clubDomain}</code> from Gmail (Resend):</strong> In Gmail &rarr; Settings &rarr; Accounts &rarr; <strong>Send mail as</strong> &rarr; SMTP <code>smtp.resend.com</code>, Port <code>465</code> (SSL), Username <code>resend</code>, Password = your Resend API key.
+                      <strong>Optional &mdash; Reply as <code>president@{clubDomain}</code> from Gmail (Resend SMTP):</strong> By default, replying to a forwarded email sends from the officer&rsquo;s personal inbox. To reply <em>as</em> <code>president@{clubDomain}</code>, configure Gmail &rarr; Settings &rarr; Accounts &rarr; <strong>Send mail as</strong> with SMTP <code>smtp.resend.com</code>, Port <code>465</code> (SSL), Username <code>resend</code>, Password = your Resend API key (Cloudflare Email Sending does not provide an SMTP server).
                     </li>
                   </ol>
                 </details>
