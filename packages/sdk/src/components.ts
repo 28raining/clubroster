@@ -144,11 +144,26 @@ const BASE_STYLES = `
   }
   .cr-dropdown { position: relative; display: inline-block; }
   .cr-dropdown-menu {
-    position: absolute; right: 0; top: calc(100% + 6px); z-index: 50;
-    min-width: 280px; background: #fff; color: #0f172a;
+    position: absolute; left: 0; top: calc(100% + 6px); z-index: 50;
+    width: min(300px, calc(100vw - 24px)); max-width: calc(100vw - 24px);
+    box-sizing: border-box; background: #fff; color: #0f172a;
     border: 1px solid var(--cr-border, #e2e8f0); border-radius: 12px;
     box-shadow: 0 12px 32px rgba(15,23,42,0.12); padding: 14px;
     display: grid; gap: 10px;
+  }
+  @media (max-width: 640px) {
+    .cr-dropdown-menu {
+      position: fixed;
+      left: 12px;
+      right: 12px;
+      top: auto;
+      bottom: 16px;
+      width: auto;
+      max-width: none;
+      max-height: 80vh;
+      overflow-y: auto;
+      z-index: 9999;
+    }
   }
 `;
 
@@ -1075,7 +1090,6 @@ class CrCalendarElement extends HTMLElement {
   private auth: { authenticated: boolean; user: ClubUser | null } = { authenticated: false, user: null };
   private allEvents: ClubEvent[] = [];
   private eventsHidden = false;
-  private calMenuOpen = false;
   private calScope: "all" | "registered" = "all";
   private calSubInfo: { allEventsUrl: string; myEventsUrl: string } | null = null;
   private hasLoaded = false;
@@ -1201,80 +1215,130 @@ class CrCalendarElement extends HTMLElement {
     }
   }
 
-  private renderAddToCalendarMenu() {
-    const menuEl = this.querySelector<HTMLElement>("[data-cal-menu]");
-    if (!menuEl) return;
-    if (!this.calMenuOpen) {
-      menuEl.style.display = "none";
-      return;
-    }
-    menuEl.style.display = "grid";
+  private openAddToCalendarModal() {
+    injectGlobalStylesOnce();
+    const existing = document.getElementById("cr-add-cal-modal");
+    if (existing) existing.remove();
 
-    if (!this.auth.authenticated) {
-      menuEl.innerHTML = `
-        <div style="font-weight:700;font-size:14px;">Subscribe to Club Calendar</div>
-        <div class="cr-muted" style="font-size:13px;">Sign in to get your personal Apple &amp; Google Calendar subscription link.</div>
-        <button type="button" class="cr-btn" style="padding:7px 12px;font-size:13px;" data-cal-signin>Member Sign In</button>
-      `;
-      menuEl.querySelector("[data-cal-signin]")?.addEventListener("click", () => {
-        this.calMenuOpen = false;
-        this.renderAddToCalendarMenu();
-        openLoginModal();
-      });
-      return;
-    }
+    const backdrop = document.createElement("div");
+    backdrop.id = "cr-add-cal-modal";
+    backdrop.className = "cr-modal-backdrop";
 
-    if (!this.calSubInfo) {
-      menuEl.innerHTML = `<div class="cr-muted" style="font-size:13px;">Generating your personal calendar link...</div>`;
-      defaultClient
-        .getCalendarSubscription()
-        .then((info) => {
-          this.calSubInfo = info;
-          this.renderAddToCalendarMenu();
-        })
-        .catch((err) => {
-          menuEl.innerHTML = `<div class="cr-alert cr-alert-error">${escapeHtml((err as Error).message)}</div>`;
+    const closeModal = () => {
+      document.removeEventListener("keydown", onKeyDown);
+      backdrop.remove();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") closeModal();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    backdrop.addEventListener("click", (e) => {
+      if (e.target === backdrop) closeModal();
+    });
+
+    const render = () => {
+      if (!this.auth.authenticated) {
+        backdrop.innerHTML = `
+          <div class="cr-modal" role="dialog" aria-modal="true" aria-label="Subscribe to Club Calendar" style="display:grid;gap:12px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
+              <h3 style="margin:0;font-size:18px;">Subscribe to Club Calendar</h3>
+              <button type="button" data-close aria-label="Close" style="background:none;border:none;font-size:22px;line-height:1;cursor:pointer;color:#64748b;">&times;</button>
+            </div>
+            <div class="cr-muted" style="font-size:14px;">Sign in to get your personal Apple &amp; Google Calendar subscription link.</div>
+            <div style="display:flex;gap:8px;justify-content:flex-end;">
+              <button type="button" class="cr-btn cr-btn-outline" data-close>Cancel</button>
+              <button type="button" class="cr-btn" data-cal-signin>Member Sign In</button>
+            </div>
+          </div>
+        `;
+        backdrop.querySelectorAll("[data-close]").forEach((b) => b.addEventListener("click", closeModal));
+        backdrop.querySelector("[data-cal-signin]")?.addEventListener("click", () => {
+          closeModal();
+          openLoginModal();
         });
-      return;
-    }
-
-    const feedUrl = this.calScope === "registered" ? this.calSubInfo.myEventsUrl : this.calSubInfo.allEventsUrl;
-    const webcalUrl = feedUrl.replace(/^https?:\/\//i, "webcal://");
-    const googleUrl = `https://calendar.google.com/calendar/r?cid=${encodeURIComponent(webcalUrl)}`;
-
-    menuEl.innerHTML = `
-      <div style="font-weight:700;font-size:14px;">Add to Your Calendar</div>
-      <div class="cr-toggle-group" style="width:100%;">
-        <button type="button" data-cal-scope="all" class="cr-toggle-btn ${this.calScope === "all" ? "active" : ""}" style="flex:1;font-size:12px;">All Club Events</button>
-        <button type="button" data-cal-scope="registered" class="cr-toggle-btn ${this.calScope === "registered" ? "active" : ""}" style="flex:1;font-size:12px;">My Registered</button>
-      </div>
-      <div style="display:grid;gap:6px;">
-        <a href="${escapeHtml(webcalUrl)}" class="cr-btn cr-btn-outline" style="padding:7px 12px;font-size:13px;justify-content:flex-start;">Apple Calendar / Outlook</a>
-        <a href="${escapeHtml(googleUrl)}" target="_blank" rel="noopener noreferrer" class="cr-btn cr-btn-outline" style="padding:7px 12px;font-size:13px;justify-content:flex-start;">Google Calendar</a>
-        <button type="button" class="cr-btn cr-btn-outline" data-cal-copy style="padding:7px 12px;font-size:13px;justify-content:flex-start;">Copy Feed URL</button>
-      </div>
-      <div class="cr-muted" style="font-size:11px;line-height:1.4;">Personal link — updates automatically as sessions change.</div>
-    `;
-
-    menuEl.querySelectorAll<HTMLButtonElement>("[data-cal-scope]").forEach((b) => {
-      b.addEventListener("click", () => {
-        this.calScope = b.dataset.calScope === "registered" ? "registered" : "all";
-        this.renderAddToCalendarMenu();
-      });
-    });
-
-    menuEl.querySelector<HTMLButtonElement>("[data-cal-copy]")?.addEventListener("click", async (e) => {
-      const btn = e.currentTarget as HTMLButtonElement;
-      try {
-        await navigator.clipboard.writeText(feedUrl);
-        btn.textContent = "Copied!";
-        setTimeout(() => {
-          btn.textContent = "Copy Feed URL";
-        }, 1800);
-      } catch {
-        window.prompt("Copy calendar feed URL:", feedUrl);
+        return;
       }
-    });
+
+      if (!this.calSubInfo) {
+        backdrop.innerHTML = `
+          <div class="cr-modal" role="dialog" aria-modal="true" aria-label="Add to Your Calendar" style="display:grid;gap:12px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
+              <h3 style="margin:0;font-size:18px;">Add to Your Calendar</h3>
+              <button type="button" data-close aria-label="Close" style="background:none;border:none;font-size:22px;line-height:1;cursor:pointer;color:#64748b;">&times;</button>
+            </div>
+            <div class="cr-muted" style="font-size:14px;">Generating your personal calendar link...</div>
+          </div>
+        `;
+        backdrop.querySelectorAll("[data-close]").forEach((b) => b.addEventListener("click", closeModal));
+        defaultClient
+          .getCalendarSubscription()
+          .then((info) => {
+            this.calSubInfo = info;
+            if (backdrop.isConnected) render();
+          })
+          .catch((err) => {
+            if (!backdrop.isConnected) return;
+            backdrop.innerHTML = `
+              <div class="cr-modal" role="dialog" aria-modal="true" style="display:grid;gap:12px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
+                  <h3 style="margin:0;font-size:18px;">Add to Your Calendar</h3>
+                  <button type="button" data-close aria-label="Close" style="background:none;border:none;font-size:22px;line-height:1;cursor:pointer;color:#64748b;">&times;</button>
+                </div>
+                <div class="cr-alert cr-alert-error" style="margin:0;">${escapeHtml((err as Error).message)}</div>
+              </div>
+            `;
+            backdrop.querySelectorAll("[data-close]").forEach((b) => b.addEventListener("click", closeModal));
+          });
+        return;
+      }
+
+      const feedUrl = this.calScope === "registered" ? this.calSubInfo.myEventsUrl : this.calSubInfo.allEventsUrl;
+      const webcalUrl = feedUrl.replace(/^https?:\/\//i, "webcal://");
+      const googleUrl = `https://calendar.google.com/calendar/r?cid=${encodeURIComponent(webcalUrl)}`;
+
+      backdrop.innerHTML = `
+        <div class="cr-modal" role="dialog" aria-modal="true" aria-label="Add to Your Calendar" style="display:grid;gap:14px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
+            <h3 style="margin:0;font-size:18px;">Add to Your Calendar</h3>
+            <button type="button" data-close aria-label="Close" style="background:none;border:none;font-size:22px;line-height:1;cursor:pointer;color:#64748b;">&times;</button>
+          </div>
+          <div class="cr-toggle-group" style="width:100%;">
+            <button type="button" data-cal-scope="all" class="cr-toggle-btn ${this.calScope === "all" ? "active" : ""}" style="flex:1;font-size:13px;">All Club Events</button>
+            <button type="button" data-cal-scope="registered" class="cr-toggle-btn ${this.calScope === "registered" ? "active" : ""}" style="flex:1;font-size:13px;">My Registered</button>
+          </div>
+          <div style="display:grid;gap:8px;">
+            <a href="${escapeHtml(webcalUrl)}" class="cr-btn cr-btn-outline" style="padding:10px 14px;font-size:14px;justify-content:flex-start;">Apple Calendar / Outlook</a>
+            <a href="${escapeHtml(googleUrl)}" target="_blank" rel="noopener noreferrer" class="cr-btn cr-btn-outline" style="padding:10px 14px;font-size:14px;justify-content:flex-start;">Google Calendar</a>
+            <button type="button" class="cr-btn cr-btn-outline" data-cal-copy style="padding:10px 14px;font-size:14px;justify-content:flex-start;">Copy Feed URL</button>
+          </div>
+          <div class="cr-muted" style="font-size:12px;line-height:1.45;">Personal subscription link &mdash; updates automatically as sessions change.</div>
+        </div>
+      `;
+
+      backdrop.querySelectorAll("[data-close]").forEach((b) => b.addEventListener("click", closeModal));
+      backdrop.querySelectorAll<HTMLButtonElement>("[data-cal-scope]").forEach((b) => {
+        b.addEventListener("click", () => {
+          this.calScope = b.dataset.calScope === "registered" ? "registered" : "all";
+          render();
+        });
+      });
+
+      backdrop.querySelector<HTMLButtonElement>("[data-cal-copy]")?.addEventListener("click", async (e) => {
+        const btn = e.currentTarget as HTMLButtonElement;
+        try {
+          await navigator.clipboard.writeText(feedUrl);
+          btn.textContent = "Copied!";
+          setTimeout(() => {
+            if (btn.isConnected) btn.textContent = "Copy Feed URL";
+          }, 1800);
+        } catch {
+          window.prompt("Copy calendar feed URL:", feedUrl);
+        }
+      });
+    };
+
+    render();
+    document.body.appendChild(backdrop);
   }
 
   private ensureShell(showFilters: boolean) {
@@ -1304,10 +1368,7 @@ class CrCalendarElement extends HTMLElement {
             <button type="button" data-scope="all" class="cr-toggle-btn active">All Events</button>
             <button type="button" data-scope="mine" class="cr-toggle-btn">My Registered</button>
           </div>
-          <div class="cr-dropdown">
-            <button type="button" class="cr-btn cr-btn-outline" data-cal-toggle style="padding:6px 12px;font-size:13px;">Add to Calendar &#9662;</button>
-            <div class="cr-dropdown-menu" data-cal-menu style="display:none;"></div>
-          </div>
+          <button type="button" class="cr-btn cr-btn-outline" data-cal-toggle style="padding:6px 12px;font-size:13px;">Add to Calendar</button>
         </div>
       </div>
     `
@@ -1342,8 +1403,7 @@ class CrCalendarElement extends HTMLElement {
     });
 
     this.querySelector<HTMLButtonElement>("[data-cal-toggle]")?.addEventListener("click", () => {
-      this.calMenuOpen = !this.calMenuOpen;
-      this.renderAddToCalendarMenu();
+      this.openAddToCalendarModal();
     });
 
     this.shellMounted = true;

@@ -300,6 +300,8 @@ th { font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: 
   top: calc(100% + 4px);
   left: 0;
   right: 0;
+  max-width: calc(100vw - 24px);
+  box-sizing: border-box;
   background: #fff;
   border: 1px solid #cbd5e1;
   border-radius: 10px;
