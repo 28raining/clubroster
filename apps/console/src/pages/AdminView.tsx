@@ -3024,7 +3024,7 @@ export function AdminView() {
                   <div>
                     <h3 style={{ margin: 0 }}>Custom Domain Email Setup (@{clubDomain})</h3>
                     <div className="muted" style={{ fontSize: 13, marginTop: 2 }}>
-                      ClubRoster is your single source of truth for custom addresses like <code>president@{clubDomain}</code> and <code>board@{clubDomain}</code>. Unmatched addresses are automatically rejected.
+                      Unmatched addresses are automatically rejected.
                     </div>
                   </div>
                   <button
@@ -3122,31 +3122,49 @@ export function AdminView() {
                     {emailRoutingStatus.cloudflare.error}
                   </div>
                 )}
-                {emailRoutingStatus && !emailRoutingStatus.cloudflare.configured && (
-                  <div className="muted" style={{ fontSize: 12, lineHeight: 1.55 }}>
-                    <strong>Want live setup &amp; member verification badges here?</strong> Set{" "}
-                    <code>CF_ACCOUNT_ID</code> and <code>CF_API_TOKEN</code> (with{" "}
-                    <strong>Zone:Read</strong>, <strong>Email Routing Rules:Read</strong>, and{" "}
-                    <strong>Email Routing Addresses:Edit</strong>) in your Worker secrets or GitHub Actions Secrets — the same token also powers <strong>Settings &rarr; Usage &amp; Quotas</strong>.
-                  </div>
-                )}
+                {emailRoutingStatus &&
+                  (!emailRoutingStatus.cloudflare.configured ||
+                    (emailRoutingStatus.outbound.provider === "resend" &&
+                      !emailRoutingStatus.outbound.resendConfigured)) && (
+                    <div className="alert-warn" style={{ fontSize: 13, lineHeight: 1.55 }}>
+                      <strong>Required setup secrets missing:</strong>{" "}
+                      Add{" "}
+                      {!emailRoutingStatus.cloudflare.configured && (
+                        <>
+                          <code>CF_ACCOUNT_ID</code> and <code>CF_API_TOKEN</code> (permissions:{" "}
+                          <strong>Zone:Read</strong>, <strong>Email Routing Rules:Read</strong>,{" "}
+                          <strong>Email Routing Addresses:Edit</strong>,{" "}
+                          <strong>Account Analytics:Read</strong>)
+                        </>
+                      )}
+                      {!emailRoutingStatus.cloudflare.configured &&
+                        emailRoutingStatus.outbound.provider === "resend" &&
+                        !emailRoutingStatus.outbound.resendConfigured &&
+                        " plus "}
+                      {emailRoutingStatus.outbound.provider === "resend" &&
+                        !emailRoutingStatus.outbound.resendConfigured && (
+                          <code>RESEND_API_KEY</code>
+                        )}{" "}
+                      to your Worker secrets (or GitHub Actions Secrets). Once set, ClubRoster automatically verifies domain routing, member emails, and Cloudflare usage here.
+                    </div>
+                  )}
 
                 <details style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: 10, padding: "10px 14px", fontSize: 13 }}>
                   <summary style={{ cursor: "pointer", fontWeight: 700, color: "#0f172a" }}>
-                    1-Time Setup Guide: Receiving &amp; Replying as @{clubDomain} ($0/mo)
+                    Setup Guide: Custom Email (@{clubDomain})
                   </summary>
                   <ol style={{ margin: "10px 0 4px", paddingLeft: 20, lineHeight: 1.65, color: "#334155" }}>
                     <li>
-                      <strong>Enable Cloudflare Email Routing (Free):</strong> In Cloudflare Dashboard &rarr; <code>{clubDomain}</code> &rarr; <strong>Email</strong> &rarr; <strong>Email Routing</strong>, click <strong>Enable</strong> (Cloudflare adds the MX records automatically). This works alongside both <strong>Resend</strong> (which sends via <code>send.{clubDomain}</code>) and <strong>Cloudflare Email Sending</strong> with zero DNS conflicts.
+                      <strong>Add required Worker secrets:</strong> Set <code>CF_ACCOUNT_ID</code>, <code>CF_API_TOKEN</code> (with <em>Zone:Read</em>, <em>Email Routing Rules:Read</em>, <em>Email Routing Addresses:Edit</em>, and <em>Account Analytics:Read</em>), and <code>RESEND_API_KEY</code> (if using Resend).
                     </li>
                     <li>
-                      <strong>Connect Catch-All to your ClubRoster Worker:</strong> Under <strong>Routing Rules</strong> &rarr; <strong>Catch-all address</strong>, click <strong>Edit</strong>, choose <strong>Send to a Worker</strong>, select your ClubRoster Worker, and toggle it <strong>Active</strong>. You never need to edit routing rules in Cloudflare again — ClubRoster&rsquo;s aliases below become your single source of truth, and unknown addresses are rejected automatically.
+                      <strong>Enable Cloudflare Email Routing (Free):</strong> In Cloudflare Dashboard &rarr; <code>{clubDomain}</code> &rarr; <strong>Email</strong> &rarr; <strong>Email Routing</strong>, click <strong>Enable</strong>, then edit <strong>Catch-all address</strong> &rarr; <strong>Send to a Worker</strong> &rarr; select your ClubRoster Worker and toggle it <strong>Active</strong>.
                     </li>
                     <li>
-                      <strong>Verify each officer&rsquo;s personal email once:</strong> Cloudflare requires each destination email (e.g. <code>jane@gmail.com</code>) to click a one-time confirmation link under <strong>Email Routing &rarr; Destination addresses</strong> (or click <strong>Verify</strong> next to their name below when <code>CF_API_TOKEN</code> is configured).
+                      <strong>Verify assigned officers in 1 click:</strong> Assign members to an alias below and click <strong>Send Verify</strong> next to any <strong>Unverified</strong> badge. Once they click the confirmation link in their inbox, their badge turns <strong>Verified</strong>.
                     </li>
                     <li>
-                      <strong>Optional — Reply as <code>president@{clubDomain}</code> from Gmail (Resend):</strong> In Gmail &rarr; Settings &rarr; Accounts &rarr; <strong>Send mail as</strong> &rarr; Add <code>president@{clubDomain}</code> &rarr; SMTP server <code>smtp.resend.com</code>, Port <code>465</code> (SSL), Username <code>resend</code>, Password = a Resend sending API key.
+                      <strong>Optional &mdash; Reply as <code>president@{clubDomain}</code> from Gmail (Resend):</strong> In Gmail &rarr; Settings &rarr; Accounts &rarr; <strong>Send mail as</strong> &rarr; SMTP <code>smtp.resend.com</code>, Port <code>465</code> (SSL), Username <code>resend</code>, Password = your Resend API key.
                     </li>
                   </ol>
                 </details>
@@ -3356,6 +3374,15 @@ export function AdminView() {
                                       </button>
                                     )}
                                   </>
+                                )}
+                                {!destChecked && (
+                                  <span
+                                    className="badge badge-slate"
+                                    style={{ fontSize: 10 }}
+                                    title="Add CF_ACCOUNT_ID and CF_API_TOKEN Worker secrets to check verification status"
+                                  >
+                                    Unchecked
+                                  </span>
                                 )}
                                 <button
                                   type="button"

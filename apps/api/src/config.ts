@@ -51,7 +51,12 @@ const EnvSchema = z.object({
 export type AppConfig = z.infer<typeof EnvSchema>;
 
 export function loadConfig(env?: Record<string, unknown>): AppConfig {
-  const source =
+  const raw =
     env ?? (typeof process !== "undefined" && process.env ? (process.env as Record<string, unknown>) : {});
+  const source: Record<string, unknown> = {
+    ...raw,
+    CF_ACCOUNT_ID: raw.CF_ACCOUNT_ID || raw.CLOUDFLARE_ACCOUNT_ID || undefined,
+    CF_API_TOKEN: raw.CF_API_TOKEN || raw.CLOUDFLARE_API_TOKEN || undefined,
+  };
   return EnvSchema.parse(source);
 }

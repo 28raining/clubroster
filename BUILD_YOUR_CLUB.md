@@ -141,9 +141,11 @@ Verify the full flow before deploying:
    - Set `CLUB_NAME`, `CLUB_SHORT_NAME`, `CLUB_DOMAIN`, `EMAIL_FROM`, `EMAIL_REPLY_TO`, `EMAIL_PROVIDER: "resend"` (or `"cloudflare"` if using Workers Paid $5/mo), `DEMO_MODE: "false"`, `AUTO_SEED: "false"`.
 3. **Store production secrets (recommended: GitHub Actions Secrets synced via `wrangler secret bulk`):**
    ```bash
+   npx wrangler secret put CF_ACCOUNT_ID
+   npx wrangler secret put CF_API_TOKEN     # Zone:Read, Email Routing Rules:Read, Email Routing Addresses:Edit, Account Analytics:Read
    npx wrangler secret put SESSION_SECRET
    npx wrangler secret put JWT_SECRET
-   npx wrangler secret put RESEND_API_KEY
+   npx wrangler secret put RESEND_API_KEY   # Required when EMAIL_PROVIDER="resend"
    # Optional until ready for Stripe Test/Live Mode:
    npx wrangler secret put STRIPE_SECRET_KEY
    npx wrangler secret put STRIPE_WEBHOOK_SECRET

@@ -48,10 +48,12 @@ npx wrangler whoami
 npx wrangler d1 create myclub-db --update-config=false
 
 # 3. Store production secrets (recommended: keep them in GitHub Actions Secrets!)
-# Add CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, SESSION_SECRET, JWT_SECRET,
-# RESEND_API_KEY, STRIPE_SECRET_KEY, and STRIPE_WEBHOOK_SECRET in your club repo's
-# Settings → Secrets and variables → Actions — the scaffolded deploy.yml syncs them
-# automatically via `wrangler secret bulk` on every deploy.
+# Add CLOUDFLARE_API_TOKEN (with Workers, D1, Zone:Read, Email Routing Rules:Read,
+# Email Routing Addresses:Edit, Account Analytics:Read), CLOUDFLARE_ACCOUNT_ID,
+# SESSION_SECRET, JWT_SECRET, RESEND_API_KEY (for Resend), STRIPE_SECRET_KEY,
+# and STRIPE_WEBHOOK_SECRET in your club repo's Settings → Secrets and variables → Actions.
+# The scaffolded deploy.yml syncs them automatically (including CF_ACCOUNT_ID & CF_API_TOKEN)
+# via `wrangler secret bulk` on every deploy.
 # (Or push them manually from your laptop with `npx wrangler secret put <NAME>`.)
 
 # 4. Safely bundle site/ + SDK + Console, apply D1 migrations, and deploy!
@@ -104,10 +106,10 @@ npx clubroster deploy
 3. During initial beta testing (before your sending key or domain is ready), you can leave `"ENABLE_DEV_INBOX": "true"` in `wrangler.jsonc` — ClubRoster persists every email to `/dev-inbox` before external delivery and falls back gracefully with a clickable `/dev-inbox` link in the login modal if external sending isn't active yet. Flip `"ENABLE_DEV_INBOX": "false"` before going live.
 4. **Custom Domain Email Aliases (`president@yourclub.org`, `board@yourclub.org`) — Free on Cloudflare Email Routing:**
    - Works alongside **both** Resend (which uses `send.yourclub.org`) and Cloudflare Email Sending with zero MX conflicts.
-   - In Cloudflare Dashboard → your domain → **Email → Email Routing**, click **Enable**, then edit the **Catch-all address** rule → **Send to a Worker** → select your ClubRoster Worker and toggle **Active**.
-   - Manage all aliases and member assignments directly in `/admin → Club Emails → Email Aliases` (single source of truth; unmatched addresses are rejected with `550 Address not found`).
-   - Add each officer's personal email once under Cloudflare **Destination addresses** so they click the verification link (if `CF_ACCOUNT_ID` and `CF_API_TOKEN` are set with `Zone:Zone:Read`, `Zone:Email Routing Rules:Read`, and `Account:Email Routing Addresses:Edit`, `/admin` displays live setup status, per-member Verified/Unverified badges, and a 1-click **Send Verify** button).
-   - *(Optional — Reply as `president@yourclub.org` from Gmail with Resend)*: Officers can add `president@yourclub.org` in Gmail → Settings → Accounts → **Send mail as** using `smtp.resend.com` (port `465`, SSL, username `resend`, password = Resend sending API key).
+   - Make sure `CF_ACCOUNT_ID` and `CF_API_TOKEN` are set (synced automatically from `CLOUDFLARE_ACCOUNT_ID` / `CLOUDFLARE_API_TOKEN` in the scaffolded GitHub Action; grant `Zone:Read`, `Email Routing Rules:Read`, `Email Routing Addresses:Edit`, and `Account Analytics:Read`).
+   - In Cloudflare Dashboard → your domain → **Email → Email Routing**, click **Enable**, then edit **Catch-all address** → **Send to a Worker** → select your ClubRoster Worker and toggle **Active**.
+   - Manage aliases and verify officers in 1 click inside `/admin → Club Emails → Email Aliases` (click **Send Verify** next to any **Unverified** member; unmatched addresses are rejected with `550 Address not found`).
+   - *(Optional — Reply as `president@yourclub.org` from Gmail with Resend)*: Officers can add `president@yourclub.org` in Gmail → Settings → Accounts → **Send mail as** using `smtp.resend.com` (port `465`, SSL, username `resend`, password = Resend API key).
 
 ---
 
