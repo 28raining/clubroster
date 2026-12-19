@@ -3968,7 +3968,7 @@ export function AdminView() {
               </div>
 
               <div className="card grid">
-                <h3 style={{ margin: 0 }}>Cloudflare Account Headroom (Optional)</h3>
+                <h3 style={{ margin: 0 }}>Cloudflare Account Headroom</h3>
                 {usage?.cloudflare.configured ? (
                   usage.cloudflare.error ? (
                     <div className="alert-warn">{usage.cloudflare.error}</div>
@@ -3996,8 +3996,15 @@ export function AdminView() {
                   )
                 ) : (
                   <div className="muted" style={{ fontSize: 13, lineHeight: 1.55 }}>
-                    To see live Cloudflare Workers request counts and D1 read/write usage right here, set optional read-only{" "}
-                    <code>CF_ACCOUNT_ID</code> and <code>CF_API_TOKEN</code> (with <strong>Account Analytics:Read</strong> permission) in your Worker secrets or GitHub Actions Secrets.
+                    Add <code>CF_ACCOUNT_ID</code> and your single{" "}
+                    <a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener noreferrer" style={{ color: "#0284c7", fontWeight: 600 }}>
+                      Cloudflare API Token
+                    </a>{" "}
+                    (<code>CF_API_TOKEN</code>, with <strong>Account Analytics:Read</strong>) in your{" "}
+                    <a href="https://dash.cloudflare.com/?to=/:account/workers-and-pages" target="_blank" rel="noopener noreferrer" style={{ color: "#0284c7", fontWeight: 600 }}>
+                      Worker secrets
+                    </a>{" "}
+                    or GitHub Actions Secrets to see live Workers requests and D1 read/write usage here.
                   </div>
                 )}
               </div>

@@ -139,10 +139,12 @@ Verify the full flow before deploying:
 2. **Start from `wrangler.club.example.jsonc`** (never reuse the demo `wrangler.jsonc`'s `database_id` or midnight reset cron!):
    - Set `"name": "<short>-clubroster"`, `"database_name": "<short>-db"`, `"database_id": "<returned-id>"`, and keep `"binding": "DB"`.
    - Set `CLUB_NAME`, `CLUB_SHORT_NAME`, `CLUB_DOMAIN`, `EMAIL_FROM`, `EMAIL_REPLY_TO`, `EMAIL_PROVIDER: "resend"` (or `"cloudflare"` if using Workers Paid $5/mo), `DEMO_MODE: "false"`, `AUTO_SEED: "false"`.
-3. **Store production secrets (recommended: GitHub Actions Secrets synced via `wrangler secret bulk`):**
+3. **Create ONE Cloudflare API Token & store production secrets (recommended: GitHub Actions Secrets synced via `wrangler secret bulk`):**
+   - At `https://dash.cloudflare.com/profile/api-tokens`, create **one** token with: `Workers Scripts:Edit`, `D1:Edit`, `Account Analytics:Read`, `Email Routing Addresses:Edit`, `Zone:Read`, and `Email Routing Rules:Read`.
+   - Save it once as `CLOUDFLARE_API_TOKEN` (+ `CLOUDFLARE_ACCOUNT_ID`) in GitHub Actions Secrets — the scaffolded `deploy.yml` automatically syncs it to your Worker as `CF_API_TOKEN` / `CF_ACCOUNT_ID` alongside your other secrets:
    ```bash
-   npx wrangler secret put CF_ACCOUNT_ID
-   npx wrangler secret put CF_API_TOKEN     # Zone:Read, Email Routing Rules:Read, Email Routing Addresses:Edit, Account Analytics:Read
+   npx wrangler secret put CF_ACCOUNT_ID    # Same as CLOUDFLARE_ACCOUNT_ID
+   npx wrangler secret put CF_API_TOKEN     # Same single token as CLOUDFLARE_API_TOKEN
    npx wrangler secret put SESSION_SECRET
    npx wrangler secret put JWT_SECRET
    npx wrangler secret put RESEND_API_KEY   # Required when EMAIL_PROVIDER="resend"
@@ -157,14 +159,13 @@ Verify the full flow before deploying:
      npx wrangler d1 migrations apply <short>-db --remote -y -c wrangler.<short>.jsonc
      CLUB_SITE_DIR=../myclub-website/site WRANGLER_CONFIG=wrangler.<short>.jsonc pnpm deploy:cf
      ```
-5. **Bootstrap the club** (see `docs/SETUP_GUIDE.md` for copy-paste SQL): insert the first Board Admin user + active membership + waiver acceptance, then configure Membership Tiers, Mailing Lists, Waiver text, Calendar Categories, Contact Departments, and Recurring Workouts right inside `/admin`!
+5. **Bootstrap the club** (see `docs/SETUP_GUIDE.md` for copy-paste SQL): insert the first Board Admin user + active membership + waiver acceptance, then configure Membership Tiers, Mailing Lists, Email Aliases, Waiver text, Calendar Categories, Contact Departments, and Recurring Workouts right inside `/admin`!
 
 ---
 
 ## Step 5: Migrate Existing Members (Optional)
 
 If the club is moving from another platform and has a member CSV export:
-1. Sign in to `/admin → API Keys` and generate a temporary Admin API key (`cr_live_...`).
-2. Read the OpenAPI schema at `/api/openapi.json` — specifically `POST /api/v1/admin/members` (idempotent by `email`).
-3. Write a small Node or Python script to parse the CSV and `POST` each member (`email`, `firstName`, `lastName`, `status`, `expiresAt`, `role`, `customFields`, and **`waiverAcceptedAt`** so `/coach` shows waivers on file) with header `X-API-Key: cr_live_...`.
-4. Verify the roster in `/admin` and revoke the temporary API key.
+1. Connect your AI assistant to `https://<your-club-domain>/mcp` via **OAuth 2.1** (sign in with your Board Admin account — see `/admin → Settings → AI & MCP`), or obtain a Bearer JWT via `POST /api/v1/auth/magic-link` + `POST /api/v1/auth/verify-code` (`issueBearerToken: true`).
+2. Call `upsert_members` via MCP (or `POST /api/v1/admin/members/bulk`, up to 500 members per call — idempotent by `email`, accepts camelCase or snake_case columns, `status`, `expiresAt`, `memberTypeSlug`, `role`, `customFields`, and **`waiverAcceptedAt`** so `/coach` shows waivers on file).
+3. Verify the roster in `/admin → People`.

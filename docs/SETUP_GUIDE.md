@@ -34,10 +34,21 @@ myclub-website/
     └── contact.html
 ```
 
+#### Create ONE Cloudflare API Token (Powers Deploys, Email Aliases & Usage)
+
+Create a single Custom API Token at [dash.cloudflare.com/profile/api-tokens](https://dash.cloudflare.com/profile/api-tokens) with these permissions:
+- **Account → Workers Scripts: Edit** (deploy Worker & sync secrets)
+- **Account → D1: Edit** (create database & apply migrations)
+- **Account → Account Analytics: Read** (`/admin → Settings → Usage & Quotas`)
+- **Account → Email Routing Addresses: Edit** (live member verification badges & 1-click **Send Verify** in `/admin → Club Emails → Email Aliases`)
+- **Zone → Zone: Read** & **Zone → Email Routing Rules: Read** (live Email Routing & Catch-All status check)
+
+Save it once as `CLOUDFLARE_API_TOKEN` (along with `CLOUDFLARE_ACCOUNT_ID`) in your club repo's **GitHub Actions Secrets** — the scaffolded `.github/workflows/deploy.yml` automatically syncs it to your Worker as `CF_API_TOKEN` and `CF_ACCOUNT_ID` on every deploy, so you only ever manage **one** Cloudflare token.
+
 #### Provision D1 & Deploy (Wrangler v4 Safe Flags)
 
 > [!IMPORTANT]
-> Always pass `--update-config=false` to `wrangler d1 create` so Wrangler v4 does not overwrite `"binding": "DB"` with your database name (ClubRoster's Worker expects `env.DB`). Always pass `--yes` for non-interactive remote migrations/queries.
+> Always pass `--update-config=false` to `wrangler d1 create` so Wrangler v4 does not overwrite `"binding": "DB"` with your database name (ClubRoster's Worker expects `env.DB`). Always pass `-y` for non-interactive remote migrations.
 
 ```bash
 # 1. Authenticate Wrangler with your Cloudflare account
@@ -47,11 +58,10 @@ npx wrangler whoami
 # 2. Create your club's D1 database (copy the returned database_id into wrangler.jsonc)
 npx wrangler d1 create myclub-db --update-config=false
 
-# 3. Store production secrets (recommended: keep them in GitHub Actions Secrets!)
-# Add CLOUDFLARE_API_TOKEN (with Workers, D1, Zone:Read, Email Routing Rules:Read,
-# Email Routing Addresses:Edit, Account Analytics:Read), CLOUDFLARE_ACCOUNT_ID,
-# SESSION_SECRET, JWT_SECRET, RESEND_API_KEY (for Resend), STRIPE_SECRET_KEY,
-# and STRIPE_WEBHOOK_SECRET in your club repo's Settings → Secrets and variables → Actions.
+# 3. Store production secrets in GitHub Actions Secrets (Settings → Secrets and variables → Actions):
+# Required: CLOUDFLARE_API_TOKEN (the single token above), CLOUDFLARE_ACCOUNT_ID,
+#           SESSION_SECRET, JWT_SECRET, and RESEND_API_KEY (when EMAIL_PROVIDER="resend")
+# Optional (until Stripe is live): STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET
 # The scaffolded deploy.yml syncs them automatically (including CF_ACCOUNT_ID & CF_API_TOKEN)
 # via `wrangler secret bulk` on every deploy.
 # (Or push them manually from your laptop with `npx wrangler secret put <NAME>`.)
@@ -228,7 +238,7 @@ ClubRoster can post session workouts straight into your club's Slack channels us
 4. In ClubRoster `/admin → Settings → Slack Workout Posting`, paste the channel label and webhook URL, optionally select which event categories route to that channel (leave unchecked for a default fallback channel), and click **Send Test** to verify.
 5. *(Optional)* You can also set a default fallback webhook via the `SLACK_WEBHOOK_URL` environment variable or Cloudflare secret (`npx wrangler secret put SLACK_WEBHOOK_URL`).
 
-- **Optional Cloudflare Analytics in `/admin → Settings → Usage & Quotas`:** If you add `CF_ACCOUNT_ID` and a read-only `CF_API_TOKEN` (with `Account Analytics:Read`) to your Worker secrets or GitHub Actions Secrets, `/admin → Settings → Usage & Quotas` will also display live monthly Workers request counts and D1 read/write headroom alongside your email quota.
+- **Live Cloudflare Analytics in `/admin → Settings → Usage & Quotas`:** Powered automatically by the same single Cloudflare API token (`CF_ACCOUNT_ID` + `CF_API_TOKEN`, synced from `CLOUDFLARE_ACCOUNT_ID` / `CLOUDFLARE_API_TOKEN`), displaying monthly Workers request counts and D1 read/write headroom alongside your email quota.
 
 ---
 

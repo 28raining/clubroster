@@ -63,7 +63,7 @@ In **Settings**, your board can customize:
 
 ## 7. Payments, Usage & Quotas, and Backups
 - **Payments & Treasurer CSV Export:** The **Money** tab lists membership dues, paid session charges, and club donations processed through Stripe, with date-range and transaction-type filters, live Gross / Estimated Stripe Fee / Estimated Net summary totals, and a one-click **Export Accounting CSV** button for treasurer reconciliation. Refunds, receipts, and nonprofit billing settings are managed in your club's Stripe Dashboard.
-- **Usage & Quotas:** Under **Settings → Usage & Quotas**, track monthly emails sent (club announcements plus sign-in links/codes) against your club's configurable monthly warning threshold (default 3,000/month), view live database record counts, check if external email delivery recently fell back to `/dev-inbox`, and optionally view live Cloudflare Workers & D1 usage when `CF_ACCOUNT_ID` and a read-only `CF_API_TOKEN` are configured.
+- **Usage & Quotas:** Under **Settings → Usage & Quotas**, track monthly emails sent (club announcements plus sign-in links/codes) against your club's configurable monthly warning threshold (default 3,000/month), view live database record counts, check if external email delivery recently fell back to `/dev-inbox`, and view live Cloudflare Workers & D1 usage (powered by your club's single Cloudflare API token).
 - **Backups:** Your member database is backed up automatically (30-day point-in-time recovery on Cloudflare, or automated nightly encrypted backups when self-hosted), and you can download a fresh CSV export from `/admin` whenever you like.
 
 ## 8. Connecting AI Assistants & Migrating Members (Settings → AI & MCP — OAuth 2.1)
