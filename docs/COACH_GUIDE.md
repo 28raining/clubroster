@@ -3,7 +3,7 @@
 The **Coach Deck** (`/coach`) is a mobile-friendly roster built for coaches and workout leaders standing at the pool deck, track, or trailhead.
 
 ## 1. Opening the Coach Deck
-1. On your phone, go to `https://yourclub.org/coach` (or sign in on your club's website and tap **Coach Deck** in the top navigation bar).
+1. On your phone, go to `https://yourclub.org/coach` (or open **Coach Deck** from your Members Area profile or `/admin`).
 2. Sign in with your coach email using the magic link or 6-digit code — you'll stay signed in for **90 days**. *(Tip: tap **Add Passkey** in the top bar after signing in so you can use Face ID or Touch ID at the pool deck next time.)*
 3. Pick today's session (or switch to any upcoming workout from the session picker at the top).
 
@@ -12,8 +12,10 @@ Each athlete card shows:
 - **Membership badge:**
   - **Active Member** — dues are current
   - **Expired Member** — membership has lapsed (helpful reminder to renew after practice)
-  - **Walk-Up Guest** — non-member guest added on deck
-- **Waiver & payment status:** Whether a liability waiver is on file and whether a paid clinic has been paid or comped.
+  - **Guest of [Member Name]** — guest invited by a club member (free or paid)
+  - **Walk-Up Guest** — non-member guest who self-registered or was added on deck
+- **Waiver & payment status:** Whether a liability waiver is on file (including 1-click signed guest waivers) and whether a paid clinic or guest ticket has been paid, refunded, or comped.
+- **Canceled sessions:** If a session has been canceled in Admin, `/coach` displays a red **Session Canceled** banner and disables walk-up additions.
 
 ## 3. Checking Athletes In
 - When **Enable Coach Deck Check-In** is turned on in Board Admin Site Settings, tap an athlete's check-in button to mark them present (tap again to undo).
