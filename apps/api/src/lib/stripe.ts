@@ -25,11 +25,18 @@ export interface BillingProvider {
     email: string;
     eventTitle: string;
     priceCents: number;
+    lineItems?: Array<{ name: string; unitAmountCents: number; quantity: number }>;
     stripeCustomerId?: string | null;
     metadata: Record<string, string>;
     successUrl: string;
     cancelUrl: string;
   }): Promise<CheckoutSessionResult>;
+  createRefund(params: {
+    paymentIntentId?: string | null;
+    checkoutSessionId?: string | null;
+    amountCents?: number;
+    reason?: "requested_by_customer" | "duplicate" | "fraudulent";
+  }): Promise<{ refunded: boolean; refundId: string; mode: "stripe" | "mock"; alreadyRefunded?: boolean }>;
   createDonationCheckout(params: {
     email: string;
     amountCents: number;
@@ -107,21 +114,33 @@ export function createBillingProvider(config: AppConfig): BillingProvider {
         return { sessionId, checkoutUrl, mode: "mock" };
       }
 
+      const lineItems: Stripe.Checkout.SessionCreateParams.LineItem[] =
+        params.lineItems && params.lineItems.length > 0
+          ? params.lineItems.map((item) => ({
+              quantity: item.quantity,
+              price_data: {
+                currency: "usd",
+                unit_amount: item.unitAmountCents,
+                product_data: { name: item.name },
+              },
+            }))
+          : [
+              {
+                quantity: 1,
+                price_data: {
+                  currency: "usd",
+                  unit_amount: params.priceCents,
+                  product_data: { name: params.eventTitle },
+                },
+              },
+            ];
+
       const session = await stripe.checkout.sessions.create({
         mode: "payment",
         customer: params.stripeCustomerId ?? undefined,
         customer_email: params.stripeCustomerId ? undefined : params.email,
         allow_promotion_codes: true,
-        line_items: [
-          {
-            quantity: 1,
-            price_data: {
-              currency: "usd",
-              unit_amount: params.priceCents,
-              product_data: { name: params.eventTitle },
-            },
-          },
-        ],
+        line_items: lineItems,
         metadata: params.metadata,
         success_url: params.successUrl,
         cancel_url: params.cancelUrl,
@@ -132,6 +151,54 @@ export function createBillingProvider(config: AppConfig): BillingProvider {
         checkoutUrl: session.url ?? params.successUrl,
         mode: "stripe",
       };
+    },
+
+    async createRefund(params) {
+      if (!stripe) {
+        return {
+          refunded: true,
+          refundId: `mock_re_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+          mode: "mock",
+        };
+      }
+
+      let paymentIntentId = params.paymentIntentId ?? null;
+      if (!paymentIntentId && params.checkoutSessionId) {
+        const session = await stripe.checkout.sessions.retrieve(params.checkoutSessionId);
+        if (typeof session.payment_intent === "string") {
+          paymentIntentId = session.payment_intent;
+        } else if (session.payment_intent && typeof session.payment_intent === "object") {
+          paymentIntentId = session.payment_intent.id;
+        }
+      }
+
+      if (!paymentIntentId) {
+        throw new Error("No Stripe PaymentIntent found for this transaction.");
+      }
+
+      try {
+        const refund = await stripe.refunds.create({
+          payment_intent: paymentIntentId,
+          ...(params.amountCents ? { amount: params.amountCents } : {}),
+          reason: params.reason ?? "requested_by_customer",
+        });
+        return {
+          refunded: true,
+          refundId: refund.id,
+          mode: "stripe",
+        };
+      } catch (err) {
+        const code = (err as { code?: string })?.code;
+        if (code === "charge_already_refunded") {
+          return {
+            refunded: true,
+            refundId: "already_refunded",
+            mode: "stripe",
+            alreadyRefunded: true,
+          };
+        }
+        throw err;
+      }
     },
 
     async createDonationCheckout(params) {

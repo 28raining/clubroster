@@ -1,18 +1,25 @@
 import type { Hono } from "hono";
-import { and, asc, eq, gte, isNull, lte, ne, sql } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, isNull, lte, ne, sql } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import {
+  AddEventGuestsSchema,
+  CancelEventSchema,
   CoachWalkupSchema,
   CreateEventSchema,
+  DeleteEventSchema,
   GuestEventRegistrationSchema,
+  MemberGuestInputSchema,
   PostEventToSlackSchema,
   UpdateEventSchema,
 } from "@clubroster/shared";
+import { z } from "zod";
 import type { Database } from "../../db/index.js";
 import type { AppConfig } from "../../config.js";
-import type { EmailSender } from "../../lib/email.js";
+import { renderBrandedEmailShell, type EmailSender } from "../../lib/email.js";
 import type { BillingProvider } from "../../lib/stripe.js";
+import { randomToken } from "../../lib/crypto.js";
 import {
+  buildEventCanceledSlackPayload,
   buildEventSlackPayload,
   listPublicSlackTargets,
   resolveSlackTargetsForCategory,
@@ -65,17 +72,30 @@ function normalizeWaiverPdfBase64(raw: string | null | undefined): { ok: true; d
   return { ok: true, data: b64 };
 }
 
-function stripWaiverBlob<T extends { id: string; guestWaiverFileData?: string | null; guestWaiverFileName?: string | null; guestWaiverText?: string | null; membershipRequired: boolean }>(
-  ev: T,
-) {
+function stripWaiverBlob<
+  T extends {
+    id: string;
+    priceCents: number;
+    guestPriceCents?: number | null;
+    guestWaiverFileData?: string | null;
+    guestWaiverFileName?: string | null;
+    guestWaiverText?: string | null;
+    membershipRequired: boolean;
+  },
+>(ev: T) {
   const { guestWaiverFileData, ...rest } = ev;
   const hasFile = Boolean(guestWaiverFileData && guestWaiverFileData.length > 0);
   return {
     ...rest,
+    effectiveGuestPriceCents: ev.guestPriceCents ?? ev.priceCents,
     guestsAllowed: !ev.membershipRequired,
     hasCustomWaiver: Boolean(ev.guestWaiverText?.trim() || hasFile),
     guestWaiverFileUrl: hasFile ? `/api/v1/events/${ev.id}/waiver` : null,
   };
+}
+
+function escapeHtmlText(s: string): string {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
 function formatIcsDate(date: Date): string {
@@ -212,7 +232,11 @@ export function registerEventRoutes(
     const endOfToday = new Date(now);
     endOfToday.setHours(23, 59, 59, 999);
 
-    const conditions = [isNull(events.canceledAt)];
+    const hideCanceled = c.req.query("hideCanceled") === "true";
+    const conditions = [];
+    if (hideCanceled) {
+      conditions.push(isNull(events.canceledAt));
+    }
     if (category) {
       conditions.push(eq(events.category, category));
     }
@@ -235,6 +259,9 @@ export function registerEventRoutes(
         endsAt: events.endsAt,
         capacity: events.capacity,
         priceCents: events.priceCents,
+        guestPriceCents: events.guestPriceCents,
+        allowMemberGuests: events.allowMemberGuests,
+        maxGuestsPerMember: events.maxGuestsPerMember,
         membershipRequired: events.membershipRequired,
         requireEventWaiver: events.requireEventWaiver,
         guestWaiverText: events.guestWaiverText,
@@ -244,12 +271,14 @@ export function registerEventRoutes(
         seriesId: events.seriesId,
         slackPostedAt: events.slackPostedAt,
         slackAutoPostHoursBefore: events.slackAutoPostHoursBefore,
+        canceledAt: events.canceledAt,
+        cancelReason: events.cancelReason,
         coachFirstName: users.firstName,
         coachLastName: users.lastName,
       })
       .from(events)
       .leftJoin(users, eq(users.id, events.coachId))
-      .where(and(...conditions))
+      .where(conditions.length > 0 ? and(...conditions) : undefined)
       .orderBy(asc(events.startsAt))
       .limit(100);
 
@@ -262,6 +291,10 @@ export function registerEventRoutes(
         id: eventRegistrations.id,
         eventId: eventRegistrations.eventId,
         userId: eventRegistrations.userId,
+        invitedByUserId: eventRegistrations.invitedByUserId,
+        guestName: eventRegistrations.guestName,
+        guestEmail: eventRegistrations.guestEmail,
+        guestWaiverSigned: eventRegistrations.guestWaiverSigned,
         status: eventRegistrations.status,
         paymentStatus: eventRegistrations.paymentStatus,
         checkedInAt: eventRegistrations.checkedInAt,
@@ -271,6 +304,17 @@ export function registerEventRoutes(
 
     const countsByEvent = new Map<string, { confirmed: number; waitlisted: number; checkedIn: number }>();
     const myRegByEvent = new Map<string, { id: string; status: string; paymentStatus: string }>();
+    const myGuestsByEvent = new Map<
+      string,
+      Array<{
+        id: string;
+        guestName: string;
+        guestEmail: string | null;
+        status: string;
+        paymentStatus: string;
+        guestWaiverSigned: boolean;
+      }>
+    >();
 
     for (const r of regs) {
       const entry = countsByEvent.get(r.eventId) ?? { confirmed: 0, waitlisted: 0, checkedIn: 0 };
@@ -286,6 +330,18 @@ export function registerEventRoutes(
           paymentStatus: r.paymentStatus,
         });
       }
+      if (actor && !r.userId && r.invitedByUserId === actor.userId) {
+        const list = myGuestsByEvent.get(r.eventId) ?? [];
+        list.push({
+          id: r.id,
+          guestName: r.guestName ?? "Guest",
+          guestEmail: r.guestEmail ?? null,
+          status: r.status,
+          paymentStatus: r.paymentStatus,
+          guestWaiverSigned: Boolean(r.guestWaiverSigned),
+        });
+        myGuestsByEvent.set(r.eventId, list);
+      }
     }
 
     const enriched = eventRows.map((ev) => {
@@ -293,6 +349,7 @@ export function registerEventRoutes(
       const spotsRemaining =
         ev.capacity == null ? null : Math.max(0, ev.capacity - counts.confirmed);
       const guestsAllowed = !ev.membershipRequired;
+      const effectiveGuestPriceCents = ev.guestPriceCents ?? ev.priceCents;
       const hasWaiverFile = Number(ev.hasGuestWaiverFile) > 0;
       const guestWaiverFileUrl = hasWaiverFile ? `/api/v1/events/${ev.id}/waiver` : null;
       const hasCustomWaiver = Boolean(ev.guestWaiverText?.trim() || hasWaiverFile);
@@ -313,6 +370,10 @@ export function registerEventRoutes(
           endsAt: showTime ? ev.endsAt : null,
           capacity: showRoster ? ev.capacity : null,
           priceCents: ev.priceCents,
+          guestPriceCents: ev.guestPriceCents ?? null,
+          effectiveGuestPriceCents,
+          allowMemberGuests: Boolean(ev.allowMemberGuests),
+          maxGuestsPerMember: ev.maxGuestsPerMember ?? null,
           membershipRequired: ev.membershipRequired,
           requireEventWaiver: Boolean(ev.requireEventWaiver),
           guestsAllowed,
@@ -323,6 +384,8 @@ export function registerEventRoutes(
           seriesId: ev.seriesId,
           slackPostedAt: null,
           slackAutoPostHoursBefore: null,
+          canceledAt: ev.canceledAt ?? null,
+          cancelReason: ev.cancelReason ?? null,
           coachName: null,
           confirmedCount: showRoster ? counts.confirmed : null,
           waitlistedCount: showRoster ? counts.waitlisted : null,
@@ -330,6 +393,7 @@ export function registerEventRoutes(
           spotsRemaining: showRoster ? spotsRemaining : null,
           detailsHidden: !showTime || !showLoc || !showRoster,
           myRegistration: null,
+          myGuests: [],
         };
       }
       return {
@@ -344,6 +408,10 @@ export function registerEventRoutes(
         endsAt: ev.endsAt,
         capacity: ev.capacity,
         priceCents: ev.priceCents,
+        guestPriceCents: ev.guestPriceCents ?? null,
+        effectiveGuestPriceCents,
+        allowMemberGuests: Boolean(ev.allowMemberGuests),
+        maxGuestsPerMember: ev.maxGuestsPerMember ?? null,
         membershipRequired: ev.membershipRequired,
         requireEventWaiver: Boolean(ev.requireEventWaiver),
         guestsAllowed,
@@ -354,6 +422,8 @@ export function registerEventRoutes(
         seriesId: ev.seriesId,
         slackPostedAt: isLoggedIn ? ev.slackPostedAt : null,
         slackAutoPostHoursBefore: isLoggedIn ? ev.slackAutoPostHoursBefore : null,
+        canceledAt: ev.canceledAt ?? null,
+        cancelReason: ev.cancelReason ?? null,
         coachName: isLoggedIn && ev.coachFirstName ? `${ev.coachFirstName} ${ev.coachLastName}` : null,
         confirmedCount: counts.confirmed,
         waitlistedCount: counts.waitlisted,
@@ -361,6 +431,7 @@ export function registerEventRoutes(
         spotsRemaining,
         detailsHidden: false,
         myRegistration: myRegByEvent.get(ev.id) ?? null,
+        myGuests: myGuestsByEvent.get(ev.id) ?? [],
       };
     });
 
@@ -448,7 +519,7 @@ export function registerEventRoutes(
     let rows = await db
       .select()
       .from(events)
-      .where(and(isNull(events.canceledAt), gte(events.endsAt, now)))
+      .where(gte(events.endsAt, now))
       .orderBy(asc(events.startsAt))
       .limit(200);
 
@@ -481,7 +552,11 @@ export function registerEventRoutes(
     for (const ev of rows) {
       const showLoc = isAuthedFeed || privacy.publicShowEventLocation;
       const showDesc = isAuthedFeed || privacy.publicShowEventDescription;
+      const isCanceled = Boolean(ev.canceledAt);
       const icsDescParts: string[] = [];
+      if (isCanceled) {
+        icsDescParts.push(ev.cancelReason ? `CANCELED: ${ev.cancelReason}` : "CANCELED");
+      }
       if (showDesc && ev.description.trim()) {
         icsDescParts.push(ev.description.trim());
       }
@@ -496,7 +571,8 @@ export function registerEventRoutes(
         `DTSTAMP:${formatIcsDate(new Date())}`,
         `DTSTART:${formatIcsDate(ev.startsAt)}`,
         `DTEND:${formatIcsDate(ev.endsAt)}`,
-        `SUMMARY:${escapeIcsText(ev.title)}`,
+        `SUMMARY:${escapeIcsText(isCanceled ? `[CANCELED] ${ev.title}` : ev.title)}`,
+        ...(isCanceled ? ["STATUS:CANCELLED"] : []),
         ...(showLoc ? [`LOCATION:${escapeIcsText(ev.location)}`] : []),
         `DESCRIPTION:${escapeIcsText(icsDesc)}`,
         "END:VEVENT",
@@ -566,6 +642,9 @@ export function registerEventRoutes(
         endsAt: occEnd,
         capacity: data.capacity ?? null,
         priceCents: data.priceCents,
+        guestPriceCents: data.guestPriceCents ?? null,
+        allowMemberGuests: data.allowMemberGuests,
+        maxGuestsPerMember: data.maxGuestsPerMember ?? null,
         membershipRequired: data.membershipRequired,
         requireEventWaiver: data.requireEventWaiver,
         guestWaiverText,
@@ -652,6 +731,9 @@ export function registerEventRoutes(
       "endsAt",
       "capacity",
       "priceCents",
+      "guestPriceCents",
+      "allowMemberGuests",
+      "maxGuestsPerMember",
       "membershipRequired",
       "requireEventWaiver",
       "guestWaiverText",
@@ -686,6 +768,9 @@ export function registerEventRoutes(
     if (data.endsAt !== undefined) patch.endsAt = nextEndsAt;
     if (data.capacity !== undefined) patch.capacity = data.capacity;
     if (data.priceCents !== undefined) patch.priceCents = data.priceCents;
+    if (data.guestPriceCents !== undefined) patch.guestPriceCents = data.guestPriceCents;
+    if (data.allowMemberGuests !== undefined) patch.allowMemberGuests = data.allowMemberGuests;
+    if (data.maxGuestsPerMember !== undefined) patch.maxGuestsPerMember = data.maxGuestsPerMember;
     if (data.membershipRequired !== undefined) patch.membershipRequired = data.membershipRequired;
     if (data.requireEventWaiver !== undefined) patch.requireEventWaiver = data.requireEventWaiver;
     if (data.guestWaiverText !== undefined) {
@@ -848,47 +933,410 @@ export function registerEventRoutes(
     });
   });
 
+  async function notifyAndRefundEvents(params: {
+    targetEvents: Array<typeof events.$inferSelect>;
+    actor: { userId: string; firstName: string; lastName: string };
+    mode: "cancel" | "delete";
+    reason?: string;
+    notifyEmail: boolean;
+    notifySlack: boolean;
+    slackTargetId?: string;
+    refundPaid: boolean;
+  }): Promise<{
+    emailedCount: number;
+    refundedCount: number;
+    refundErrors: string[];
+    slack?: { posted: boolean; channels: string[]; error?: string };
+  }> {
+    const { targetEvents, actor, mode, reason, notifyEmail, notifySlack, slackTargetId, refundPaid } =
+      params;
+    const targetIds = targetEvents.map((e) => e.id);
+    if (targetIds.length === 0) {
+      return { emailedCount: 0, refundedCount: 0, refundErrors: [] };
+    }
+
+    const refundedSessionIds = new Set<string>();
+    const refundedUserIds = new Set<string>();
+    const refundErrors: string[] = [];
+    let refundedCount = 0;
+
+    if (refundPaid) {
+      const paidTxs = await db
+        .select()
+        .from(transactions)
+        .where(
+          and(
+            inArray(transactions.eventId, targetIds),
+            eq(transactions.type, "event"),
+            eq(transactions.status, "succeeded"),
+          ),
+        );
+
+      for (const tx of paidTxs) {
+        try {
+          await billing.createRefund({
+            paymentIntentId: tx.stripePaymentIntentId,
+            checkoutSessionId: tx.stripeSessionId,
+          });
+          await db
+            .update(transactions)
+            .set({ status: "refunded" })
+            .where(eq(transactions.id, tx.id));
+          if (tx.stripeSessionId) {
+            refundedSessionIds.add(tx.stripeSessionId);
+            await db
+              .update(eventRegistrations)
+              .set({ paymentStatus: "refunded", updatedAt: new Date() })
+              .where(eq(eventRegistrations.stripeCheckoutSessionId, tx.stripeSessionId));
+          }
+          if (tx.userId) refundedUserIds.add(tx.userId);
+          refundedCount += 1;
+        } catch (err) {
+          refundErrors.push(
+            `Transaction ${tx.id}: ${err instanceof Error ? err.message : "Refund failed"}`,
+          );
+        }
+      }
+    }
+
+    let emailedCount = 0;
+    if (notifyEmail) {
+      const clubSettings = await getClubSettings(db);
+      const regRows = await db
+        .select({
+          eventId: eventRegistrations.eventId,
+          userId: eventRegistrations.userId,
+          userEmail: users.email,
+          userFirstName: users.firstName,
+          userBounced: users.emailBounced,
+          guestName: eventRegistrations.guestName,
+          guestEmail: eventRegistrations.guestEmail,
+          status: eventRegistrations.status,
+          paymentStatus: eventRegistrations.paymentStatus,
+          stripeCheckoutSessionId: eventRegistrations.stripeCheckoutSessionId,
+        })
+        .from(eventRegistrations)
+        .leftJoin(users, eq(users.id, eventRegistrations.userId))
+        .where(
+          and(
+            inArray(eventRegistrations.eventId, targetIds),
+            inArray(eventRegistrations.status, ["confirmed", "waitlisted"]),
+          ),
+        );
+
+      const eventById = new Map(targetEvents.map((e) => [e.id, e]));
+      const sentKeys = new Set<string>();
+      const cleanReason = reason?.trim() || "";
+
+      for (const r of regRows) {
+        const ev = eventById.get(r.eventId);
+        if (!ev) continue;
+        const email = r.userId ? (r.userBounced ? null : r.userEmail) : r.guestEmail;
+        if (!email) continue;
+        const dedupeKey = `${ev.id}:${email.toLowerCase()}`;
+        if (sentKeys.has(dedupeKey)) continue;
+        sentKeys.add(dedupeKey);
+
+        const name = r.userFirstName ?? r.guestName ?? "Member";
+        const wasRefunded =
+          r.paymentStatus === "refunded" ||
+          (r.stripeCheckoutSessionId ? refundedSessionIds.has(r.stripeCheckoutSessionId) : false) ||
+          (r.userId ? refundedUserIds.has(r.userId) : false);
+        const subject = `Canceled: ${ev.title}`;
+        const dateStr = ev.startsAt.toUTCString();
+        const reasonHtml = cleanReason
+          ? `<p style="margin:12px 0;padding:12px 14px;background:#fef2f2;border-left:3px solid #dc2626;border-radius:6px;color:#7f1d1d;"><strong>Reason:</strong> ${escapeHtmlText(cleanReason)}</p>`
+          : "";
+        const refundHtml = wasRefunded
+          ? `<p style="margin:12px 0;color:#065f46;font-weight:600;">Your registration payment has been automatically refunded to your original payment method.</p>`
+          : "";
+        const bodyHtml = `
+          <p style="margin:0 0 12px;color:#334155;">Hi ${escapeHtmlText(name)},</p>
+          <p style="margin:0 0 12px;color:#334155;"><strong>${escapeHtmlText(ev.title)}</strong> scheduled for ${escapeHtmlText(dateStr)} at ${escapeHtmlText(ev.location)} has been <strong>${mode === "delete" ? "canceled and removed from the calendar" : "canceled"}</strong>.</p>
+          ${reasonHtml}
+          ${refundHtml}
+          <p style="margin:16px 0 0;"><a href="${escapeHtmlText(config.APP_URL)}/calendar.html" style="color:#0284c7;">View upcoming sessions</a></p>
+        `;
+        const html = renderBrandedEmailShell({
+          clubName: config.CLUB_NAME,
+          heading: subject,
+          bodyHtml,
+          theme: clubSettings.emailTheme,
+        });
+        const textParts = [
+          `Hi ${name},`,
+          "",
+          `${ev.title} scheduled for ${dateStr} at ${ev.location} has been ${mode === "delete" ? "canceled and removed from the calendar" : "canceled"}.`,
+          ...(cleanReason ? ["", `Reason: ${cleanReason}`] : []),
+          ...(wasRefunded
+            ? ["", "Your registration payment has been automatically refunded to your original payment method."]
+            : []),
+          "",
+          `View upcoming sessions: ${config.APP_URL}/calendar.html`,
+        ];
+
+        try {
+          await emailSender.send({
+            to: email,
+            subject,
+            html,
+            text: textParts.join("\n"),
+          });
+          emailedCount += 1;
+        } catch (err) {
+          console.error("[ClubRoster] Failed to send event cancellation email:", err);
+        }
+      }
+    }
+
+    let slackResult: { posted: boolean; channels: string[]; error?: string } | undefined;
+    if (notifySlack && targetEvents.length > 0) {
+      const lead = targetEvents[0];
+      const settings = await getClubSettings(db);
+      const targets = resolveSlackTargetsForCategory(
+        settings,
+        config,
+        lead.category,
+        slackTargetId,
+      );
+      if (targets.length === 0) {
+        slackResult = {
+          posted: false,
+          channels: [],
+          error: "No Slack webhook configured for this category. Add one in Admin → Settings.",
+        };
+      } else {
+        const seriesSuffix =
+          targetEvents.length > 1
+            ? ` (${targetEvents.length} upcoming sessions in this series)`
+            : "";
+        const payload = buildEventCanceledSlackPayload({
+          clubName: config.CLUB_NAME,
+          appUrl: config.APP_URL,
+          event: lead,
+          reason: reason?.trim() ? `${reason.trim()}${seriesSuffix}` : seriesSuffix.trim() || null,
+          canceledByName: `${actor.firstName} ${actor.lastName}`,
+          deleted: mode === "delete",
+        });
+        const postedChannels: string[] = [];
+        const errors: string[] = [];
+        for (const t of targets) {
+          const r = await slackSender.send(t.webhookUrl, payload);
+          if (r.ok) postedChannels.push(t.label);
+          else errors.push(`${t.label}: ${r.error ?? "Delivery failed"}`);
+        }
+        slackResult = {
+          posted: postedChannels.length > 0,
+          channels: postedChannels,
+          ...(errors.length > 0 ? { error: errors.join("; ") } : {}),
+        };
+      }
+    }
+
+    return {
+      emailedCount,
+      refundedCount,
+      refundErrors,
+      ...(slackResult ? { slack: slackResult } : {}),
+    };
+  }
+
+  // Cancel Event (keeps event visible on calendar with CANCELED badge, optional email/Slack/refunds)
+  app.post("/api/v1/events/:id/cancel", async (c) => {
+    const auth = requireRole(c, ["coach", "admin"]);
+    if ("error" in auth) return auth.error;
+    const { actor } = auth;
+    const id = c.req.param("id");
+
+    const body = await readJsonBody(c);
+    const parsed = CancelEventSchema.safeParse(body ?? {});
+    if (!parsed.success) {
+      return c.json({ error: "Invalid cancel event payload", details: parsed.error.flatten() }, 400);
+    }
+    const data = parsed.data;
+    if (data.refundPaid && actor.role !== "admin") {
+      return c.json({ error: "Only admins can issue Stripe refunds." }, 403);
+    }
+
+    const [target] = await db.select().from(events).where(eq(events.id, id)).limit(1);
+    if (!target) return c.json({ error: "Event not found" }, 404);
+
+    const targetEvents =
+      data.scope === "series" && target.seriesId
+        ? await db
+            .select()
+            .from(events)
+            .where(
+              and(
+                eq(events.seriesId, target.seriesId),
+                gte(events.startsAt, target.startsAt),
+                isNull(events.canceledAt),
+              ),
+            )
+            .orderBy(asc(events.startsAt))
+        : [target];
+
+    const targetIds = targetEvents.map((e) => e.id);
+    const now = new Date();
+    const cancelReason = data.reason?.trim() || null;
+
+    if (targetIds.length > 0) {
+      await db
+        .update(events)
+        .set({ canceledAt: now, cancelReason })
+        .where(inArray(events.id, targetIds));
+    }
+
+    const sideEffects = await notifyAndRefundEvents({
+      targetEvents,
+      actor,
+      mode: "cancel",
+      reason: cancelReason ?? undefined,
+      notifyEmail: data.notifyEmail,
+      notifySlack: data.notifySlack,
+      slackTargetId: data.slackTargetId,
+      refundPaid: data.refundPaid,
+    });
+
+    await logAudit(db, {
+      actorUserId: actor.userId,
+      action: data.scope === "series" ? "event.series_canceled" : "event.canceled",
+      targetType: "event",
+      targetId: id,
+      metadata: {
+        canceledCount: targetIds.length,
+        seriesId: target.seriesId,
+        reason: cancelReason,
+        emailedCount: sideEffects.emailedCount,
+        refundedCount: sideEffects.refundedCount,
+        slackPosted: Boolean(sideEffects.slack?.posted),
+      },
+    });
+
+    return c.json({
+      ok: true,
+      canceledCount: targetIds.length,
+      ...sideEffects,
+    });
+  });
+
+  // Restore a canceled event back to active on the calendar
+  app.post("/api/v1/events/:id/restore", async (c) => {
+    const auth = requireRole(c, ["coach", "admin"]);
+    if ("error" in auth) return auth.error;
+    const { actor } = auth;
+    const id = c.req.param("id");
+    const body = await readJsonBody<{ scope?: "single" | "series" }>(c);
+    const scope = body?.scope ?? (c.req.query("scope") === "series" ? "series" : "single");
+
+    const [target] = await db.select().from(events).where(eq(events.id, id)).limit(1);
+    if (!target) return c.json({ error: "Event not found" }, 404);
+
+    let restoredCount = 1;
+    if (scope === "series" && target.seriesId) {
+      const rows = await db
+        .update(events)
+        .set({ canceledAt: null, cancelReason: null })
+        .where(
+          and(
+            eq(events.seriesId, target.seriesId),
+            gte(events.startsAt, target.startsAt),
+          ),
+        )
+        .returning();
+      restoredCount = rows.length;
+    } else {
+      await db
+        .update(events)
+        .set({ canceledAt: null, cancelReason: null })
+        .where(eq(events.id, id));
+    }
+
+    await logAudit(db, {
+      actorUserId: actor.userId,
+      action: "event.restored",
+      targetType: "event",
+      targetId: id,
+      metadata: { restoredCount, seriesId: target.seriesId },
+    });
+
+    return c.json({ ok: true, restoredCount });
+  });
+
+  // Permanently Delete Event (removes from calendar; optional email, Slack, and Stripe refund)
   app.delete("/api/v1/events/:id", async (c) => {
     const auth = requireRole(c, ["admin"]);
     if ("error" in auth) return auth.error;
     const { actor } = auth;
     const id = c.req.param("id");
-    const scope = c.req.query("scope");
+
+    const rawBody = await readJsonBody(c);
+    const queryScope = c.req.query("scope") === "series" ? "series" : undefined;
+    const parsed = DeleteEventSchema.safeParse({
+      ...(rawBody && typeof rawBody === "object" ? rawBody : {}),
+      ...(queryScope ? { scope: queryScope } : {}),
+    });
+    if (!parsed.success) {
+      return c.json({ error: "Invalid delete event payload", details: parsed.error.flatten() }, 400);
+    }
+    const data = parsed.data;
 
     const [target] = await db.select().from(events).where(eq(events.id, id)).limit(1);
     if (!target) return c.json({ error: "Event not found" }, 404);
 
-    const now = new Date();
-    let canceledCount = 1;
-    if (scope === "series" && target.seriesId) {
-      const canceledRows = await db
-        .update(events)
-        .set({ canceledAt: now })
-        .where(
-          and(
-            eq(events.seriesId, target.seriesId),
-            gte(events.startsAt, target.startsAt),
-            isNull(events.canceledAt),
-          ),
-        )
-        .returning();
-      canceledCount = canceledRows.length;
-    } else {
-      await db.update(events).set({ canceledAt: now }).where(eq(events.id, id));
+    const targetEvents =
+      data.scope === "series" && target.seriesId
+        ? await db
+            .select()
+            .from(events)
+            .where(
+              and(
+                eq(events.seriesId, target.seriesId),
+                gte(events.startsAt, target.startsAt),
+              ),
+            )
+            .orderBy(asc(events.startsAt))
+        : [target];
+
+    const targetIds = targetEvents.map((e) => e.id);
+    const sideEffects = await notifyAndRefundEvents({
+      targetEvents,
+      actor,
+      mode: "delete",
+      reason: data.reason,
+      notifyEmail: data.notifyEmail,
+      notifySlack: data.notifySlack,
+      slackTargetId: data.slackTargetId,
+      refundPaid: data.refundPaid,
+    });
+
+    if (targetIds.length > 0) {
+      await db.delete(events).where(inArray(events.id, targetIds));
     }
 
     await logAudit(db, {
       actorUserId: actor.userId,
-      action: scope === "series" ? "event.series_canceled" : "event.canceled",
+      action: data.scope === "series" ? "event.series_deleted" : "event.deleted",
       targetType: "event",
       targetId: id,
-      metadata: { canceledCount, seriesId: target.seriesId },
+      metadata: {
+        deletedCount: targetIds.length,
+        title: target.title,
+        seriesId: target.seriesId,
+        emailedCount: sideEffects.emailedCount,
+        refundedCount: sideEffects.refundedCount,
+      },
     });
 
-    return c.json({ ok: true, canceledCount });
+    return c.json({
+      ok: true,
+      deletedCount: targetIds.length,
+      canceledCount: targetIds.length,
+      ...sideEffects,
+    });
   });
 
-  // Session Registration (Free or Paid via Stripe Checkout / Mock Checkout)
+  // Session Registration (Free or Paid via Stripe Checkout / Mock Checkout — with optional +1 Guests)
   app.post("/api/v1/events/:id/register", async (c) => {
     const auth = requireAuth(c);
     if ("error" in auth) return auth.error;
@@ -901,7 +1349,7 @@ export function registerEventRoutes(
       .where(and(eq(events.id, eventId), isNull(events.canceledAt)))
       .limit(1);
 
-    if (!ev) return c.json({ error: "Event not found" }, 404);
+    if (!ev) return c.json({ error: "Event not found or has been canceled." }, 404);
 
     if (ev.membershipRequired && actor.membershipStatus !== "active" && actor.role === "member") {
       return c.json(
@@ -917,7 +1365,21 @@ export function registerEventRoutes(
       successUrl?: string;
       cancelUrl?: string;
       waiverAccepted?: boolean;
+      guests?: unknown;
     }>(c);
+
+    let guests: Array<z.infer<typeof MemberGuestInputSchema>> = [];
+    if (body.guests !== undefined) {
+      const parsedGuests = z.array(MemberGuestInputSchema).max(20).safeParse(body.guests);
+      if (!parsedGuests.success) {
+        return c.json({ error: "Invalid guest details", details: parsedGuests.error.flatten() }, 400);
+      }
+      guests = parsedGuests.data;
+    }
+
+    if (guests.length > 0 && !ev.allowMemberGuests) {
+      return c.json({ error: "Bringing guests is not enabled for this event." }, 403);
+    }
 
     if (ev.requireEventWaiver && body.waiverAccepted !== true) {
       return c.json(
@@ -945,6 +1407,27 @@ export function registerEventRoutes(
       return c.json({ ok: true, alreadyRegistered: true, registration: existing });
     }
 
+    if (guests.length > 0 && ev.maxGuestsPerMember != null) {
+      const [existingGuestCountRow] = await db
+        .select({ count: sql<number>`cast(count(*) as integer)` })
+        .from(eventRegistrations)
+        .where(
+          and(
+            eq(eventRegistrations.eventId, eventId),
+            eq(eventRegistrations.invitedByUserId, actor.userId),
+            ne(eventRegistrations.status, "canceled"),
+            ne(eventRegistrations.status, "pending_payment"),
+          ),
+        );
+      const currentGuests = Number(existingGuestCountRow?.count ?? 0);
+      if (currentGuests + guests.length > ev.maxGuestsPerMember) {
+        return c.json(
+          { error: `Each member can bring up to ${ev.maxGuestsPerMember} guest(s) for this event.` },
+          400,
+        );
+      }
+    }
+
     const [countRow] = await db
       .select({ count: sql<number>`cast(count(*) as integer)` })
       .from(eventRegistrations)
@@ -952,7 +1435,8 @@ export function registerEventRoutes(
         and(eq(eventRegistrations.eventId, eventId), eq(eventRegistrations.status, "confirmed")),
       );
     const confirmedCount = Number(countRow?.count ?? 0);
-    const isFull = ev.capacity != null && confirmedCount >= ev.capacity;
+    const spotsNeeded = 1 + guests.length;
+    const isFull = ev.capacity != null && confirmedCount + spotsNeeded > ev.capacity;
     const now = new Date();
     const waiverFields = ev.requireEventWaiver
       ? {
@@ -962,9 +1446,20 @@ export function registerEventRoutes(
         }
       : {};
 
-    if (ev.priceCents > 0) {
+    const effectiveGuestPriceCents = ev.guestPriceCents ?? ev.priceCents;
+    const totalCents = ev.priceCents + guests.length * effectiveGuestPriceCents;
+
+    if (totalCents > 0) {
       if (isFull) {
-        return c.json({ error: "This paid session is currently full." }, 409);
+        return c.json(
+          {
+            error:
+              spotsNeeded > 1
+                ? "Not enough remaining spots for you and your guest(s)."
+                : "This paid session is currently full.",
+          },
+          409,
+        );
       }
 
       const [userRow] = await db.select().from(users).where(eq(users.id, actor.userId)).limit(1);
@@ -980,22 +1475,40 @@ export function registerEventRoutes(
               eventId,
               userId: actor.userId,
               status: "pending_payment",
-              paymentStatus: "pending",
+              paymentStatus: ev.priceCents > 0 ? "pending" : "free",
               ...waiverFields,
             })
             .returning()
         )[0];
 
+      const lineItems: Array<{ name: string; unitAmountCents: number; quantity: number }> = [];
+      if (ev.priceCents > 0) {
+        lineItems.push({
+          name: `${ev.title} (Member)`,
+          unitAmountCents: ev.priceCents,
+          quantity: 1,
+        });
+      }
+      if (guests.length > 0 && effectiveGuestPriceCents > 0) {
+        lineItems.push({
+          name: `${ev.title} (Guest)`,
+          unitAmountCents: effectiveGuestPriceCents,
+          quantity: guests.length,
+        });
+      }
+
       const checkout = await billing.createEventCheckout({
         email: actor.email,
         eventTitle: ev.title,
-        priceCents: ev.priceCents,
+        priceCents: totalCents,
+        lineItems,
         stripeCustomerId: userRow?.stripeCustomerId,
         metadata: {
           kind: "event_registration",
           registrationId: reg.id,
           eventId: ev.id,
           userId: actor.userId,
+          guestCount: String(guests.length),
         },
         successUrl,
         cancelUrl,
@@ -1010,14 +1523,42 @@ export function registerEventRoutes(
         })
         .where(eq(eventRegistrations.id, reg.id));
 
+      const guestRegs = [];
+      for (const g of guests) {
+        const guestName = `${g.firstName} ${g.lastName}`.trim();
+        const waiverToken = ev.requireEventWaiver ? randomToken(24) : null;
+        const [gr] = await db
+          .insert(eventRegistrations)
+          .values({
+            eventId,
+            userId: null,
+            invitedByUserId: actor.userId,
+            guestName,
+            guestEmail: g.email ?? null,
+            status: "pending_payment",
+            paymentStatus: effectiveGuestPriceCents > 0 ? "pending" : "free",
+            guestWaiverSigned: false,
+            guestWaiverToken: waiverToken,
+            stripeCheckoutSessionId: checkout.sessionId,
+            notes: g.notes?.trim() || `Guest of ${actor.firstName} ${actor.lastName}`,
+          })
+          .returning();
+        guestRegs.push(gr);
+      }
+
+      const desc =
+        guests.length > 0
+          ? `Event registration (+${guests.length} guest${guests.length === 1 ? "" : "s"}): ${ev.title}`
+          : `Session registration: ${ev.title}`;
+
       await db.insert(transactions).values({
         userId: actor.userId,
         eventId: ev.id,
         type: "event",
-        amountCents: ev.priceCents,
+        amountCents: totalCents,
         status: "pending",
         stripeSessionId: checkout.sessionId,
-        description: `Session registration: ${ev.title}`,
+        description: desc,
       });
 
       return c.json(
@@ -1027,6 +1568,7 @@ export function registerEventRoutes(
           checkoutUrl: checkout.checkoutUrl,
           checkoutMode: checkout.mode,
           registration: { ...reg, ...waiverFields, stripeCheckoutSessionId: checkout.sessionId },
+          guestRegistrations: guestRegs,
         },
         202,
       );
@@ -1044,15 +1586,382 @@ export function registerEventRoutes(
       })
       .returning();
 
+    const guestRegs = [];
+    for (const g of guests) {
+      const guestName = `${g.firstName} ${g.lastName}`.trim();
+      const waiverToken = ev.requireEventWaiver ? randomToken(24) : null;
+      const [gr] = await db
+        .insert(eventRegistrations)
+        .values({
+          eventId,
+          userId: null,
+          invitedByUserId: actor.userId,
+          guestName,
+          guestEmail: g.email ?? null,
+          status: nextStatus,
+          paymentStatus: "free",
+          guestWaiverSigned: false,
+          guestWaiverToken: waiverToken,
+          notes: g.notes?.trim() || `Guest of ${actor.firstName} ${actor.lastName}`,
+        })
+        .returning();
+      guestRegs.push(gr);
+
+      if (g.email) {
+        const waiverUrl = waiverToken
+          ? `${config.APP_URL}/api/v1/events/guest-waiver/${encodeURIComponent(waiverToken)}`
+          : null;
+        await emailSender.send({
+          to: g.email,
+          subject: waiverUrl
+            ? `Action Required — Sign Waiver for ${ev.title}`
+            : `You're registered for ${ev.title}`,
+          html: `<p>Hi ${escapeHtmlText(guestName)},</p><p>${escapeHtmlText(actor.firstName)} ${escapeHtmlText(actor.lastName)} registered you as a guest for <strong>${escapeHtmlText(ev.title)}</strong> (${escapeHtmlText(ev.location)}) on ${escapeHtmlText(ev.startsAt.toUTCString())}.</p>${
+            waiverUrl
+              ? `<p>Please sign the event waiver before attending: <a href="${waiverUrl}">Review &amp; Sign Waiver</a></p>`
+              : ""
+          }`,
+          text: `Hi ${guestName},\n\n${actor.firstName} ${actor.lastName} registered you as a guest for ${ev.title} (${ev.location}) on ${ev.startsAt.toUTCString()}.${
+            waiverUrl ? `\n\nPlease sign the event waiver before attending: ${waiverUrl}` : ""
+          }`,
+        });
+      }
+    }
+
+    const guestSummaryHtml =
+      guestRegs.length > 0
+        ? `<p>Registered guest${guestRegs.length === 1 ? "" : "s"}: <strong>${guestRegs.map((g) => escapeHtmlText(g.guestName ?? "Guest")).join(", ")}</strong>.</p>`
+        : "";
+    const guestSummaryText =
+      guestRegs.length > 0
+        ? `\nRegistered guest${guestRegs.length === 1 ? "" : "s"}: ${guestRegs.map((g) => g.guestName ?? "Guest").join(", ")}.`
+        : "";
+
     await emailSender.send({
       to: actor.email,
       subject:
         nextStatus === "confirmed" ? `Confirmed: ${ev.title}` : `Waitlisted: ${ev.title}`,
-      html: `<p>Hi ${actor.firstName},</p><p>Your registration for <strong>${ev.title}</strong> (${ev.location}) is <strong>${nextStatus}</strong>.</p><p>Start time: ${ev.startsAt.toUTCString()}</p>`,
-      text: `Hi ${actor.firstName},\n\nYour registration for ${ev.title} (${ev.location}) is ${nextStatus}.\nStart time: ${ev.startsAt.toUTCString()}`,
+      html: `<p>Hi ${escapeHtmlText(actor.firstName)},</p><p>Your registration for <strong>${escapeHtmlText(ev.title)}</strong> (${escapeHtmlText(ev.location)}) is <strong>${nextStatus}</strong>.</p>${guestSummaryHtml}<p>Start time: ${escapeHtmlText(ev.startsAt.toUTCString())}</p>`,
+      text: `Hi ${actor.firstName},\n\nYour registration for ${ev.title} (${ev.location}) is ${nextStatus}.${guestSummaryText}\nStart time: ${ev.startsAt.toUTCString()}`,
     });
 
-    return c.json({ ok: true, requiresPayment: false, registration: reg }, 201);
+    return c.json({ ok: true, requiresPayment: false, registration: reg, guestRegistrations: guestRegs }, 201);
+  });
+
+  // Add Guest(s) for an already-registered signed-in member
+  app.post("/api/v1/events/:id/guests", async (c) => {
+    const auth = requireAuth(c);
+    if ("error" in auth) return auth.error;
+    const { actor } = auth;
+
+    const eventId = c.req.param("id");
+    const [ev] = await db
+      .select()
+      .from(events)
+      .where(and(eq(events.id, eventId), isNull(events.canceledAt)))
+      .limit(1);
+    if (!ev) return c.json({ error: "Event not found or has been canceled." }, 404);
+    if (!ev.allowMemberGuests) {
+      return c.json({ error: "Bringing guests is not enabled for this event." }, 403);
+    }
+    if (ev.membershipRequired && actor.membershipStatus !== "active" && actor.role === "member") {
+      return c.json({ error: "An active club membership is required to bring guests." }, 403);
+    }
+
+    const body = await readJsonBody(c);
+    const parsed = AddEventGuestsSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: "Invalid guest details", details: parsed.error.flatten() }, 400);
+    }
+    const { guests } = parsed.data;
+
+    if (ev.maxGuestsPerMember != null) {
+      const [existingGuestCountRow] = await db
+        .select({ count: sql<number>`cast(count(*) as integer)` })
+        .from(eventRegistrations)
+        .where(
+          and(
+            eq(eventRegistrations.eventId, eventId),
+            eq(eventRegistrations.invitedByUserId, actor.userId),
+            ne(eventRegistrations.status, "canceled"),
+            ne(eventRegistrations.status, "pending_payment"),
+          ),
+        );
+      const currentGuests = Number(existingGuestCountRow?.count ?? 0);
+      if (currentGuests + guests.length > ev.maxGuestsPerMember) {
+        return c.json(
+          {
+            error: `You can bring at most ${ev.maxGuestsPerMember} guest(s) to this event (${currentGuests} already added).`,
+          },
+          400,
+        );
+      }
+    }
+
+    const [countRow] = await db
+      .select({ count: sql<number>`cast(count(*) as integer)` })
+      .from(eventRegistrations)
+      .where(
+        and(eq(eventRegistrations.eventId, eventId), eq(eventRegistrations.status, "confirmed")),
+      );
+    const confirmedCount = Number(countRow?.count ?? 0);
+    const isFull = ev.capacity != null && confirmedCount + guests.length > ev.capacity;
+    const effectiveGuestPriceCents = ev.guestPriceCents ?? ev.priceCents;
+    const totalCents = guests.length * effectiveGuestPriceCents;
+
+    if (totalCents > 0) {
+      if (isFull) {
+        return c.json({ error: "Not enough remaining spots for your guest(s)." }, 409);
+      }
+
+      const [userRow] = await db.select().from(users).where(eq(users.id, actor.userId)).limit(1);
+      const successUrl =
+        parsed.data.successUrl ?? `${config.APP_URL}/calendar.html?registered=${ev.id}`;
+      const cancelUrl = parsed.data.cancelUrl ?? `${config.APP_URL}/calendar.html`;
+
+      const checkout = await billing.createEventCheckout({
+        email: actor.email,
+        eventTitle: `${ev.title} (Guest)`,
+        priceCents: totalCents,
+        lineItems: [
+          {
+            name: `${ev.title} (Guest)`,
+            unitAmountCents: effectiveGuestPriceCents,
+            quantity: guests.length,
+          },
+        ],
+        stripeCustomerId: userRow?.stripeCustomerId,
+        metadata: {
+          kind: "event_registration",
+          eventId: ev.id,
+          userId: actor.userId,
+          guestCount: String(guests.length),
+        },
+        successUrl,
+        cancelUrl,
+      });
+
+      const guestRegs = [];
+      for (const g of guests) {
+        const guestName = `${g.firstName} ${g.lastName}`.trim();
+        const waiverToken = ev.requireEventWaiver ? randomToken(24) : null;
+        const [gr] = await db
+          .insert(eventRegistrations)
+          .values({
+            eventId,
+            userId: null,
+            invitedByUserId: actor.userId,
+            guestName,
+            guestEmail: g.email ?? null,
+            status: "pending_payment",
+            paymentStatus: "pending",
+            guestWaiverSigned: false,
+            guestWaiverToken: waiverToken,
+            stripeCheckoutSessionId: checkout.sessionId,
+            notes: g.notes?.trim() || `Guest of ${actor.firstName} ${actor.lastName}`,
+          })
+          .returning();
+        guestRegs.push(gr);
+      }
+
+      await db.insert(transactions).values({
+        userId: actor.userId,
+        eventId: ev.id,
+        type: "event",
+        amountCents: totalCents,
+        status: "pending",
+        stripeSessionId: checkout.sessionId,
+        description: `Guest ticket${guests.length === 1 ? "" : "s"} (${guests.map((g) => `${g.firstName} ${g.lastName}`).join(", ")}): ${ev.title}`,
+      });
+
+      return c.json(
+        {
+          ok: true,
+          requiresPayment: true,
+          checkoutUrl: checkout.checkoutUrl,
+          checkoutMode: checkout.mode,
+          guestRegistrations: guestRegs,
+        },
+        202,
+      );
+    }
+
+    const nextStatus = isFull ? "waitlisted" : "confirmed";
+    const guestRegs = [];
+    for (const g of guests) {
+      const guestName = `${g.firstName} ${g.lastName}`.trim();
+      const waiverToken = ev.requireEventWaiver ? randomToken(24) : null;
+      const [gr] = await db
+        .insert(eventRegistrations)
+        .values({
+          eventId,
+          userId: null,
+          invitedByUserId: actor.userId,
+          guestName,
+          guestEmail: g.email ?? null,
+          status: nextStatus,
+          paymentStatus: "free",
+          guestWaiverSigned: false,
+          guestWaiverToken: waiverToken,
+          notes: g.notes?.trim() || `Guest of ${actor.firstName} ${actor.lastName}`,
+        })
+        .returning();
+      guestRegs.push(gr);
+
+      if (g.email) {
+        const waiverUrl = waiverToken
+          ? `${config.APP_URL}/api/v1/events/guest-waiver/${encodeURIComponent(waiverToken)}`
+          : null;
+        await emailSender.send({
+          to: g.email,
+          subject: waiverUrl
+            ? `Action Required — Sign Waiver for ${ev.title}`
+            : `You're registered for ${ev.title}`,
+          html: `<p>Hi ${escapeHtmlText(guestName)},</p><p>${escapeHtmlText(actor.firstName)} ${escapeHtmlText(actor.lastName)} registered you as a guest for <strong>${escapeHtmlText(ev.title)}</strong> (${escapeHtmlText(ev.location)}) on ${escapeHtmlText(ev.startsAt.toUTCString())}.</p>${
+            waiverUrl
+              ? `<p>Please sign the event waiver before attending: <a href="${waiverUrl}">Review &amp; Sign Waiver</a></p>`
+              : ""
+          }`,
+          text: `Hi ${guestName},\n\n${actor.firstName} ${actor.lastName} registered you as a guest for ${ev.title} (${ev.location}) on ${ev.startsAt.toUTCString()}.${
+            waiverUrl ? `\n\nPlease sign the event waiver before attending: ${waiverUrl}` : ""
+          }`,
+        });
+      }
+    }
+
+    return c.json({ ok: true, requiresPayment: false, guestRegistrations: guestRegs }, 201);
+  });
+
+  // Remove a free/unpaid guest added by the signed-in member
+  app.delete("/api/v1/events/:id/guests/:regId", async (c) => {
+    const auth = requireAuth(c);
+    if ("error" in auth) return auth.error;
+    const { actor } = auth;
+    const eventId = c.req.param("id");
+    const regId = c.req.param("regId");
+
+    const [existing] = await db
+      .select()
+      .from(eventRegistrations)
+      .where(
+        and(
+          eq(eventRegistrations.id, regId),
+          eq(eventRegistrations.eventId, eventId),
+          eq(eventRegistrations.invitedByUserId, actor.userId),
+          ne(eventRegistrations.status, "canceled"),
+        ),
+      )
+      .limit(1);
+
+    if (!existing) return c.json({ error: "Guest registration not found." }, 404);
+    if (existing.paymentStatus === "paid") {
+      return c.json(
+        { error: "This guest ticket is paid. Please contact the club board to request a cancellation/refund." },
+        400,
+      );
+    }
+
+    await db
+      .update(eventRegistrations)
+      .set({ status: "canceled", updatedAt: new Date() })
+      .where(eq(eventRegistrations.id, existing.id));
+
+    return c.json({ ok: true });
+  });
+
+  // 1-click online waiver signing page for member-invited guests
+  app.get("/api/v1/events/guest-waiver/:token", async (c) => {
+    const token = c.req.param("token");
+    const [row] = await db
+      .select({
+        regId: eventRegistrations.id,
+        guestName: eventRegistrations.guestName,
+        guestWaiverSigned: eventRegistrations.guestWaiverSigned,
+        eventId: events.id,
+        eventTitle: events.title,
+        eventLocation: events.location,
+        eventStartsAt: events.startsAt,
+        guestWaiverText: events.guestWaiverText,
+        hasPdf: sql<number>`case when ${events.guestWaiverFileData} is not null and length(${events.guestWaiverFileData}) > 0 then 1 else 0 end`,
+      })
+      .from(eventRegistrations)
+      .innerJoin(events, eq(events.id, eventRegistrations.eventId))
+      .where(eq(eventRegistrations.guestWaiverToken, token))
+      .limit(1);
+
+    if (!row) return c.html("<h1>Waiver link not found</h1>", 404);
+    const clubName = escapeHtmlText(config.CLUB_NAME);
+    const settings = await getClubSettings(db);
+    const waiverText = row.guestWaiverText?.trim() || settings.waiverText;
+
+    if (row.guestWaiverSigned) {
+      return c.html(`<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><title>Waiver Signed — ${clubName}</title></head>
+<body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;max-width:560px;margin:48px auto;padding:0 20px;color:#0f172a;line-height:1.6;">
+  <h1>Waiver already signed</h1>
+  <p>Thanks, <strong>${escapeHtmlText(row.guestName ?? "Guest")}</strong>! Your waiver for <strong>${escapeHtmlText(row.eventTitle)}</strong> is on file.</p>
+  <p><a href="/calendar.html" style="color:#0284c7;">View ${clubName} Calendar</a></p>
+</body>
+</html>`);
+    }
+
+    const pdfLink =
+      Number(row.hasPdf) > 0
+        ? `<p><a href="/api/v1/events/${encodeURIComponent(row.eventId)}/waiver" target="_blank" rel="noopener noreferrer" style="color:#0284c7;font-weight:600;">Open full PDF waiver ↗</a></p>`
+        : "";
+
+    return c.html(`<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><title>Sign Event Waiver — ${clubName}</title></head>
+<body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;max-width:600px;margin:40px auto;padding:0 20px;color:#0f172a;line-height:1.6;">
+  <h1 style="margin-bottom:4px;">Event Waiver</h1>
+  <p style="color:#475569;margin-top:0;">${escapeHtmlText(row.eventTitle)} &middot; ${escapeHtmlText(row.eventLocation)}</p>
+  <p>Signing for: <strong>${escapeHtmlText(row.guestName ?? "Guest")}</strong></p>
+  ${pdfLink}
+  <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:14px 16px;white-space:pre-wrap;max-height:280px;overflow-y:auto;font-size:14px;color:#334155;">${escapeHtmlText(waiverText)}</div>
+  <form method="post" action="/api/v1/events/guest-waiver/${encodeURIComponent(token)}" style="margin-top:20px;">
+    <button type="submit" style="background:#0f172a;color:#fff;border:0;border-radius:8px;padding:12px 20px;font-size:15px;font-weight:600;cursor:pointer;">I Have Read &amp; Sign This Waiver</button>
+  </form>
+</body>
+</html>`);
+  });
+
+  app.post("/api/v1/events/guest-waiver/:token", async (c) => {
+    const token = c.req.param("token");
+    const [row] = await db
+      .select({
+        regId: eventRegistrations.id,
+        guestName: eventRegistrations.guestName,
+        eventTitle: events.title,
+      })
+      .from(eventRegistrations)
+      .innerJoin(events, eq(events.id, eventRegistrations.eventId))
+      .where(eq(eventRegistrations.guestWaiverToken, token))
+      .limit(1);
+
+    if (!row) return c.html("<h1>Waiver link not found</h1>", 404);
+    const now = new Date();
+    await db
+      .update(eventRegistrations)
+      .set({
+        guestWaiverSigned: true,
+        guestWaiverAcceptedAt: now,
+        guestWaiverIp: getClientIp(c),
+        updatedAt: now,
+      })
+      .where(eq(eventRegistrations.id, row.regId));
+
+    const clubName = escapeHtmlText(config.CLUB_NAME);
+    return c.html(`<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><title>Waiver Signed — ${clubName}</title></head>
+<body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;max-width:560px;margin:48px auto;padding:0 20px;color:#0f172a;line-height:1.6;">
+  <h1>You're all set!</h1>
+  <p>Thanks, <strong>${escapeHtmlText(row.guestName ?? "Guest")}</strong>! Your signed waiver for <strong>${escapeHtmlText(row.eventTitle)}</strong> has been recorded.</p>
+  <p><a href="/calendar.html" style="color:#0284c7;">Return to ${clubName}</a></p>
+</body>
+</html>`);
   });
 
   // Public Non-Member Guest Registration with Waiver Acceptance (Free or Paid)
@@ -1117,7 +2026,9 @@ export function registerEventRoutes(
     if (data.notes) noteParts.push(data.notes);
     const combinedNotes = noteParts.join(" · ");
 
-    if (ev.priceCents > 0) {
+    const effectiveGuestPriceCents = ev.guestPriceCents ?? ev.priceCents;
+
+    if (effectiveGuestPriceCents > 0) {
       if (isFull) {
         return c.json({ error: "This paid event is currently full." }, 409);
       }
@@ -1147,8 +2058,8 @@ export function registerEventRoutes(
 
       const checkout = await billing.createEventCheckout({
         email: data.email,
-        eventTitle: ev.title,
-        priceCents: ev.priceCents,
+        eventTitle: `${ev.title} (Guest)`,
+        priceCents: effectiveGuestPriceCents,
         metadata: {
           kind: "event_registration",
           registrationId: reg.id,
@@ -1176,7 +2087,7 @@ export function registerEventRoutes(
         userId: null,
         eventId: ev.id,
         type: "event",
-        amountCents: ev.priceCents,
+        amountCents: effectiveGuestPriceCents,
         status: "pending",
         stripeSessionId: checkout.sessionId,
         description: `Guest registration (${guestName}): ${ev.title}`,
@@ -1312,6 +2223,7 @@ export function registerEventRoutes(
       .select({
         registrationId: eventRegistrations.id,
         userId: eventRegistrations.userId,
+        invitedByUserId: eventRegistrations.invitedByUserId,
         firstName: users.firstName,
         lastName: users.lastName,
         email: users.email,
@@ -1336,12 +2248,28 @@ export function registerEventRoutes(
       )
       .orderBy(asc(eventRegistrations.createdAt));
 
+    const hostIds = Array.from(
+      new Set(rows.map((r) => r.invitedByUserId).filter((id): id is string => Boolean(id))),
+    );
+    const hostNameById = new Map<string, string>();
+    if (hostIds.length > 0) {
+      const hostRows = await db
+        .select({ id: users.id, firstName: users.firstName, lastName: users.lastName })
+        .from(users)
+        .where(inArray(users.id, hostIds));
+      for (const h of hostRows) {
+        hostNameById.set(h.id, `${h.firstName} ${h.lastName}`.trim());
+      }
+    }
+
     const nowMs = Date.now();
     const roster = rows.map((r) => {
       const isGuest = !r.userId;
       return {
         registrationId: r.registrationId,
         userId: r.userId,
+        invitedByUserId: r.invitedByUserId ?? null,
+        invitedByName: r.invitedByUserId ? (hostNameById.get(r.invitedByUserId) ?? null) : null,
         name: isGuest ? (r.guestName ?? "Walk-up Guest") : `${r.firstName} ${r.lastName}`,
         email: isGuest ? r.guestEmail : r.email,
         isGuest,

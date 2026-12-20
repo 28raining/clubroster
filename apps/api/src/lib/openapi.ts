@@ -1127,10 +1127,42 @@ export function buildOpenApiSpec(config: AppConfig, version = "0.3.1") {
           },
         },
       },
+      "/api/v1/events/{id}/cancel": {
+        post: {
+          tags: ["events"],
+          summary: "Cancel an event (keeps visible on calendar as CANCELED; optionally emails attendees, posts to Slack, and refunds paid registrations)",
+          security: AUTH_SECURITY,
+          parameters: [pathParam("id", "Event ID")],
+          requestBody: jsonBody(
+            {
+              type: "object",
+              properties: {
+                reason: { type: "string" },
+                scope: { type: "string", enum: ["single", "series"] },
+                notifyEmail: { type: "boolean" },
+                notifySlack: { type: "boolean" },
+                slackTargetId: { type: "string" },
+                refundPaid: { type: "boolean" },
+              },
+            },
+            false,
+          ),
+          responses: { "200": jsonResponse("Event canceled"), ...standardErrorResponses(true) },
+        },
+      },
+      "/api/v1/events/{id}/restore": {
+        post: {
+          tags: ["events"],
+          summary: "Restore a canceled event back to active on the calendar (coach/admin)",
+          security: AUTH_SECURITY,
+          parameters: [pathParam("id", "Event ID")],
+          responses: { "200": jsonResponse("Event restored"), ...standardErrorResponses(true) },
+        },
+      },
       "/api/v1/events/{id}/register": {
         post: {
           tags: ["events"],
-          summary: "Register for a session (instant free or Stripe/mock checkout; requires waiverAccepted: true when requireEventWaiver is enabled)",
+          summary: "Register for a session with optional +1 guests (instant free or combined Stripe/mock checkout; requires waiverAccepted: true when requireEventWaiver is enabled)",
           security: AUTH_SECURITY,
           parameters: [pathParam("id", "Event ID")],
           requestBody: jsonBody(
@@ -1138,6 +1170,19 @@ export function buildOpenApiSpec(config: AppConfig, version = "0.3.1") {
               type: "object",
               properties: {
                 waiverAccepted: { type: "boolean" },
+                guests: {
+                  type: "array",
+                  items: {
+                    type: "object",
+                    properties: {
+                      firstName: { type: "string" },
+                      lastName: { type: "string" },
+                      email: { type: "string", format: "email" },
+                      notes: { type: "string" },
+                    },
+                    required: ["firstName", "lastName"],
+                  },
+                },
                 successUrl: { type: "string", format: "uri" },
                 cancelUrl: { type: "string", format: "uri" },
               },
@@ -1152,6 +1197,62 @@ export function buildOpenApiSpec(config: AppConfig, version = "0.3.1") {
           security: AUTH_SECURITY,
           parameters: [pathParam("id", "Event ID")],
           responses: { "200": jsonResponse("Unregistered"), ...standardErrorResponses() },
+        },
+      },
+      "/api/v1/events/{id}/guests": {
+        post: {
+          tags: ["events"],
+          summary: "Add one or more guests to an event as a signed-in member (free or Stripe/mock checkout)",
+          security: AUTH_SECURITY,
+          parameters: [pathParam("id", "Event ID")],
+          requestBody: jsonBody(
+            {
+              type: "object",
+              properties: {
+                guests: {
+                  type: "array",
+                  items: {
+                    type: "object",
+                    properties: {
+                      firstName: { type: "string" },
+                      lastName: { type: "string" },
+                      email: { type: "string", format: "email" },
+                      notes: { type: "string" },
+                    },
+                    required: ["firstName", "lastName"],
+                  },
+                },
+                successUrl: { type: "string", format: "uri" },
+                cancelUrl: { type: "string", format: "uri" },
+              },
+              required: ["guests"],
+            },
+            true,
+          ),
+          responses: { "201": jsonResponse("Guest(s) added or checkoutUrl returned"), ...standardErrorResponses(true) },
+        },
+      },
+      "/api/v1/events/{id}/guests/{regId}": {
+        delete: {
+          tags: ["events"],
+          summary: "Remove an unpaid guest added by the signed-in member",
+          security: AUTH_SECURITY,
+          parameters: [pathParam("id", "Event ID"), pathParam("regId", "Guest Registration ID")],
+          responses: { "200": jsonResponse("Guest removed"), ...standardErrorResponses(true) },
+        },
+      },
+      "/api/v1/events/guest-waiver/{token}": {
+        get: {
+          tags: ["events"],
+          summary: "Public 1-click event waiver signing page for a member-invited guest",
+          parameters: [pathParam("token", "Guest waiver token")],
+          responses: { "200": { description: "HTML waiver signing page" } },
+        },
+        post: {
+          tags: ["events"],
+          summary: "Record signed waiver for a member-invited guest",
+          parameters: [pathParam("token", "Guest waiver token")],
+          responses: { "200": { description: "Waiver confirmation HTML" } },
         },
       },
       "/api/v1/events/{id}/roster": {

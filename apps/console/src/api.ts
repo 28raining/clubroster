@@ -35,6 +35,10 @@ export interface SessionEvent {
   endsAt: string;
   capacity: number | null;
   priceCents: number;
+  guestPriceCents?: number | null;
+  effectiveGuestPriceCents?: number;
+  allowMemberGuests?: boolean;
+  maxGuestsPerMember?: number | null;
   membershipRequired: boolean;
   requireEventWaiver?: boolean;
   guestsAllowed?: boolean;
@@ -45,6 +49,8 @@ export interface SessionEvent {
   seriesId?: string | null;
   slackPostedAt?: string | null;
   slackAutoPostHoursBefore?: number | null;
+  canceledAt?: string | null;
+  cancelReason?: string | null;
   confirmedCount: number;
   checkedInCount: number;
 }
@@ -58,6 +64,8 @@ export interface PublicSlackTarget {
 export interface RosterItem {
   registrationId: string;
   userId: string | null;
+  invitedByUserId?: string | null;
+  invitedByName?: string | null;
   name: string;
   email: string | null;
   isGuest: boolean;

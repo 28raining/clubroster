@@ -391,6 +391,9 @@ export const CreateEventSchema = z.object({
   endsAt: z.string().datetime(),
   capacity: z.number().int().min(1).max(2000).nullable().optional(),
   priceCents: z.number().int().min(0).max(500000).default(0),
+  guestPriceCents: z.number().int().min(0).max(500000).nullable().optional(),
+  allowMemberGuests: z.boolean().default(false),
+  maxGuestsPerMember: z.number().int().min(1).max(20).nullable().optional(),
   membershipRequired: z.boolean().default(true),
   requireEventWaiver: z.boolean().default(false),
   guestWaiverText: z.string().max(20000).nullable().optional(),
@@ -413,6 +416,9 @@ export const UpdateEventSchema = z.object({
   endsAt: z.string().datetime().optional(),
   capacity: z.number().int().min(1).max(2000).nullable().optional(),
   priceCents: z.number().int().min(0).max(500000).optional(),
+  guestPriceCents: z.number().int().min(0).max(500000).nullable().optional(),
+  allowMemberGuests: z.boolean().optional(),
+  maxGuestsPerMember: z.number().int().min(1).max(20).nullable().optional(),
   membershipRequired: z.boolean().optional(),
   requireEventWaiver: z.boolean().optional(),
   guestWaiverText: z.string().max(20000).nullable().optional(),
@@ -427,6 +433,43 @@ export const UpdateEventSchema = z.object({
 
 export const PostEventToSlackSchema = z.object({
   slackTargetId: z.string().trim().max(40).optional(),
+});
+
+export const CancelEventSchema = z.object({
+  reason: z.string().trim().max(500).optional(),
+  scope: z.enum(["single", "series"]).default("single"),
+  notifyEmail: z.boolean().default(true),
+  notifySlack: z.boolean().default(false),
+  slackTargetId: z.string().trim().max(40).optional(),
+  refundPaid: z.boolean().default(false),
+});
+
+export const DeleteEventSchema = z.object({
+  reason: z.string().trim().max(500).optional(),
+  scope: z.enum(["single", "series"]).default("single"),
+  notifyEmail: z.boolean().default(false),
+  notifySlack: z.boolean().default(false),
+  slackTargetId: z.string().trim().max(40).optional(),
+  refundPaid: z.boolean().default(false),
+});
+
+export const MemberGuestInputSchema = z.object({
+  firstName: z.string().trim().min(1).max(80),
+  lastName: z.string().trim().min(1).max(80),
+  email: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .email()
+    .optional()
+    .or(z.literal("").transform(() => undefined)),
+  notes: z.string().trim().max(300).optional(),
+});
+
+export const AddEventGuestsSchema = z.object({
+  guests: z.array(MemberGuestInputSchema).min(1).max(20),
+  successUrl: z.string().url().optional(),
+  cancelUrl: z.string().url().optional(),
 });
 
 export const GuestEventRegistrationSchema = z.object({

@@ -116,37 +116,86 @@ async function fulfillCheckoutSession(
       });
     }
   } else if (tx.type === "event") {
-    const [reg] = await db
+    const matchedRegs = await db
       .select()
       .from(eventRegistrations)
-      .where(eq(eventRegistrations.stripeCheckoutSessionId, params.stripeSessionId))
-      .limit(1);
+      .where(eq(eventRegistrations.stripeCheckoutSessionId, params.stripeSessionId));
 
-    if (reg) {
+    if (matchedRegs.length > 0) {
       await db
         .update(eventRegistrations)
         .set({ status: "confirmed", paymentStatus: "paid", updatedAt: new Date() })
-        .where(eq(eventRegistrations.id, reg.id));
+        .where(eq(eventRegistrations.stripeCheckoutSessionId, params.stripeSessionId));
 
-      const [ev] = await db.select().from(events).where(eq(events.id, reg.eventId)).limit(1);
-      if (reg.userId) {
-        const [user] = await db.select().from(users).where(eq(users.id, reg.userId)).limit(1);
-        if (user && ev) {
+      const [ev] = await db.select().from(events).where(eq(events.id, matchedRegs[0].eventId)).limit(1);
+      const memberReg = matchedRegs.find((r) => Boolean(r.userId));
+      const invitedGuests = matchedRegs.filter((r) => !r.userId && Boolean(r.invitedByUserId));
+      const hostUserId = memberReg?.userId ?? invitedGuests[0]?.invitedByUserId ?? null;
+
+      if (hostUserId && ev) {
+        const [user] = await db.select().from(users).where(eq(users.id, hostUserId)).limit(1);
+        if (user) {
+          const guestNames = invitedGuests
+            .map((g) => g.guestName)
+            .filter((n): n is string => Boolean(n));
+          const guestHtml =
+            guestNames.length > 0
+              ? `<p>Registered guest${guestNames.length === 1 ? "" : "s"}: <strong>${guestNames.join(", ")}</strong>.</p>`
+              : "";
+          const guestText =
+            guestNames.length > 0
+              ? `\nRegistered guest${guestNames.length === 1 ? "" : "s"}: ${guestNames.join(", ")}.`
+              : "";
+          const summaryLine = memberReg
+            ? `Payment received! You are confirmed for <strong>${ev.title}</strong> (${ev.location}).`
+            : `Payment received! Your guest registration for <strong>${ev.title}</strong> (${ev.location}) is confirmed.`;
+          const summaryText = memberReg
+            ? `Payment received! You are confirmed for ${ev.title} (${ev.location}).`
+            : `Payment received! Your guest registration for ${ev.title} (${ev.location}) is confirmed.`;
           await emailSender.send({
             to: user.email,
             subject: `Paid & Confirmed: ${ev.title}`,
-            html: `<p>Hi ${user.firstName},</p><p>Payment received! You are confirmed for <strong>${ev.title}</strong> (${ev.location}).</p>`,
-            text: `Hi ${user.firstName},\n\nPayment received! You are confirmed for ${ev.title} (${ev.location}).`,
+            html: `<p>Hi ${user.firstName},</p><p>${summaryLine}</p>${guestHtml}`,
+            text: `Hi ${user.firstName},\n\n${summaryText}${guestText}`,
           });
         }
-      } else if (reg.guestEmail && ev) {
-        const guestName = reg.guestName ?? "Guest";
-        await emailSender.send({
-          to: reg.guestEmail,
-          subject: `Paid & Confirmed: ${ev.title}`,
-          html: `<p>Hi ${guestName},</p><p>Payment received! Your guest registration is confirmed for <strong>${ev.title}</strong> (${ev.location}) and your waiver is on file.</p>`,
-          text: `Hi ${guestName},\n\nPayment received! Your guest registration is confirmed for ${ev.title} (${ev.location}) and your waiver is on file.`,
-        });
+      }
+
+      if (ev) {
+        for (const g of invitedGuests) {
+          if (!g.guestEmail) continue;
+          const guestName = g.guestName ?? "Guest";
+          const waiverUrl =
+            ev.requireEventWaiver && g.guestWaiverToken
+              ? `${config.APP_URL}/api/v1/events/guest-waiver/${encodeURIComponent(g.guestWaiverToken)}`
+              : null;
+          await emailSender.send({
+            to: g.guestEmail,
+            subject: waiverUrl
+              ? `Action Required — Sign Waiver for ${ev.title}`
+              : `You're registered for ${ev.title}`,
+            html: `<p>Hi ${guestName},</p><p>You have been registered as a guest for <strong>${ev.title}</strong> (${ev.location}) on ${ev.startsAt.toUTCString()}.</p>${
+              waiverUrl
+                ? `<p>Please sign the event waiver before attending: <a href="${waiverUrl}">Review &amp; Sign Waiver</a></p>`
+                : ""
+            }`,
+            text: `Hi ${guestName},\n\nYou have been registered as a guest for ${ev.title} (${ev.location}) on ${ev.startsAt.toUTCString()}.${
+              waiverUrl ? `\n\nPlease sign the event waiver before attending: ${waiverUrl}` : ""
+            }`,
+          });
+        }
+
+        // Self-registered non-member guest
+        const selfGuest = matchedRegs.find((r) => !r.userId && !r.invitedByUserId);
+        if (selfGuest?.guestEmail) {
+          const guestName = selfGuest.guestName ?? "Guest";
+          await emailSender.send({
+            to: selfGuest.guestEmail,
+            subject: `Paid & Confirmed: ${ev.title}`,
+            html: `<p>Hi ${guestName},</p><p>Payment received! Your guest registration is confirmed for <strong>${ev.title}</strong> (${ev.location}) and your waiver is on file.</p>`,
+            text: `Hi ${guestName},\n\nPayment received! Your guest registration is confirmed for ${ev.title} (${ev.location}) and your waiver is on file.`,
+          });
+        }
       }
     }
   } else if (tx.type === "donation") {

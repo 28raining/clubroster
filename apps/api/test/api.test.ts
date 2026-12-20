@@ -3942,4 +3942,214 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
     await inject({ method: "DELETE", url: `/api/v1/admin/roles/${boardAliasRes.json().role.id}`, headers: { cookie: admin.cookie } });
     await inject({ method: "DELETE", url: `/api/v1/admin/roles/${vacantAliasRes.json().role.id}`, headers: { cookie: admin.cookie } });
   });
+
+  it("supports event cancel (calendar visible + Slack + email + Stripe refund), restore, permanent delete, and paid +1 guests", async () => {
+    const admin = await signInAs("admin@thedemoclub.org");
+    const maya = await signInAs("maya.chen@example.com");
+
+    // Configure a Slack webhook so cancel Slack delivery can be verified
+    const settingsRes = await inject({
+      method: "GET",
+      url: "/api/v1/admin/settings",
+      headers: { cookie: admin.cookie },
+    });
+    const currentSettings = settingsRes.json().settings;
+    await inject({
+      method: "PATCH",
+      url: "/api/v1/admin/settings",
+      headers: { cookie: admin.cookie },
+      payload: {
+        ...currentSettings,
+        slackWebhooks: [
+          {
+            id: "social-alerts",
+            label: "#club-alerts",
+            webhookUrl: "https://hooks.slack.com/services/T000/B000/CANCELTEST",
+            categories: [],
+          },
+        ],
+      },
+    });
+
+    // 1. Create a paid event with separate guest pricing ($10 member, $25 guest) + member guests + waiver
+    const start = new Date(Date.now() + 72 * 3600_000);
+    const end = new Date(start.getTime() + 2 * 3600_000);
+    const createRes = await inject({
+      method: "POST",
+      url: "/api/v1/events",
+      headers: { cookie: admin.cookie },
+      payload: {
+        title: "Club Social & Clinic",
+        category: "social",
+        location: "Bayfront Clubhouse",
+        startsAt: start.toISOString(),
+        endsAt: end.toISOString(),
+        capacity: 10,
+        priceCents: 1000,
+        guestPriceCents: 2500,
+        allowMemberGuests: true,
+        maxGuestsPerMember: 2,
+        membershipRequired: false,
+        requireEventWaiver: true,
+      },
+    });
+    expect(createRes.statusCode).toBe(201);
+    const eventId = createRes.json().event.id as string;
+    expect(createRes.json().event.effectiveGuestPriceCents).toBe(2500);
+
+    // 2. Maya registers herself + 1 paid guest ($10 + $25 = $35) in one checkout
+    built.emailSender.clearMemory();
+    const regRes = await inject({
+      method: "POST",
+      url: `/api/v1/events/${eventId}/register`,
+      headers: { cookie: maya.cookie },
+      payload: {
+        waiverAccepted: true,
+        guests: [{ firstName: "Jamie", lastName: "Lee", email: "jamie.guest@example.com" }],
+      },
+    });
+    expect(regRes.statusCode).toBe(202);
+    expect(regRes.json().requiresPayment).toBe(true);
+    const checkoutUrl = new URL(regRes.json().checkoutUrl);
+
+    // Complete mock checkout
+    const payRes = await inject({ method: "POST", url: `${checkoutUrl.pathname}/complete`, payload: {} });
+    expect(payRes.statusCode).toBe(200);
+
+    // Verify Maya + Jamie both confirmed, Maya sees myGuests, and Jamie received 1-click waiver link
+    const eventsAfterPay = await inject({
+      method: "GET",
+      url: "/api/v1/events",
+      headers: { cookie: maya.cookie },
+    });
+    const evView = eventsAfterPay.json().events.find((e: { id: string }) => e.id === eventId);
+    expect(evView.myRegistration.status).toBe("confirmed");
+    expect(evView.myGuests).toHaveLength(1);
+    expect(evView.myGuests[0].guestName).toBe("Jamie Lee");
+    expect(evView.myGuests[0].paymentStatus).toBe("paid");
+    expect(evView.myGuests[0].guestWaiverSigned).toBe(false);
+
+    // Jamie signs the 1-click guest waiver from her email
+    const jamieEmail = built.emailSender
+      .getSentMemory()
+      .find((m) => m.to === "jamie.guest@example.com");
+    expect(jamieEmail).toBeTruthy();
+    const waiverMatch = jamieEmail!.text.match(/\/api\/v1\/events\/guest-waiver\/[^\s]+/);
+    expect(waiverMatch).toBeTruthy();
+    const waiverGet = await inject({ method: "GET", url: waiverMatch![0] });
+    expect(waiverGet.statusCode).toBe(200);
+    const waiverPost = await inject({ method: "POST", url: waiverMatch![0] });
+    expect(waiverPost.statusCode).toBe(200);
+
+    // Check Coach roster shows "Guest of Maya Chen" and hasWaiver = true
+    const rosterRes = await inject({
+      method: "GET",
+      url: `/api/v1/events/${eventId}/roster`,
+      headers: { cookie: admin.cookie },
+    });
+    const jamieRow = rosterRes.json().roster.find((r: { name: string }) => r.name === "Jamie Lee");
+    expect(jamieRow.invitedByName).toBe("Maya Chen");
+    expect(jamieRow.hasWaiver).toBe(true);
+
+    // 3. Maya adds a 2nd guest after registering (works) and a 3rd guest fails maxGuestsPerMember=2
+    const addGuest2 = await inject({
+      method: "POST",
+      url: `/api/v1/events/${eventId}/guests`,
+      headers: { cookie: maya.cookie },
+      payload: { guests: [{ firstName: "Sam", lastName: "Patel" }] },
+    });
+    expect(addGuest2.statusCode).toBe(202);
+    const g2Url = new URL(addGuest2.json().checkoutUrl);
+    await inject({ method: "POST", url: `${g2Url.pathname}/complete`, payload: {} });
+
+    const addGuest3 = await inject({
+      method: "POST",
+      url: `/api/v1/events/${eventId}/guests`,
+      headers: { cookie: maya.cookie },
+      payload: { guests: [{ firstName: "Extra", lastName: "Guest" }] },
+    });
+    expect(addGuest3.statusCode).toBe(400);
+
+    // 4. Cancel event with email + Slack + automatic Stripe refund
+    built.emailSender.clearMemory();
+    sentSlackMessages.length = 0;
+    const cancelRes = await inject({
+      method: "POST",
+      url: `/api/v1/events/${eventId}/cancel`,
+      headers: { cookie: admin.cookie },
+      payload: {
+        reason: "Storm warning at clubhouse",
+        notifyEmail: true,
+        notifySlack: true,
+        refundPaid: true,
+      },
+    });
+    expect(cancelRes.statusCode).toBe(200);
+    expect(cancelRes.json().canceledCount).toBe(1);
+    expect(cancelRes.json().refundedCount).toBe(2); // Maya+Jamie checkout + Sam guest checkout
+    expect(cancelRes.json().emailedCount).toBeGreaterThanOrEqual(2); // Maya + Jamie
+    expect(cancelRes.json().slack?.posted).toBe(true);
+    expect(sentSlackMessages.some((m) => m.payload.text.includes("CANCELED"))).toBe(true);
+
+    // Cancellation email mentions reason and automatic refund
+    const mayaCancelMail = built.emailSender
+      .getSentMemory()
+      .find((m) => m.to === "maya.chen@example.com");
+    expect(mayaCancelMail).toBeTruthy();
+    expect(mayaCancelMail!.text).toContain("Storm warning at clubhouse");
+    expect(mayaCancelMail!.text).toContain("refunded");
+
+    // Event still appears on calendar marked as canceled, and .ics has STATUS:CANCELLED
+    const calAfterCancel = await inject({
+      method: "GET",
+      url: "/api/v1/events",
+      headers: { cookie: maya.cookie },
+    });
+    const canceledView = calAfterCancel.json().events.find((e: { id: string }) => e.id === eventId);
+    expect(canceledView).toBeTruthy();
+    expect(canceledView.canceledAt).toBeTruthy();
+    expect(canceledView.cancelReason).toBe("Storm warning at clubhouse");
+
+    const icsRes = await inject({
+      method: "GET",
+      url: "/api/v1/events/calendar.ics",
+      headers: { cookie: maya.cookie },
+    });
+    expect(icsRes.body).toContain("STATUS:CANCELLED");
+    expect(icsRes.body).toContain("[CANCELED] Club Social & Clinic");
+
+    // 5. Restore canceled event
+    const restoreRes = await inject({
+      method: "POST",
+      url: `/api/v1/events/${eventId}/restore`,
+      headers: { cookie: admin.cookie },
+    });
+    expect(restoreRes.statusCode).toBe(200);
+    const calAfterRestore = await inject({
+      method: "GET",
+      url: "/api/v1/events",
+      headers: { cookie: maya.cookie },
+    });
+    const restoredView = calAfterRestore.json().events.find((e: { id: string }) => e.id === eventId);
+    expect(restoredView.canceledAt).toBeNull();
+
+    // 6. Permanent DELETE removes it from the calendar and emails attendees when requested
+    built.emailSender.clearMemory();
+    const deleteRes = await inject({
+      method: "DELETE",
+      url: `/api/v1/events/${eventId}`,
+      headers: { cookie: admin.cookie },
+      payload: { notifyEmail: true, reason: "Rescheduled to next month" },
+    });
+    expect(deleteRes.statusCode).toBe(200);
+    expect(deleteRes.json().deletedCount).toBe(1);
+    expect(deleteRes.json().emailedCount).toBeGreaterThanOrEqual(2);
+
+    const calAfterDelete = await inject({
+      method: "GET",
+      url: "/api/v1/events",
+      headers: { cookie: maya.cookie },
+    });
+    expect(calAfterDelete.json().events.some((e: { id: string }) => e.id === eventId)).toBe(false);
+  });
 });

@@ -577,10 +577,12 @@ function openGuestRegisterModal(
     ev.guestWaiverText?.trim() ||
     (!ev.guestWaiverFileUrl ? defaultWaiverText : "");
 
+  const guestPriceCents = ev.effectiveGuestPriceCents ?? ev.guestPriceCents ?? ev.priceCents;
+
   const render = () => {
     const submitLabel =
-      ev.priceCents > 0
-        ? `Sign Waiver & Pay (${formatPrice(ev.priceCents)})`
+      guestPriceCents > 0
+        ? `Sign Waiver & Pay (${formatPrice(guestPriceCents)})`
         : ev.spotsRemaining === 0
           ? "Sign Waiver & Join Waitlist"
           : "Sign Waiver & Register";
@@ -857,6 +859,263 @@ function openMemberWaiverModal(
       try {
         await onAccept();
         closeModal();
+      } catch (err) {
+        busy = false;
+        error = (err as Error).message;
+        render();
+      }
+    });
+  };
+
+  render();
+  document.body.appendChild(backdrop);
+}
+
+function openMemberGuestsModal(
+  ev: ClubEvent,
+  opts: {
+    mode: "register_with_guests" | "guests_only";
+    defaultWaiverText: string;
+    onComplete: () => void;
+  },
+) {
+  injectGlobalStylesOnce();
+  const existing = document.getElementById("cr-member-guests-modal");
+  if (existing) existing.remove();
+
+  const backdrop = document.createElement("div");
+  backdrop.id = "cr-member-guests-modal";
+  backdrop.className = "cr-modal-backdrop";
+
+  const guestPriceCents = ev.effectiveGuestPriceCents ?? ev.guestPriceCents ?? ev.priceCents;
+  const existingGuestCount = (ev.myGuests ?? []).filter(
+    (g) => g.status === "confirmed" || g.status === "waitlisted",
+  ).length;
+  const maxRemaining =
+    ev.maxGuestsPerMember != null
+      ? Math.max(0, ev.maxGuestsPerMember - existingGuestCount)
+      : 10;
+
+  let guests: Array<{ firstName: string; lastName: string; email: string }> =
+    opts.mode === "guests_only" ? [{ firstName: "", lastName: "", email: "" }] : [];
+  let waiverAccepted = false;
+  let busy = false;
+  let error = "";
+
+  const closeModal = () => backdrop.remove();
+  backdrop.addEventListener("click", (e) => {
+    if (e.target === backdrop && !busy) closeModal();
+  });
+
+  const waiverTextToShow =
+    ev.guestWaiverText?.trim() || (!ev.guestWaiverFileUrl ? opts.defaultWaiverText : "");
+
+  const syncGuestInputsFromDom = () => {
+    guests = guests.map((g, idx) => {
+      const fn = backdrop.querySelector<HTMLInputElement>(`[data-g-first="${idx}"]`)?.value ?? g.firstName;
+      const ln = backdrop.querySelector<HTMLInputElement>(`[data-g-last="${idx}"]`)?.value ?? g.lastName;
+      const em = backdrop.querySelector<HTMLInputElement>(`[data-g-email="${idx}"]`)?.value ?? g.email;
+      return { firstName: fn, lastName: ln, email: em };
+    });
+    const wEl = backdrop.querySelector<HTMLInputElement>("[data-mg-waiver]");
+    if (wEl) waiverAccepted = wEl.checked;
+  };
+
+  const render = () => {
+    const memberCost = opts.mode === "register_with_guests" ? ev.priceCents : 0;
+    const totalCents = memberCost + guests.length * guestPriceCents;
+    const canAddMore = guests.length < maxRemaining;
+
+    const title = opts.mode === "guests_only" ? "Bring a Guest" : "Register for Event";
+    const submitLabel =
+      totalCents > 0
+        ? `Checkout (${formatPrice(totalCents)})`
+        : opts.mode === "guests_only"
+          ? `Add ${guests.length} Guest${guests.length === 1 ? "" : "s"}`
+          : guests.length > 0
+            ? `Confirm (${1 + guests.length} Spots)`
+            : "Confirm Registration";
+
+    backdrop.innerHTML = `
+      <div class="cr-modal" style="max-width:520px;max-height:90vh;overflow-y:auto;">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:10px;">
+          <div>
+            <h3 style="margin:0;font-size:19px;">${title}</h3>
+            <div class="cr-muted" style="font-size:13px;margin-top:3px;">
+              ${escapeHtml(ev.title)}${ev.startsAt ? ` &middot; ${escapeHtml(formatDateTime(ev.startsAt))}` : ""}
+            </div>
+          </div>
+          <button type="button" data-close style="background:none;border:none;font-size:20px;cursor:pointer;color:#64748b;">&times;</button>
+        </div>
+
+        <form data-mg-form style="display:flex;flex-direction:column;gap:12px;">
+          ${
+            opts.mode === "register_with_guests"
+              ? `
+            <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border-radius:10px;background:#f8fafc;border:1px solid #e2e8f0;font-size:14px;">
+              <strong>Your Member Spot</strong>
+              <span class="cr-badge ${ev.priceCents > 0 ? "cr-badge-paid" : "cr-badge-active"}">${formatPrice(ev.priceCents)}</span>
+            </div>
+          `
+              : ""
+          }
+
+          <div style="display:flex;flex-direction:column;gap:8px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <div>
+                <strong style="font-size:14px;">Guests (${formatPrice(guestPriceCents)} each)</strong>
+                ${ev.maxGuestsPerMember != null ? `<span class="cr-muted" style="font-size:12px;margin-left:6px;">Max ${ev.maxGuestsPerMember} per member</span>` : ""}
+              </div>
+              ${
+                canAddMore
+                  ? `<button type="button" class="cr-btn cr-btn-outline" style="padding:5px 10px;font-size:12px;" data-mg-add ${busy ? "disabled" : ""}>+ Add Guest</button>`
+                  : ""
+              }
+            </div>
+
+            ${
+              guests.length === 0
+                ? `<div class="cr-muted" style="font-size:13px;">Going solo? Just click <strong>${escapeHtml(submitLabel)}</strong> below, or tap <strong>+ Add Guest</strong> to bring someone along.</div>`
+                : guests
+                    .map(
+                      (g, idx) => `
+                  <div style="padding:10px 12px;border-radius:10px;border:1px solid #e2e8f0;background:#fff;display:flex;flex-direction:column;gap:8px;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;">
+                      <strong style="font-size:13px;">Guest #${idx + 1} (${formatPrice(guestPriceCents)})</strong>
+                      ${
+                        opts.mode === "register_with_guests" || guests.length > 1
+                          ? `<button type="button" data-mg-remove="${idx}" style="border:none;background:none;color:#b91c1c;font-size:12px;font-weight:600;cursor:pointer;padding:0;">Remove</button>`
+                          : ""
+                      }
+                    </div>
+                    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+                      <input class="cr-input" data-g-first="${idx}" placeholder="First Name *" value="${escapeHtml(g.firstName)}" required />
+                      <input class="cr-input" data-g-last="${idx}" placeholder="Last Name *" value="${escapeHtml(g.lastName)}" required />
+                    </div>
+                    <input class="cr-input" type="email" data-g-email="${idx}" placeholder="${ev.requireEventWaiver ? "Guest Email (recommended — sends 1-click waiver link)" : "Guest Email (optional)"}" value="${escapeHtml(g.email)}" />
+                  </div>
+                `,
+                    )
+                    .join("")
+            }
+          </div>
+
+          ${
+            opts.mode === "register_with_guests" && ev.requireEventWaiver
+              ? `
+            <div style="padding:12px;border-radius:10px;border:1px solid #e2e8f0;background:#f8fafc;">
+              <div style="font-size:13px;font-weight:700;margin-bottom:6px;">Event Liability Waiver</div>
+              ${
+                ev.guestWaiverFileUrl
+                  ? `<div style="margin-bottom:8px;"><a href="${escapeHtml(ev.guestWaiverFileUrl)}" target="_blank" rel="noopener noreferrer" class="cr-btn cr-btn-outline" style="padding:5px 10px;font-size:12px;">Open Waiver PDF &#8599;</a></div>`
+                  : ""
+              }
+              ${
+                waiverTextToShow
+                  ? `<div style="max-height:130px;overflow-y:auto;padding:10px;background:#fff;border:1px solid #e2e8f0;border-radius:8px;font-size:13px;line-height:1.5;color:#334155;white-space:pre-line;">${escapeHtml(waiverTextToShow)}</div>`
+                  : ""
+              }
+              <label style="display:flex;align-items:flex-start;gap:8px;margin-top:10px;font-size:13px;cursor:pointer;">
+                <input type="checkbox" data-mg-waiver ${waiverAccepted ? "checked" : ""} required style="margin-top:2px;" />
+                <span>I have read and agree to the event waiver for <strong>${escapeHtml(ev.title)}</strong>.</span>
+              </label>
+            </div>
+          `
+              : ""
+          }
+
+          ${
+            totalCents > 0
+              ? `
+            <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border-radius:10px;background:#f0f9ff;border:1px solid #bae6fd;font-size:14px;">
+              <strong>Total Due</strong>
+              <strong style="color:#0369a1;font-size:16px;">${formatPrice(totalCents)}</strong>
+            </div>
+          `
+              : ""
+          }
+
+          ${error ? `<div style="color:#b91c1c;font-size:13px;padding:8px 10px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;">${escapeHtml(error)}</div>` : ""}
+
+          <div style="display:flex;gap:8px;justify-content:flex-end;">
+            <button type="button" class="cr-btn cr-btn-outline" data-close ${busy ? "disabled" : ""}>Cancel</button>
+            <button type="submit" class="cr-btn" ${busy ? "disabled" : ""}>
+              ${busy ? "Processing..." : submitLabel}
+            </button>
+          </div>
+        </form>
+      </div>
+    `;
+
+    backdrop.querySelectorAll("[data-close]").forEach((el) => {
+      el.addEventListener("click", () => {
+        if (!busy) closeModal();
+      });
+    });
+
+    backdrop.querySelector("[data-mg-add]")?.addEventListener("click", () => {
+      syncGuestInputsFromDom();
+      if (guests.length < maxRemaining) {
+        guests.push({ firstName: "", lastName: "", email: "" });
+        error = "";
+        render();
+      }
+    });
+
+    backdrop.querySelectorAll<HTMLButtonElement>("[data-mg-remove]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        syncGuestInputsFromDom();
+        const idx = Number(btn.getAttribute("data-mg-remove"));
+        guests.splice(idx, 1);
+        error = "";
+        render();
+      });
+    });
+
+    backdrop.querySelector<HTMLFormElement>("[data-mg-form]")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      syncGuestInputsFromDom();
+
+      const cleanedGuests = guests.map((g) => ({
+        firstName: g.firstName.trim(),
+        lastName: g.lastName.trim(),
+        ...(g.email.trim() ? { email: g.email.trim().toLowerCase() } : {}),
+      }));
+      for (const g of cleanedGuests) {
+        if (!g.firstName || !g.lastName) {
+          error = "Please enter both first and last name for each guest.";
+          render();
+          return;
+        }
+      }
+      if (opts.mode === "guests_only" && cleanedGuests.length === 0) {
+        error = "Add at least one guest.";
+        render();
+        return;
+      }
+      if (opts.mode === "register_with_guests" && ev.requireEventWaiver && !waiverAccepted) {
+        error = "Please agree to the event waiver before registering.";
+        render();
+        return;
+      }
+
+      busy = true;
+      error = "";
+      render();
+      try {
+        const res =
+          opts.mode === "guests_only"
+            ? await defaultClient.addEventGuests(ev.id, cleanedGuests)
+            : await defaultClient.registerEvent(ev.id, {
+                ...(ev.requireEventWaiver ? { waiverAccepted: true } : {}),
+                ...(cleanedGuests.length > 0 ? { guests: cleanedGuests } : {}),
+              });
+        if (res.requiresPayment && res.checkoutUrl) {
+          window.location.href = toSafeCheckoutTarget(res.checkoutUrl);
+          return;
+        }
+        closeModal();
+        opts.onComplete();
       } catch (err) {
         busy = false;
         error = (err as Error).message;
@@ -1504,6 +1763,40 @@ class CrCalendarElement extends HTMLElement {
         });
       });
 
+      listEl.querySelectorAll("[data-add-guest]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const eventId = btn.getAttribute("data-add-guest")!;
+          const targetEv = this.allEvents.find((e) => e.id === eventId);
+          if (!targetEv) return;
+          const settings = await defaultClient.getSettings().catch(() => null);
+          openMemberGuestsModal(targetEv, {
+            mode: "guests_only",
+            defaultWaiverText:
+              settings?.waiverText ??
+              "I accept the club liability waiver and release of claims for this event.",
+            onComplete: () => void this.loadData(),
+          });
+        });
+      });
+
+      listEl.querySelectorAll("[data-remove-guest]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const eventId = btn.getAttribute("data-event-id")!;
+          const regId = btn.getAttribute("data-remove-guest")!;
+          const button = btn as HTMLButtonElement;
+          button.disabled = true;
+          button.textContent = "Removing...";
+          try {
+            await defaultClient.removeEventGuest(eventId, regId);
+            await this.loadData();
+          } catch (err) {
+            alert((err as Error).message);
+            button.disabled = false;
+            button.textContent = "Remove";
+          }
+        });
+      });
+
       listEl.querySelectorAll("[data-cancel]").forEach((btn) => {
         btn.addEventListener("click", async () => {
           const eventId = btn.getAttribute("data-cancel")!;
@@ -1545,6 +1838,18 @@ class CrCalendarElement extends HTMLElement {
 
   private async handleRegister(eventId: string, btn: HTMLButtonElement) {
     const targetEv = this.allEvents.find((e) => e.id === eventId);
+    if (targetEv?.allowMemberGuests) {
+      const settings = await defaultClient.getSettings().catch(() => null);
+      openMemberGuestsModal(targetEv, {
+        mode: "register_with_guests",
+        defaultWaiverText:
+          settings?.waiverText ??
+          "I accept the club liability waiver and release of claims for this event.",
+        onComplete: () => void this.loadData(),
+      });
+      return;
+    }
+
     if (targetEv?.requireEventWaiver) {
       const settings = await defaultClient.getSettings().catch(() => null);
       const fallbackWaiver =
@@ -1585,6 +1890,13 @@ class CrCalendarElement extends HTMLElement {
 
   private renderEventCard(ev: ClubEvent, user: ClubUser | null): string {
     const reg = ev.myRegistration;
+    const isCanceled = Boolean(ev.canceledAt);
+    const guestPriceCents = ev.effectiveGuestPriceCents ?? ev.guestPriceCents ?? ev.priceCents;
+    const myGuests = (ev.myGuests ?? []).filter((g) => g.status === "confirmed" || g.status === "waitlisted");
+    const canBringMoreGuests =
+      Boolean(ev.allowMemberGuests) &&
+      !isCanceled &&
+      (ev.maxGuestsPerMember == null || myGuests.length < ev.maxGuestsPerMember);
 
     const whenHtml =
       ev.startsAt == null
@@ -1606,10 +1918,15 @@ class CrCalendarElement extends HTMLElement {
           );
 
     let actionHtml = "";
-    if (reg && reg.status === "confirmed") {
+    if (isCanceled) {
+      actionHtml = `<span class="cr-badge" style="background:#fee2e2;color:#b91c1c;font-weight:700;">Canceled</span>`;
+    } else if (reg && reg.status === "confirmed") {
+      const addGuestLabel =
+        guestPriceCents > 0 ? `+ Add Guest (${formatPrice(guestPriceCents)})` : "+ Add Guest";
       actionHtml = `
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <span class="cr-badge cr-badge-active">&#10003; Registered</span>
+          ${canBringMoreGuests ? `<button type="button" class="cr-btn cr-btn-outline" style="padding:6px 12px;font-size:13px;" data-add-guest="${ev.id}">${addGuestLabel}</button>` : ""}
           <button type="button" class="cr-btn cr-btn-outline" style="padding:6px 12px;font-size:13px;" data-cancel="${ev.id}">Unregister</button>
         </div>
       `;
@@ -1624,8 +1941,8 @@ class CrCalendarElement extends HTMLElement {
       actionHtml = `<a href="/join.html" class="cr-btn cr-btn-outline">Renew Membership to Register</a>`;
     } else if (!user && !ev.membershipRequired) {
       const label =
-        ev.priceCents > 0
-          ? `Register as Guest (${formatPrice(ev.priceCents)})`
+        guestPriceCents > 0
+          ? `Register as Guest (${formatPrice(guestPriceCents)})`
           : ev.spotsRemaining === 0
             ? "Join Waitlist as Guest"
             : "Register as Guest";
@@ -1640,26 +1957,67 @@ class CrCalendarElement extends HTMLElement {
       actionHtml = `<button type="button" class="cr-btn" data-register="${ev.id}">${label}</button>`;
     }
 
+    const showGuestPriceBadge =
+      (ev.allowMemberGuests || !ev.membershipRequired) && guestPriceCents !== ev.priceCents;
+
+    const myGuestsHtml =
+      myGuests.length > 0
+        ? `
+          <div style="padding:10px 12px;border-radius:10px;background:#f8fafc;border:1px solid #e2e8f0;font-size:13px;display:flex;flex-direction:column;gap:6px;">
+            <strong style="font-size:12px;text-transform:uppercase;letter-spacing:0.04em;color:#475569;">Your Guests (${myGuests.length})</strong>
+            ${myGuests
+              .map(
+                (g) => `
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <span>${escapeHtml(g.guestName)}</span>
+                  <span class="cr-badge ${g.paymentStatus === "paid" ? "cr-badge-active" : "cr-badge-paid"}" style="font-size:11px;">
+                    ${g.paymentStatus === "paid" ? "Paid" : g.status === "waitlisted" ? "Waitlisted" : "Confirmed"}
+                  </span>
+                  ${ev.requireEventWaiver && !g.guestWaiverSigned ? `<span class="cr-badge" style="background:#fef3c7;color:#92400e;font-size:11px;">Waiver Pending</span>` : ""}
+                </div>
+                ${
+                  g.paymentStatus !== "paid" && !isCanceled
+                    ? `<button type="button" class="cr-btn cr-btn-outline" style="padding:3px 8px;font-size:11px;" data-event-id="${ev.id}" data-remove-guest="${g.id}">Remove</button>`
+                    : ""
+                }
+              </div>
+            `,
+              )
+              .join("")}
+          </div>
+        `
+        : "";
+
     return `
-      <div class="cr-card" id="event-${ev.id}" style="display:flex;flex-direction:column;gap:10px;">
+      <div class="cr-card" id="event-${ev.id}" style="display:flex;flex-direction:column;gap:10px;${isCanceled ? "opacity:0.78;border-color:#fecaca;background:#fffbfb;" : ""}">
         <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
           <div>
             <div style="display:flex;gap:6px;align-items:center;margin-bottom:6px;flex-wrap:wrap;">
+              ${isCanceled ? `<span class="cr-badge" style="background:#fee2e2;color:#b91c1c;font-weight:700;">CANCELED</span>` : ""}
               <span class="cr-badge ${categoryClass(ev.category)}" ${this.getCategoryBadgeStyle(ev.category)}>${escapeHtml(ev.category)}</span>
               <span class="cr-badge ${ev.priceCents > 0 ? "cr-badge-paid" : "cr-badge-active"}">${formatPrice(ev.priceCents)}</span>
-              ${!ev.membershipRequired ? `<span class="cr-badge" style="background:#e0f2fe;color:#0369a1;">Open to Guests</span>` : ""}
+              ${showGuestPriceBadge ? `<span class="cr-badge" style="background:#e0f2fe;color:#0369a1;">Guests: ${formatPrice(guestPriceCents)}</span>` : ""}
+              ${ev.allowMemberGuests && !showGuestPriceBadge ? `<span class="cr-badge" style="background:#e0f2fe;color:#0369a1;">Guests Welcome</span>` : ""}
+              ${!ev.membershipRequired && !ev.allowMemberGuests ? `<span class="cr-badge" style="background:#e0f2fe;color:#0369a1;">Open to Guests</span>` : ""}
               ${ev.requireEventWaiver ? `<span class="cr-badge" style="background:#fef3c7;color:#92400e;">Waiver Required</span>` : ""}
             </div>
-            <h3 style="margin:0;font-size:18px;">${escapeHtml(ev.title)}</h3>
+            <h3 style="margin:0;font-size:18px;${isCanceled ? "text-decoration:line-through;color:#991b1b;" : ""}">${escapeHtml(ev.title)}</h3>
           </div>
           <div>${actionHtml}</div>
         </div>
+        ${
+          isCanceled && ev.cancelReason
+            ? `<div style="padding:10px 12px;border-radius:8px;background:#fef2f2;border:1px solid #fecaca;color:#991b1b;font-size:13px;"><strong>Cancellation note:</strong> ${escapeHtml(ev.cancelReason)}</div>`
+            : ""
+        }
         <div class="cr-muted" style="display:flex;gap:16px;flex-wrap:wrap;align-items:center;">
           <span><strong>When:</strong> ${whenHtml}</span>
           <span><strong>Where:</strong> ${whereHtml}</span>
           <span><strong>Roster:</strong> ${rosterHtml}</span>
         </div>
         ${ev.description ? `<p style="margin:0;font-size:14px;line-height:1.55;color:#334155;white-space:pre-line;">${renderSafeRichText(ev.description)}</p>` : ""}
+        ${myGuestsHtml}
         ${
           Boolean(user) && ev.workoutNotes?.trim()
             ? `<div class="cr-workout-box"><div class="cr-workout-label">Workout</div><div style="white-space:pre-line;">${renderSafeRichText(ev.workoutNotes.trim())}</div></div>`
@@ -1714,11 +2072,15 @@ class CrCalendarElement extends HTMLElement {
 
       const pills = dayEvents
         .map((ev) => {
-          const check = ev.myRegistration?.status === "confirmed" ? "&#10003; " : "";
+          const isCanceled = Boolean(ev.canceledAt);
+          const check = !isCanceled && ev.myRegistration?.status === "confirmed" ? "&#10003; " : "";
           const timeStr = ev.startsAt
             ? new Date(ev.startsAt).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
             : "";
-          return `<a href="#event-${ev.id}" class="cr-cal-pill ${categoryClass(ev.category)}" ${this.getCategoryBadgeStyle(ev.category)} title="${escapeHtml(`${ev.title} (${timeStr})`)}">${check}${escapeHtml(ev.title)}</a>`;
+          const pillStyle = isCanceled
+            ? `style="background:#fee2e2;color:#b91c1c;text-decoration:line-through;"`
+            : this.getCategoryBadgeStyle(ev.category);
+          return `<a href="#event-${ev.id}" class="cr-cal-pill ${categoryClass(ev.category)}" ${pillStyle} title="${escapeHtml(`${isCanceled ? "[CANCELED] " : ""}${ev.title} (${timeStr})`)}">${check}${escapeHtml(ev.title)}</a>`;
         })
         .join("");
 

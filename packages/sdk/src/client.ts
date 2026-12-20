@@ -34,6 +34,10 @@ export interface ClubEvent {
   endsAt: string | null;
   capacity: number | null;
   priceCents: number;
+  guestPriceCents?: number | null;
+  effectiveGuestPriceCents?: number;
+  allowMemberGuests?: boolean;
+  maxGuestsPerMember?: number | null;
   membershipRequired: boolean;
   requireEventWaiver?: boolean;
   guestsAllowed?: boolean;
@@ -43,6 +47,8 @@ export interface ClubEvent {
   guestWaiverFileUrl?: string | null;
   seriesId?: string | null;
   slackPostedAt?: string | null;
+  canceledAt?: string | null;
+  cancelReason?: string | null;
   coachName: string | null;
   confirmedCount: number | null;
   waitlistedCount: number | null;
@@ -50,6 +56,14 @@ export interface ClubEvent {
   descriptionHidden?: boolean;
   detailsHidden?: boolean;
   myRegistration: { id: string; status: string; paymentStatus: string } | null;
+  myGuests?: Array<{
+    id: string;
+    guestName: string;
+    guestEmail: string | null;
+    status: string;
+    paymentStatus: string;
+    guestWaiverSigned: boolean;
+  }>;
 }
 
 export interface CalendarSubscriptionInfo {
@@ -389,7 +403,13 @@ export class ClubRosterClient {
     });
   }
 
-  async registerEvent(eventId: string, opts?: { waiverAccepted?: boolean }) {
+  async registerEvent(
+    eventId: string,
+    opts?: {
+      waiverAccepted?: boolean;
+      guests?: Array<{ firstName: string; lastName: string; email?: string; notes?: string }>;
+    },
+  ) {
     return this.request<{
       ok: boolean;
       requiresPayment?: boolean;
@@ -399,9 +419,34 @@ export class ClubRosterClient {
       method: "POST",
       body: JSON.stringify({
         ...(opts?.waiverAccepted ? { waiverAccepted: true } : {}),
+        ...(opts?.guests && opts.guests.length > 0 ? { guests: opts.guests } : {}),
         successUrl: `${window.location.origin}${window.location.pathname}?registered=${eventId}`,
         cancelUrl: `${window.location.origin}${window.location.pathname}`,
       }),
+    });
+  }
+
+  async addEventGuests(
+    eventId: string,
+    guests: Array<{ firstName: string; lastName: string; email?: string; notes?: string }>,
+  ) {
+    return this.request<{
+      ok: boolean;
+      requiresPayment?: boolean;
+      checkoutUrl?: string;
+    }>(`/api/v1/events/${eventId}/guests`, {
+      method: "POST",
+      body: JSON.stringify({
+        guests,
+        successUrl: `${window.location.origin}${window.location.pathname}?registered=${eventId}`,
+        cancelUrl: `${window.location.origin}${window.location.pathname}`,
+      }),
+    });
+  }
+
+  async removeEventGuest(eventId: string, registrationId: string) {
+    return this.request<{ ok: boolean }>(`/api/v1/events/${eventId}/guests/${registrationId}`, {
+      method: "DELETE",
     });
   }
 

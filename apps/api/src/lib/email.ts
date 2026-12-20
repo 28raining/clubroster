@@ -142,7 +142,7 @@ function applyAccentToBareLinks(html: string, accentColor: string): string {
   return html.replace(/<a\b(?![^>]*\bstyle=)([^>]*)>/gi, `<a style="color:${accentColor};"$1>`);
 }
 
-function renderBrandedEmailShell(params: {
+export function renderBrandedEmailShell(params: {
   clubName: string;
   heading: string;
   bodyHtml: string;

@@ -237,7 +237,7 @@ export function CoachView() {
         <button
           type="button"
           className="btn btn-lg"
-          disabled={!selectedEventId}
+          disabled={!selectedEventId || Boolean(selectedEvent?.canceledAt)}
           onClick={() => setWalkupOpen(true)}
         >
           + Add Athlete
@@ -263,20 +263,35 @@ export function CoachView() {
           >
             {events.map((ev) => (
               <option key={ev.id} value={ev.id}>
-                {ev.title} — {new Date(ev.startsAt).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}
+                {ev.canceledAt ? "[CANCELED] " : ""}{ev.title} — {new Date(ev.startsAt).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}
               </option>
             ))}
           </select>
         )}
         {selectedEvent && (
-          <div style={{ display: "flex", gap: 14, marginTop: 10, flexWrap: "wrap", fontSize: 14 }}>
-            <span><strong>Location:</strong> {selectedEvent.location}</span>
-            <span><strong>Registered:</strong> {roster.length}</span>
-            {enableCheckin && <span><strong>Checked In:</strong> {checkedInCount} / {roster.length}</span>}
-            {selectedEvent.priceCents > 0 && (
-              <span className="badge badge-amber">Paid: ${(selectedEvent.priceCents / 100).toFixed(0)}</span>
+          <>
+            {selectedEvent.canceledAt && (
+              <div className="alert-err" style={{ marginTop: 10, marginBottom: 0 }}>
+                <strong>Session Canceled</strong>
+                {selectedEvent.cancelReason ? ` — ${selectedEvent.cancelReason}` : ""}
+              </div>
             )}
-          </div>
+            <div style={{ display: "flex", gap: 14, marginTop: 10, flexWrap: "wrap", fontSize: 14 }}>
+              <span><strong>Location:</strong> {selectedEvent.location}</span>
+              <span><strong>Registered:</strong> {roster.length}</span>
+              {enableCheckin && <span><strong>Checked In:</strong> {checkedInCount} / {roster.length}</span>}
+              {selectedEvent.priceCents > 0 && (
+                <span className="badge badge-amber">Paid: ${(selectedEvent.priceCents / 100).toFixed(0)}</span>
+              )}
+              {selectedEvent.allowMemberGuests && (
+                <span className="badge badge-blue">
+                  Guests: {(selectedEvent.effectiveGuestPriceCents ?? selectedEvent.priceCents) > 0
+                    ? `$${((selectedEvent.effectiveGuestPriceCents ?? selectedEvent.priceCents) / 100).toFixed(0)}`
+                    : "Free"}
+                </span>
+              )}
+            </div>
+          </>
         )}
       </div>
 
@@ -374,7 +389,9 @@ export function CoachView() {
                           : "badge-red"
                     }`}
                   >
-                    {formatMembershipBadge(item.membershipStatus)}
+                    {item.invitedByName
+                      ? `Guest of ${item.invitedByName}`
+                      : formatMembershipBadge(item.membershipStatus)}
                   </span>
                   <span className={`badge ${item.hasWaiver ? "badge-green" : "badge-amber"}`}>
                     {item.hasWaiver ? "Waiver OK" : "Needs Waiver"}

@@ -228,6 +228,74 @@ export function buildEventSlackPayload(input: {
   };
 }
 
+export function buildEventCanceledSlackPayload(input: {
+  clubName: string;
+  appUrl: string;
+  event: {
+    id: string;
+    title: string;
+    category: string;
+    location: string;
+    startsAt: Date;
+  };
+  reason?: string | null;
+  canceledByName?: string | null;
+  deleted?: boolean;
+}): SlackWebhookPayload {
+  const { clubName, appUrl, event, reason, canceledByName, deleted } = input;
+  const startUnix = Math.floor(event.startsAt.getTime() / 1000);
+  const fallbackDate = event.startsAt.toUTCString();
+  const slackDate = `<!date^${startUnix}^{date_short_pretty} at {time}|${fallbackDate}>`;
+  const cleanUrl = appUrl.replace(/\/$/, "");
+  const calendarUrl = `${cleanUrl}/calendar.html`;
+  const verb = deleted ? "Removed" : "Canceled";
+  const headerText = truncateText(`CANCELED: ${event.title}`, 145);
+  const fallbackText = `CANCELED: ${event.title} (${event.location})${reason ? ` — ${reason}` : ""}`;
+
+  const blocks: Array<Record<string, unknown>> = [
+    {
+      type: "header",
+      text: {
+        type: "plain_text",
+        text: headerText,
+        emoji: true,
+      },
+    },
+    {
+      type: "section",
+      fields: [
+        { type: "mrkdwn", text: `*Was Scheduled:*\n${slackDate}` },
+        { type: "mrkdwn", text: `*Location:*\n${escapeSlackMrkdwn(event.location)}` },
+      ],
+    },
+  ];
+
+  if (reason?.trim()) {
+    blocks.push({
+      type: "section",
+      text: {
+        type: "mrkdwn",
+        text: `*Reason:*\n${escapeSlackMrkdwn(truncateText(reason.trim(), 2000))}`,
+      },
+    });
+  }
+
+  blocks.push({
+    type: "context",
+    elements: [
+      {
+        type: "mrkdwn",
+        text: `${verb} by ${escapeSlackMrkdwn(canceledByName || clubName)} · <${calendarUrl}|View Club Calendar>`,
+      },
+    ],
+  });
+
+  return {
+    text: fallbackText,
+    blocks,
+  };
+}
+
 export function buildTestSlackPayload(
   clubName: string,
   appUrl: string,

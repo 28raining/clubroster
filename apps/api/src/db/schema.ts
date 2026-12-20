@@ -143,6 +143,9 @@ export const events = sqliteTable(
     endsAt: integer("ends_at", { mode: "timestamp_ms" }).notNull(),
     capacity: integer("capacity"),
     priceCents: integer("price_cents").notNull().default(0),
+    guestPriceCents: integer("guest_price_cents"),
+    allowMemberGuests: integer("allow_member_guests", { mode: "boolean" }).notNull().default(false),
+    maxGuestsPerMember: integer("max_guests_per_member"),
     membershipRequired: integer("membership_required", { mode: "boolean" }).notNull().default(true),
     requireEventWaiver: integer("require_event_waiver", { mode: "boolean" }).notNull().default(false),
     guestWaiverText: text("guest_waiver_text"),
@@ -153,6 +156,7 @@ export const events = sqliteTable(
     slackPostedAt: integer("slack_posted_at", { mode: "timestamp_ms" }),
     slackAutoPostHoursBefore: integer("slack_auto_post_hours_before"),
     canceledAt: integer("canceled_at", { mode: "timestamp_ms" }),
+    cancelReason: text("cancel_reason"),
     createdAt: nowMs("created_at"),
   },
   (t) => [
@@ -169,6 +173,7 @@ export const eventRegistrations = sqliteTable(
       .notNull()
       .references(() => events.id, { onDelete: "cascade" }),
     userId: text("user_id").references(() => users.id, { onDelete: "set null" }),
+    invitedByUserId: text("invited_by_user_id").references(() => users.id, { onDelete: "set null" }),
     guestName: text("guest_name"),
     guestEmail: text("guest_email"),
     status: text("status").notNull().default("confirmed"), // confirmed | waitlisted | pending_payment | canceled
@@ -178,7 +183,8 @@ export const eventRegistrations = sqliteTable(
     guestWaiverSigned: integer("guest_waiver_signed", { mode: "boolean" }).notNull().default(false),
     guestWaiverAcceptedAt: integer("guest_waiver_accepted_at", { mode: "timestamp_ms" }),
     guestWaiverIp: text("guest_waiver_ip"),
-    paymentStatus: text("payment_status").notNull().default("free"), // free | pending | paid | comped
+    guestWaiverToken: text("guest_waiver_token").unique(),
+    paymentStatus: text("payment_status").notNull().default("free"), // free | pending | paid | comped | refunded
     stripeCheckoutSessionId: text("stripe_checkout_session_id"),
     notes: text("notes"),
     createdAt: nowMs("created_at"),
@@ -187,6 +193,7 @@ export const eventRegistrations = sqliteTable(
   (t) => [
     index("event_regs_event_idx").on(t.eventId),
     index("event_regs_user_idx").on(t.userId),
+    index("event_regs_invited_by_idx").on(t.invitedByUserId),
   ],
 );
 

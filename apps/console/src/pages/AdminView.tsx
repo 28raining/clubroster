@@ -674,6 +674,9 @@ export function AdminView() {
   const [evEnds, setEvEnds] = useState("");
   const [evCap, setEvCap] = useState("24");
   const [evPrice, setEvPrice] = useState("0");
+  const [evGuestPrice, setEvGuestPrice] = useState("");
+  const [evAllowMemberGuests, setEvAllowMemberGuests] = useState(false);
+  const [evMaxGuests, setEvMaxGuests] = useState("");
   const [evDesc, setEvDesc] = useState("");
   const [evWorkout, setEvWorkout] = useState("");
   const [evAllowGuests, setEvAllowGuests] = useState(false);
@@ -695,6 +698,9 @@ export function AdminView() {
   const [editEvEnds, setEditEvEnds] = useState("");
   const [editEvCap, setEditEvCap] = useState("");
   const [editEvPrice, setEditEvPrice] = useState("0");
+  const [editEvGuestPrice, setEditEvGuestPrice] = useState("");
+  const [editEvAllowMemberGuests, setEditEvAllowMemberGuests] = useState(false);
+  const [editEvMaxGuests, setEditEvMaxGuests] = useState("");
   const [editEvMembershipRequired, setEditEvMembershipRequired] = useState(true);
   const [editEvRequireWaiver, setEditEvRequireWaiver] = useState(false);
   const [editEvWaiverText, setEditEvWaiverText] = useState("");
@@ -708,6 +714,19 @@ export function AdminView() {
   const [editSlackTargetId, setEditSlackTargetId] = useState("");
   const [editEventError, setEditEventError] = useState("");
   const [savingEventEdit, setSavingEventEdit] = useState(false);
+
+  // Cancel / Delete Event modal state
+  const [eventActionModal, setEventActionModal] = useState<{
+    event: SessionEvent;
+    mode: "cancel" | "delete";
+  } | null>(null);
+  const [evActionScope, setEvActionScope] = useState<"single" | "series">("single");
+  const [evActionReason, setEvActionReason] = useState("");
+  const [evActionNotifyEmail, setEvActionNotifyEmail] = useState(true);
+  const [evActionNotifySlack, setEvActionNotifySlack] = useState(false);
+  const [evActionRefundPaid, setEvActionRefundPaid] = useState(false);
+  const [evActionBusy, setEvActionBusy] = useState(false);
+  const [evActionError, setEvActionError] = useState("");
 
   // Membership Tier form state
   const [mtSlug, setMtSlug] = useState("");
@@ -1195,6 +1214,9 @@ export function AdminView() {
             endsAt: new Date(evEnds).toISOString(),
             capacity: evCap ? Number(evCap) : null,
             priceCents: Math.round(Number(evPrice || 0) * 100),
+            guestPriceCents: evGuestPrice.trim() !== "" ? Math.round(Number(evGuestPrice) * 100) : null,
+            allowMemberGuests: evAllowMemberGuests,
+            maxGuestsPerMember: evAllowMemberGuests && evMaxGuests.trim() !== "" ? Number(evMaxGuests) : null,
             membershipRequired: !evAllowGuests,
             requireEventWaiver: evRequireWaiver,
             ...((evAllowGuests || evRequireWaiver) && evGuestWaiverText.trim()
@@ -1217,6 +1239,9 @@ export function AdminView() {
         setEvDesc("");
         setEvWorkout("");
         setEvAllowGuests(false);
+        setEvAllowMemberGuests(false);
+        setEvGuestPrice("");
+        setEvMaxGuests("");
         setEvRequireWaiver(false);
         setEvGuestWaiverText("");
         setEvGuestWaiverFileName(null);
@@ -1245,6 +1270,13 @@ export function AdminView() {
     setEditEvEnds(toLocalDateTimeInput(ev.endsAt));
     setEditEvCap(ev.capacity != null ? String(ev.capacity) : "");
     setEditEvPrice(ev.priceCents ? (ev.priceCents / 100).toFixed(2).replace(/\.00$/, "") : "0");
+    setEditEvGuestPrice(
+      ev.guestPriceCents != null
+        ? (ev.guestPriceCents / 100).toFixed(2).replace(/\.00$/, "")
+        : "",
+    );
+    setEditEvAllowMemberGuests(Boolean(ev.allowMemberGuests));
+    setEditEvMaxGuests(ev.maxGuestsPerMember != null ? String(ev.maxGuestsPerMember) : "");
     setEditEvMembershipRequired(Boolean(ev.membershipRequired));
     setEditEvRequireWaiver(Boolean(ev.requireEventWaiver));
     setEditEvWaiverText(ev.guestWaiverText ?? "");
@@ -1277,6 +1309,13 @@ export function AdminView() {
     setEvDesc(ev.description ?? "");
     setEvWorkout(ev.workoutNotes ?? "");
     setEvAllowGuests(!ev.membershipRequired);
+    setEvAllowMemberGuests(Boolean(ev.allowMemberGuests));
+    setEvGuestPrice(
+      ev.guestPriceCents != null
+        ? (ev.guestPriceCents / 100).toFixed(2).replace(/\.00$/, "")
+        : "",
+    );
+    setEvMaxGuests(ev.maxGuestsPerMember != null ? String(ev.maxGuestsPerMember) : "");
     setEvRequireWaiver(Boolean(ev.requireEventWaiver));
     setEvGuestWaiverText(ev.guestWaiverText ?? "");
     setEvGuestWaiverFileName(null);
@@ -1363,6 +1402,15 @@ export function AdminView() {
           endsAt: endsDate.toISOString(),
           capacity: parsedCap,
           priceCents: parsedPriceCents,
+          guestPriceCents:
+            editEvGuestPrice.trim() !== ""
+              ? Math.max(0, Math.round(Number(editEvGuestPrice) * 100))
+              : null,
+          allowMemberGuests: editEvAllowMemberGuests,
+          maxGuestsPerMember:
+            editEvAllowMemberGuests && editEvMaxGuests.trim() !== ""
+              ? Number(editEvMaxGuests)
+              : null,
           membershipRequired: editEvMembershipRequired,
           requireEventWaiver: editEvRequireWaiver,
           guestWaiverText: editEvWaiverText.trim() || null,
@@ -1423,18 +1471,82 @@ export function AdminView() {
     });
   };
 
-  const handleCancelEvent = async (ev: SessionEvent, scope: "single" | "series") => {
-    await runAction(`event:cancel:${scope}:${ev.id}`, async () => {
-      const qs = scope === "series" ? "?scope=series" : "";
+  const openEventActionModal = (ev: SessionEvent, mode: "cancel" | "delete") => {
+    const isPaid = ev.priceCents > 0 || (ev.guestPriceCents ?? 0) > 0;
+    setEventActionModal({ event: ev, mode });
+    setEvActionScope("single");
+    setEvActionReason(ev.cancelReason ?? "");
+    setEvActionNotifyEmail(mode === "cancel");
+    setEvActionNotifySlack(mode === "cancel" && settings.slackWebhooks.length > 0);
+    setEvActionRefundPaid(isPaid);
+    setEvActionError("");
+  };
+
+  const handleConfirmEventAction = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!eventActionModal || evActionBusy) return;
+    const { event: ev, mode } = eventActionModal;
+    setEvActionBusy(true);
+    setEvActionError("");
+    try {
+      const payload = {
+        scope: ev.seriesId ? evActionScope : "single",
+        reason: evActionReason.trim() || undefined,
+        notifyEmail: evActionNotifyEmail,
+        notifySlack: evActionNotifySlack,
+        refundPaid: evActionRefundPaid,
+      };
+      const res = await apiFetch<{
+        ok: boolean;
+        canceledCount?: number;
+        deletedCount?: number;
+        emailedCount?: number;
+        refundedCount?: number;
+        refundErrors?: string[];
+        slack?: { posted: boolean; channels: string[]; error?: string };
+      }>(mode === "cancel" ? `/api/v1/events/${ev.id}/cancel` : `/api/v1/events/${ev.id}`, {
+        method: mode === "cancel" ? "POST" : "DELETE",
+        body: JSON.stringify(payload),
+      });
+      const count = mode === "cancel" ? (res.canceledCount ?? 1) : (res.deletedCount ?? 1);
+      const parts = [
+        mode === "cancel"
+          ? count > 1
+            ? `Canceled ${count} upcoming sessions in "${ev.title}" series.`
+            : `Canceled "${ev.title}" (still visible on calendar as Canceled).`
+          : count > 1
+            ? `Deleted ${count} sessions in "${ev.title}" series.`
+            : `Deleted "${ev.title}" from the calendar.`,
+      ];
+      if (res.emailedCount) parts.push(`Emailed ${res.emailedCount} attendee(s).`);
+      if (res.refundedCount) parts.push(`Refunded ${res.refundedCount} payment(s).`);
+      if (res.slack?.posted) parts.push(`Posted to Slack (${res.slack.channels.join(", ")}).`);
+      setStatusMsg(parts.join(" "));
+      if (res.refundErrors && res.refundErrors.length > 0) {
+        setError(`Some refunds failed: ${res.refundErrors.join("; ")}`);
+      } else if (evActionNotifySlack && res.slack && !res.slack.posted) {
+        setError(res.slack.error ?? "Slack notification failed.");
+      } else {
+        setError("");
+      }
+      setEventActionModal(null);
+      await loadAll();
+    } catch (err) {
+      setEvActionError((err as Error).message);
+    } finally {
+      setEvActionBusy(false);
+    }
+  };
+
+  const handleRestoreEvent = async (ev: SessionEvent) => {
+    await runAction(`event:restore:${ev.id}`, async () => {
       try {
-        const res = await apiFetch<{ canceledCount?: number }>(`/api/v1/events/${ev.id}${qs}`, {
-          method: "DELETE",
+        await apiFetch(`/api/v1/events/${ev.id}/restore`, {
+          method: "POST",
+          body: JSON.stringify({ scope: "single" }),
         });
-        setStatusMsg(
-          scope === "series"
-            ? `Canceled ${res.canceledCount ?? 1} upcoming sessions in series.`
-            : `Canceled "${ev.title}".`,
-        );
+        setStatusMsg(`Restored "${ev.title}" back to active.`);
+        setError("");
         await loadAll();
       } catch (err) {
         setError((err as Error).message);
@@ -2347,11 +2459,53 @@ export function AdminView() {
               <label style={{ display: "inline-flex", gap: 8, alignItems: "center", fontSize: 14, fontWeight: 600, cursor: "pointer" }}>
                 <input
                   type="checkbox"
+                  checked={evAllowMemberGuests}
+                  onChange={(e) => setEvAllowMemberGuests(e.target.checked)}
+                />
+                Allow signed-in members to bring guests (+1)
+              </label>
+              <label style={{ display: "inline-flex", gap: 8, alignItems: "center", fontSize: 14, fontWeight: 600, cursor: "pointer" }}>
+                <input
+                  type="checkbox"
                   checked={evAllowGuests}
                   onChange={(e) => setEvAllowGuests(e.target.checked)}
                 />
-                Allow non-member guests to register &amp; sign a waiver
+                Allow non-member guests to self-register &amp; sign a waiver
               </label>
+              {(evAllowMemberGuests || evAllowGuests) && (
+                <div style={{ display: "grid", gap: 10, gridTemplateColumns: "repeat(auto-fit,minmax(180px,1fr))" }}>
+                  <div>
+                    <label style={{ fontWeight: 700, fontSize: 12, display: "block", marginBottom: 4 }}>
+                      Guest Price USD (blank = same as member)
+                    </label>
+                    <input
+                      className="input"
+                      type="number"
+                      min={0}
+                      step="0.01"
+                      placeholder={evPrice || "0"}
+                      value={evGuestPrice}
+                      onChange={(e) => setEvGuestPrice(e.target.value)}
+                    />
+                  </div>
+                  {evAllowMemberGuests && (
+                    <div>
+                      <label style={{ fontWeight: 700, fontSize: 12, display: "block", marginBottom: 4 }}>
+                        Max Guests per Member (optional)
+                      </label>
+                      <input
+                        className="input"
+                        type="number"
+                        min={1}
+                        max={20}
+                        placeholder="Unlimited"
+                        value={evMaxGuests}
+                        onChange={(e) => setEvMaxGuests(e.target.value)}
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
               <label style={{ display: "inline-flex", gap: 8, alignItems: "center", fontSize: 14, fontWeight: 600, cursor: "pointer" }}>
                 <input
                   type="checkbox"
@@ -2469,11 +2623,18 @@ export function AdminView() {
                 </tr>
               </thead>
               <tbody>
-                {events.map((ev) => (
-                  <tr key={ev.id}>
+                {events.map((ev) => {
+                  const effGuestPrice = ev.effectiveGuestPriceCents ?? ev.guestPriceCents ?? ev.priceCents;
+                  const showGuestPrice = (ev.allowMemberGuests || !ev.membershipRequired) && effGuestPrice !== ev.priceCents;
+                  return (
+                  <tr key={ev.id} style={ev.canceledAt ? { opacity: 0.72, background: "#fef2f2" } : undefined}>
                     <td>
-                      <strong>{ev.title}</strong>
-                      {!ev.membershipRequired && <span className="badge badge-blue" style={{ marginLeft: 6 }}>Guests OK</span>}
+                      <strong style={ev.canceledAt ? { textDecoration: "line-through", color: "#991b1b" } : undefined}>
+                        {ev.title}
+                      </strong>
+                      {ev.canceledAt && <span className="badge badge-red" style={{ marginLeft: 6 }}>Canceled</span>}
+                      {ev.allowMemberGuests && <span className="badge badge-blue" style={{ marginLeft: 6 }}>+1 Guests</span>}
+                      {!ev.membershipRequired && <span className="badge badge-blue" style={{ marginLeft: 6 }}>Open to Guests</span>}
                       {ev.requireEventWaiver ? (
                         <span className="badge badge-amber" style={{ marginLeft: 6 }}>Waiver Required</span>
                       ) : ev.hasCustomWaiver ? (
@@ -2488,26 +2649,38 @@ export function AdminView() {
                           Auto-Slack ({ev.slackAutoPostHoursBefore}h)
                         </span>
                       ) : null}
-                      <div className="muted" style={{ fontSize: 12 }}>{ev.location}</div>
+                      <div className="muted" style={{ fontSize: 12 }}>
+                        {ev.location}
+                        {ev.canceledAt && ev.cancelReason ? ` · Reason: ${ev.cancelReason}` : ""}
+                      </div>
                     </td>
                     <td><span className="badge badge-slate">{ev.category}</span></td>
                     <td>{new Date(ev.startsAt).toLocaleString()}</td>
-                    <td>{ev.priceCents === 0 ? "Free" : `$${(ev.priceCents / 100).toFixed(2)}`}</td>
+                    <td>
+                      <div>{ev.priceCents === 0 ? "Free" : `$${(ev.priceCents / 100).toFixed(2)}`}</div>
+                      {showGuestPrice && (
+                        <div className="muted" style={{ fontSize: 11 }}>
+                          Guests: {effGuestPrice === 0 ? "Free" : `$${(effGuestPrice / 100).toFixed(2)}`}
+                        </div>
+                      )}
+                    </td>
                     <td>{ev.confirmedCount}{ev.capacity ? ` / ${ev.capacity}` : ""}</td>
                     <td>
                       <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
-                        <button
-                          type="button"
-                          className="btn btn-outline btn-icon"
-                          title={`Edit ${ev.title}`}
-                          aria-label={`Edit ${ev.title}`}
-                          onClick={() => openEditEvent(ev)}
-                        >
-                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                            <path d="M12 20h9" />
-                            <path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4Z" />
-                          </svg>
-                        </button>
+                        {!ev.canceledAt && (
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-icon"
+                            title={`Edit ${ev.title}`}
+                            aria-label={`Edit ${ev.title}`}
+                            onClick={() => openEditEvent(ev)}
+                          >
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                              <path d="M12 20h9" />
+                              <path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4Z" />
+                            </svg>
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="btn btn-outline btn-icon"
@@ -2532,7 +2705,7 @@ export function AdminView() {
                             <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
                           </svg>
                         </button>
-                        {settings.slackWebhooks.length > 0 && (
+                        {!ev.canceledAt && settings.slackWebhooks.length > 0 && (
                           <button
                             type="button"
                             className="btn btn-outline"
@@ -2552,30 +2725,45 @@ export function AdminView() {
                         <a href={`/coach?eventId=${ev.id}`} className="btn btn-outline" style={{ padding: "5px 10px", fontSize: 12 }}>
                           Roster
                         </a>
-                        <button
-                          type="button"
-                          className="btn btn-outline"
-                          style={{ padding: "5px 10px", fontSize: 12 }}
-                          disabled={isBusy(`event:cancel:single:${ev.id}`)}
-                          onClick={() => void handleCancelEvent(ev, "single")}
-                        >
-                          {isBusy(`event:cancel:single:${ev.id}`) ? (<><BusySpinner /> Canceling...</>) : "Cancel"}
-                        </button>
-                        {ev.seriesId && (
+                        {ev.canceledAt ? (
                           <button
                             type="button"
                             className="btn btn-outline"
-                            style={{ padding: "5px 10px", fontSize: 12, color: "#b91c1c" }}
-                            disabled={isBusy(`event:cancel:series:${ev.id}`)}
-                            onClick={() => void handleCancelEvent(ev, "series")}
+                            style={{ padding: "5px 10px", fontSize: 12, color: "#0369a1" }}
+                            disabled={isBusy(`event:restore:${ev.id}`)}
+                            onClick={() => void handleRestoreEvent(ev)}
                           >
-                            {isBusy(`event:cancel:series:${ev.id}`) ? (<><BusySpinner /> Canceling...</>) : "Cancel Series"}
+                            {isBusy(`event:restore:${ev.id}`) ? <BusySpinner /> : "Restore"}
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn btn-outline"
+                            style={{ padding: "5px 10px", fontSize: 12 }}
+                            onClick={() => openEventActionModal(ev, "cancel")}
+                          >
+                            Cancel
                           </button>
                         )}
+                        <button
+                          type="button"
+                          className="btn btn-outline btn-icon"
+                          style={{ color: "#b91c1c" }}
+                          title={`Delete ${ev.title} from calendar`}
+                          aria-label={`Delete ${ev.title}`}
+                          onClick={() => openEventActionModal(ev, "delete")}
+                        >
+                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="M3 6h18" />
+                            <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" />
+                            <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                          </svg>
+                        </button>
                       </div>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -5580,11 +5768,53 @@ export function AdminView() {
                 <label style={{ display: "inline-flex", alignItems: "center", gap: 8, fontSize: 13, fontWeight: 600, cursor: "pointer" }}>
                   <input
                     type="checkbox"
+                    checked={editEvAllowMemberGuests}
+                    onChange={(e) => setEditEvAllowMemberGuests(e.target.checked)}
+                  />
+                  Allow signed-in members to bring guests (+1)
+                </label>
+                <label style={{ display: "inline-flex", alignItems: "center", gap: 8, fontSize: 13, fontWeight: 600, cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
                     checked={!editEvMembershipRequired}
                     onChange={(e) => setEditEvMembershipRequired(!e.target.checked)}
                   />
-                  Allow non-member guests to register &amp; sign a waiver
+                  Allow non-member guests to self-register &amp; sign a waiver
                 </label>
+                {(editEvAllowMemberGuests || !editEvMembershipRequired) && (
+                  <div style={{ display: "grid", gap: 10, gridTemplateColumns: "1fr 1fr" }}>
+                    <div>
+                      <label style={{ fontWeight: 700, fontSize: 12, display: "block", marginBottom: 4 }}>
+                        Guest Price USD (blank = same as member)
+                      </label>
+                      <input
+                        className="input"
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        placeholder={editEvPrice || "0"}
+                        value={editEvGuestPrice}
+                        onChange={(e) => setEditEvGuestPrice(e.target.value)}
+                      />
+                    </div>
+                    {editEvAllowMemberGuests && (
+                      <div>
+                        <label style={{ fontWeight: 700, fontSize: 12, display: "block", marginBottom: 4 }}>
+                          Max Guests per Member
+                        </label>
+                        <input
+                          className="input"
+                          type="number"
+                          min={1}
+                          max={20}
+                          placeholder="Unlimited"
+                          value={editEvMaxGuests}
+                          onChange={(e) => setEditEvMaxGuests(e.target.value)}
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
                 <label style={{ display: "inline-flex", alignItems: "center", gap: 8, fontSize: 13, fontWeight: 600, cursor: "pointer" }}>
                   <input
                     type="checkbox"
@@ -5880,6 +6110,140 @@ export function AdminView() {
                 </button>
                 <button type="submit" className="btn" disabled={savingTierEdit}>
                   {savingTierEdit ? (<><BusySpinner /> Saving...</>) : "Save Tier"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {eventActionModal && (
+        <div
+          className="modal-bg"
+          onClick={(e) => e.target === e.currentTarget && !evActionBusy && setEventActionModal(null)}
+        >
+          <div className="modal" style={{ maxWidth: 500 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, marginBottom: 12 }}>
+              <div>
+                <h3 style={{ margin: 0 }}>
+                  {eventActionModal.mode === "cancel" ? "Cancel Event" : "Delete Event from Calendar"}
+                </h3>
+                <div className="muted" style={{ fontSize: 13, marginTop: 2 }}>
+                  {eventActionModal.event.title} &middot;{" "}
+                  {new Date(eventActionModal.event.startsAt).toLocaleString()}
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="Close modal"
+                disabled={evActionBusy}
+                onClick={() => setEventActionModal(null)}
+                style={{ border: "none", background: "none", fontSize: 22, lineHeight: 1, cursor: "pointer", color: "#64748b" }}
+              >
+                &times;
+              </button>
+            </div>
+
+            <div className="muted" style={{ fontSize: 13, marginBottom: 12 }}>
+              {eventActionModal.mode === "cancel"
+                ? "The event will remain visible on the club calendar marked as CANCELED so members see the update. You can restore it later if needed."
+                : "This permanently removes the event from the calendar and deletes its registrations (past payment transactions are preserved for accounting)."}
+            </div>
+
+            {evActionError && (
+              <div className="alert-err" style={{ marginBottom: 12 }}>{evActionError}</div>
+            )}
+
+            <form className="grid" onSubmit={(e) => void handleConfirmEventAction(e)}>
+              {eventActionModal.event.seriesId && (
+                <div style={{ padding: "10px 12px", borderRadius: 8, background: "#f8fafc", border: "1px solid #e2e8f0", display: "grid", gap: 6 }}>
+                  <label style={{ fontWeight: 700, fontSize: 12 }}>Recurring Series Scope</label>
+                  <label style={{ display: "inline-flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer" }}>
+                    <input
+                      type="radio"
+                      name="evActionScope"
+                      checked={evActionScope === "single"}
+                      onChange={() => setEvActionScope("single")}
+                    />
+                    Only this session
+                  </label>
+                  <label style={{ display: "inline-flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer" }}>
+                    <input
+                      type="radio"
+                      name="evActionScope"
+                      checked={evActionScope === "series"}
+                      onChange={() => setEvActionScope("series")}
+                    />
+                    This &amp; all future sessions in this series
+                  </label>
+                </div>
+              )}
+
+              <div>
+                <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>
+                  Cancellation Reason (optional — shown on calendar &amp; notifications)
+                </label>
+                <input
+                  className="input"
+                  placeholder="e.g. Pool closed for lightning, coach sick, weather..."
+                  value={evActionReason}
+                  onChange={(e) => setEvActionReason(e.target.value)}
+                />
+              </div>
+
+              <div style={{ display: "grid", gap: 8, padding: "10px 12px", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: 8 }}>
+                <label style={{ display: "inline-flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={evActionNotifyEmail}
+                    onChange={(e) => setEvActionNotifyEmail(e.target.checked)}
+                  />
+                  Email all registered attendees ({eventActionModal.event.confirmedCount} confirmed)
+                </label>
+                {settings.slackWebhooks.length > 0 && (
+                  <label style={{ display: "inline-flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer" }}>
+                    <input
+                      type="checkbox"
+                      checked={evActionNotifySlack}
+                      onChange={(e) => setEvActionNotifySlack(e.target.checked)}
+                    />
+                    Post cancellation notice to Slack
+                  </label>
+                )}
+                {(eventActionModal.event.priceCents > 0 || (eventActionModal.event.guestPriceCents ?? 0) > 0) && (
+                  <label style={{ display: "inline-flex", alignItems: "center", gap: 8, fontSize: 13, fontWeight: 600, color: "#065f46", cursor: "pointer" }}>
+                    <input
+                      type="checkbox"
+                      checked={evActionRefundPaid}
+                      onChange={(e) => setEvActionRefundPaid(e.target.checked)}
+                    />
+                    Automatically refund all paid attendees via Stripe
+                  </label>
+                )}
+              </div>
+
+              <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", marginTop: 4 }}>
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  disabled={evActionBusy}
+                  onClick={() => setEventActionModal(null)}
+                >
+                  Keep Event
+                </button>
+                <button
+                  type="submit"
+                  className="btn"
+                  style={{ background: "#dc2626" }}
+                  disabled={evActionBusy}
+                >
+                  {evActionBusy ? (
+                    <><BusySpinner /> Working...</>
+                  ) : eventActionModal.mode === "cancel" ? (
+                    "Cancel Event"
+                  ) : (
+                    "Delete Permanently"
+                  )}
                 </button>
               </div>
             </form>
