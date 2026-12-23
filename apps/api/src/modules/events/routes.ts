@@ -1,5 +1,5 @@
 import type { Hono } from "hono";
-import { and, asc, desc, eq, gte, inArray, isNull, lt, lte, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNull, lt, lte, ne, notInArray, or, sql } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import {
   AddEventGuestsSchema,
@@ -41,6 +41,7 @@ import {
 } from "../../lib/auth-context.js";
 import { logAudit } from "../../lib/audit.js";
 import { getClubSettings } from "../../lib/settings.js";
+import { expireStaleWaitlistOffers, offerAvailableWaitlistSpots } from "../../lib/waitlist.js";
 import { resolveMembershipStatus } from "../members/service.js";
 
 const MAX_WAIVER_PDF_BYTES = 1_572_864; // 1.5 MB binary PDF cap (fits comfortably in D1 row)
@@ -222,12 +223,9 @@ export function registerEventRoutes(
     const toParam = c.req.query("to");
     const todayOnly = c.req.query("todayOnly");
     const isLoggedIn = Boolean(actor);
-    const settings = isLoggedIn ? null : await getClubSettings(db);
-    const privacy = settings?.privacy;
 
-    if (!isLoggedIn && privacy && !privacy.publicShowEventsList) {
-      return c.json({ events: [], eventsHidden: true });
-    }
+    // Lazily expire any 24h waitlist offers past their deadline and cascade to next in line
+    await expireStaleWaitlistOffers({ db, config, emailSender });
 
     const now = new Date();
     const startOfToday = new Date(now);
@@ -237,6 +235,9 @@ export function registerEventRoutes(
 
     const hideCanceled = c.req.query("hideCanceled") === "true";
     const conditions = [];
+    if (!isLoggedIn) {
+      conditions.push(ne(events.visibility, "members_only"));
+    }
     if (hideCanceled) {
       conditions.push(isNull(events.canceledAt));
     }
@@ -278,6 +279,8 @@ export function registerEventRoutes(
         startsAt: events.startsAt,
         endsAt: events.endsAt,
         capacity: events.capacity,
+        maxWaitlist: events.maxWaitlist,
+        visibility: events.visibility,
         priceCents: events.priceCents,
         guestPriceCents: events.guestPriceCents,
         allowMemberGuests: events.allowMemberGuests,
@@ -321,13 +324,20 @@ export function registerEventRoutes(
         guestWaiverSigned: eventRegistrations.guestWaiverSigned,
         status: eventRegistrations.status,
         paymentStatus: eventRegistrations.paymentStatus,
+        waitlistOfferExpiresAt: eventRegistrations.waitlistOfferExpiresAt,
         checkedInAt: eventRegistrations.checkedInAt,
       })
       .from(eventRegistrations)
-      .where(ne(eventRegistrations.status, "canceled"));
+      .where(notInArray(eventRegistrations.status, ["canceled", "expired"]));
 
-    const countsByEvent = new Map<string, { confirmed: number; waitlisted: number; checkedIn: number }>();
-    const countsByEventActivity = new Map<string, { confirmed: number; waitlisted: number }>();
+    const countsByEvent = new Map<
+      string,
+      { confirmed: number; offered: number; waitlisted: number; checkedIn: number }
+    >();
+    const countsByEventActivity = new Map<
+      string,
+      { confirmed: number; offered: number; waitlisted: number }
+    >();
     const myRegsByEvent = new Map<
       string,
       Array<{
@@ -336,6 +346,7 @@ export function registerEventRoutes(
         paymentStatus: string;
         activityId: string | null;
         activityName: string | null;
+        waitlistOfferExpiresAt: Date | null;
       }>
     >();
     const myGuestsByEvent = new Map<
@@ -349,20 +360,32 @@ export function registerEventRoutes(
         status: string;
         paymentStatus: string;
         guestWaiverSigned: boolean;
+        waitlistOfferExpiresAt: Date | null;
       }>
     >();
 
     for (const r of regs) {
-      const entry = countsByEvent.get(r.eventId) ?? { confirmed: 0, waitlisted: 0, checkedIn: 0 };
+      const entry = countsByEvent.get(r.eventId) ?? {
+        confirmed: 0,
+        offered: 0,
+        waitlisted: 0,
+        checkedIn: 0,
+      };
       if (r.status === "confirmed") entry.confirmed += 1;
+      if (r.status === "waitlist_offered") entry.offered += 1;
       if (r.status === "waitlisted") entry.waitlisted += 1;
       if (r.checkedInAt) entry.checkedIn += 1;
       countsByEvent.set(r.eventId, entry);
 
       if (r.activityId) {
         const actKey = `${r.eventId}:${r.activityId}`;
-        const actEntry = countsByEventActivity.get(actKey) ?? { confirmed: 0, waitlisted: 0 };
+        const actEntry = countsByEventActivity.get(actKey) ?? {
+          confirmed: 0,
+          offered: 0,
+          waitlisted: 0,
+        };
         if (r.status === "confirmed") actEntry.confirmed += 1;
+        if (r.status === "waitlist_offered") actEntry.offered += 1;
         if (r.status === "waitlisted") actEntry.waitlisted += 1;
         countsByEventActivity.set(actKey, actEntry);
       }
@@ -375,6 +398,7 @@ export function registerEventRoutes(
           paymentStatus: r.paymentStatus,
           activityId: r.activityId ?? null,
           activityName: r.activityName ?? null,
+          waitlistOfferExpiresAt: r.waitlistOfferExpiresAt ?? null,
         });
         myRegsByEvent.set(r.eventId, list);
       }
@@ -389,15 +413,24 @@ export function registerEventRoutes(
           status: r.status,
           paymentStatus: r.paymentStatus,
           guestWaiverSigned: Boolean(r.guestWaiverSigned),
+          waitlistOfferExpiresAt: r.waitlistOfferExpiresAt ?? null,
         });
         myGuestsByEvent.set(r.eventId, list);
       }
     }
 
     const enriched = eventRows.map((ev) => {
-      const counts = countsByEvent.get(ev.id) ?? { confirmed: 0, waitlisted: 0, checkedIn: 0 };
-      const spotsRemaining =
-        ev.capacity == null ? null : Math.max(0, ev.capacity - counts.confirmed);
+      const counts = countsByEvent.get(ev.id) ?? {
+        confirmed: 0,
+        offered: 0,
+        waitlisted: 0,
+        checkedIn: 0,
+      };
+      const occupied = counts.confirmed + counts.offered;
+      const spotsRemaining = ev.capacity == null ? null : Math.max(0, ev.capacity - occupied);
+      const maxWaitlist = ev.maxWaitlist ?? 0;
+      const waitlistSpotsRemaining =
+        maxWaitlist > 0 ? Math.max(0, maxWaitlist - counts.waitlisted) : 0;
       const guestsAllowed = !ev.membershipRequired;
       const effectiveGuestPriceCents = ev.guestPriceCents ?? ev.priceCents;
       const hasWaiverFile = Number(ev.hasGuestWaiverFile) > 0;
@@ -406,32 +439,40 @@ export function registerEventRoutes(
       const rawActivities = Array.isArray(ev.activities) ? ev.activities : [];
       const myRegs = myRegsByEvent.get(ev.id) ?? [];
       const enrichedActivities = rawActivities.map((a) => {
-        const ac = countsByEventActivity.get(`${ev.id}:${a.id}`) ?? { confirmed: 0, waitlisted: 0 };
-        const actSpots = a.capacity == null ? null : Math.max(0, a.capacity - ac.confirmed);
+        const ac = countsByEventActivity.get(`${ev.id}:${a.id}`) ?? {
+          confirmed: 0,
+          offered: 0,
+          waitlisted: 0,
+        };
+        const actOccupied = ac.confirmed + ac.offered;
+        const actSpots = a.capacity == null ? null : Math.max(0, a.capacity - actOccupied);
+        const actMaxWl = a.maxWaitlist ?? maxWaitlist;
+        const actWlSpots = actMaxWl > 0 ? Math.max(0, actMaxWl - ac.waitlisted) : 0;
         return {
           ...a,
+          maxWaitlist: a.maxWaitlist ?? null,
           effectiveGuestPriceCents: a.guestPriceCents ?? a.priceCents,
           confirmedCount: ac.confirmed,
+          offeredCount: ac.offered,
           waitlistedCount: ac.waitlisted,
           spotsRemaining: actSpots,
+          waitlistSpotsRemaining: actWlSpots,
         };
       });
-      if (!isLoggedIn && !guestsAllowed) {
-        const showTime = Boolean(privacy?.publicShowEventTime);
-        const showLoc = Boolean(privacy?.publicShowEventLocation);
-        const showDesc = privacy ? privacy.publicShowEventDescription : true;
-        const showRoster = Boolean(privacy?.publicShowEventRoster);
+      if (!isLoggedIn && ev.visibility === "details_members_only") {
         return {
           id: ev.id,
           title: ev.title,
-          description: showDesc ? ev.description : "",
-          descriptionHidden: !showDesc,
+          description: ev.description,
+          descriptionHidden: false,
           workoutNotes: null,
           category: ev.category,
-          location: showLoc ? ev.location : null,
-          startsAt: showTime ? ev.startsAt : null,
-          endsAt: showTime ? ev.endsAt : null,
-          capacity: showRoster ? ev.capacity : null,
+          visibility: ev.visibility,
+          location: null,
+          startsAt: null,
+          endsAt: null,
+          capacity: null,
+          maxWaitlist,
           priceCents: ev.priceCents,
           guestPriceCents: ev.guestPriceCents ?? null,
           effectiveGuestPriceCents,
@@ -439,9 +480,11 @@ export function registerEventRoutes(
           maxGuestsPerMember: ev.maxGuestsPerMember ?? null,
           activities: enrichedActivities.map((a) => ({
             ...a,
-            confirmedCount: showRoster ? a.confirmedCount : null,
-            waitlistedCount: showRoster ? a.waitlistedCount : null,
-            spotsRemaining: showRoster ? a.spotsRemaining : null,
+            confirmedCount: null,
+            offeredCount: null,
+            waitlistedCount: null,
+            spotsRemaining: null,
+            waitlistSpotsRemaining: null,
           })),
           allowMultipleActivities: Boolean(ev.allowMultipleActivities),
           membershipRequired: ev.membershipRequired,
@@ -457,11 +500,13 @@ export function registerEventRoutes(
           canceledAt: ev.canceledAt ?? null,
           cancelReason: ev.cancelReason ?? null,
           coachName: null,
-          confirmedCount: showRoster ? counts.confirmed : null,
-          waitlistedCount: showRoster ? counts.waitlisted : null,
+          confirmedCount: null,
+          offeredCount: null,
+          waitlistedCount: null,
           checkedInCount: null,
-          spotsRemaining: showRoster ? spotsRemaining : null,
-          detailsHidden: !showTime || !showLoc || !showRoster,
+          spotsRemaining: null,
+          waitlistSpotsRemaining: null,
+          detailsHidden: true,
           myRegistration: null,
           myRegistrations: [],
           myGuests: [],
@@ -474,10 +519,12 @@ export function registerEventRoutes(
         descriptionHidden: false,
         workoutNotes: isLoggedIn ? ev.workoutNotes : null,
         category: ev.category,
+        visibility: ev.visibility,
         location: ev.location,
         startsAt: ev.startsAt,
         endsAt: ev.endsAt,
         capacity: ev.capacity,
+        maxWaitlist,
         priceCents: ev.priceCents,
         guestPriceCents: ev.guestPriceCents ?? null,
         effectiveGuestPriceCents,
@@ -499,9 +546,11 @@ export function registerEventRoutes(
         cancelReason: ev.cancelReason ?? null,
         coachName: isLoggedIn && ev.coachFirstName ? `${ev.coachFirstName} ${ev.coachLastName}` : null,
         confirmedCount: counts.confirmed,
+        offeredCount: counts.offered,
         waitlistedCount: counts.waitlisted,
         checkedInCount: isLoggedIn ? counts.checkedIn : null,
         spotsRemaining,
+        waitlistSpotsRemaining,
         detailsHidden: false,
         myRegistration: myRegs[0] ?? null,
         myRegistrations: myRegs,
@@ -572,18 +621,6 @@ export function registerEventRoutes(
     }
 
     const isAuthedFeed = Boolean(feedUserId);
-    const settings = await getClubSettings(db);
-    const privacy = settings.privacy;
-
-    if (!isAuthedFeed && (!privacy.publicShowEventsList || !privacy.publicShowEventTime)) {
-      return c.json(
-        {
-          error:
-            "This club's calendar feed is members-only. Sign in on the club calendar to copy your personal subscription link.",
-        },
-        401,
-      );
-    }
 
     if (scope === "registered" && !feedUserId) {
       return c.json({ error: "A personal member calendar token is required for registered events." }, 401);
@@ -593,7 +630,11 @@ export function registerEventRoutes(
     let rows = await db
       .select()
       .from(events)
-      .where(gte(events.endsAt, now))
+      .where(
+        isAuthedFeed
+          ? gte(events.endsAt, now)
+          : and(gte(events.endsAt, now), eq(events.visibility, "public")),
+      )
       .orderBy(asc(events.startsAt))
       .limit(200);
 
@@ -604,7 +645,7 @@ export function registerEventRoutes(
         .where(
           and(
             eq(eventRegistrations.userId, feedUserId),
-            ne(eventRegistrations.status, "canceled"),
+            notInArray(eventRegistrations.status, ["canceled", "expired"]),
           ),
         );
       const myEventIds = new Set(myRegs.map((r) => r.eventId));
@@ -624,14 +665,12 @@ export function registerEventRoutes(
     ];
 
     for (const ev of rows) {
-      const showLoc = isAuthedFeed || privacy.publicShowEventLocation;
-      const showDesc = isAuthedFeed || privacy.publicShowEventDescription;
       const isCanceled = Boolean(ev.canceledAt);
       const icsDescParts: string[] = [];
       if (isCanceled) {
         icsDescParts.push(ev.cancelReason ? `CANCELED: ${ev.cancelReason}` : "CANCELED");
       }
-      if (showDesc && ev.description.trim()) {
+      if (ev.description.trim()) {
         icsDescParts.push(ev.description.trim());
       }
       if (isAuthedFeed && ev.workoutNotes.trim()) {
@@ -647,7 +686,7 @@ export function registerEventRoutes(
         `DTEND:${formatIcsDate(ev.endsAt)}`,
         `SUMMARY:${escapeIcsText(isCanceled ? `[CANCELED] ${ev.title}` : ev.title)}`,
         ...(isCanceled ? ["STATUS:CANCELLED"] : []),
-        ...(showLoc ? [`LOCATION:${escapeIcsText(ev.location)}`] : []),
+        `LOCATION:${escapeIcsText(ev.location)}`,
         `DESCRIPTION:${escapeIcsText(icsDesc)}`,
         "END:VEVENT",
       );
@@ -694,6 +733,8 @@ export function registerEventRoutes(
     const totalCount = data.recurrence ? data.recurrence.count : 1;
     const seriesId = data.recurrence ? crypto.randomUUID() : null;
     const coachId = data.coachId ?? actor.userId;
+    const visibility = data.visibility ?? (data.membershipRequired ? "details_members_only" : "public");
+    const maxWaitlist = data.maxWaitlist ?? 0;
 
     const rowsToInsert = [];
     for (let i = 0; i < totalCount; i += 1) {
@@ -715,6 +756,8 @@ export function registerEventRoutes(
         startsAt: occStart,
         endsAt: occEnd,
         capacity: data.capacity ?? null,
+        maxWaitlist,
+        visibility,
         priceCents: data.priceCents,
         guestPriceCents: data.guestPriceCents ?? null,
         allowMemberGuests: data.allowMemberGuests,
@@ -806,6 +849,8 @@ export function registerEventRoutes(
       "startsAt",
       "endsAt",
       "capacity",
+      "maxWaitlist",
+      "visibility",
       "priceCents",
       "guestPriceCents",
       "allowMemberGuests",
@@ -845,6 +890,8 @@ export function registerEventRoutes(
     if (data.startsAt !== undefined) patch.startsAt = nextStartsAt;
     if (data.endsAt !== undefined) patch.endsAt = nextEndsAt;
     if (data.capacity !== undefined) patch.capacity = data.capacity;
+    if (data.maxWaitlist !== undefined) patch.maxWaitlist = data.maxWaitlist;
+    if (data.visibility !== undefined) patch.visibility = data.visibility;
     if (data.priceCents !== undefined) patch.priceCents = data.priceCents;
     if (data.guestPriceCents !== undefined) patch.guestPriceCents = data.guestPriceCents;
     if (data.allowMemberGuests !== undefined) patch.allowMemberGuests = data.allowMemberGuests;
@@ -962,6 +1009,12 @@ export function registerEventRoutes(
         const [refreshed] = await db.select().from(events).where(eq(events.id, id)).limit(1);
         if (refreshed) updated = refreshed;
       }
+    }
+
+    // If capacity increased on an event with waitlisted athletes, immediately offer the newly freed spots
+    if (data.capacity !== undefined || data.activities !== undefined) {
+      await expireStaleWaitlistOffers({ db, config, emailSender }, id);
+      await offerAvailableWaitlistSpots({ db, config, emailSender }, { eventId: id });
     }
 
     return c.json({
@@ -1102,7 +1155,7 @@ export function registerEventRoutes(
         .where(
           and(
             inArray(eventRegistrations.eventId, targetIds),
-            inArray(eventRegistrations.status, ["confirmed", "waitlisted"]),
+            inArray(eventRegistrations.status, ["confirmed", "waitlisted", "waitlist_offered"]),
           ),
         );
 
@@ -1433,6 +1486,9 @@ export function registerEventRoutes(
 
     if (!ev) return c.json({ error: "Event not found or has been canceled." }, 404);
 
+    // Lazily expire any stale 24h waitlist offers for this event before checking capacity
+    await expireStaleWaitlistOffers({ db, config, emailSender }, eventId);
+
     if (ev.membershipRequired && actor.membershipStatus !== "active" && actor.role === "member") {
       return c.json(
         {
@@ -1537,12 +1593,13 @@ export function registerEventRoutes(
         and(
           eq(eventRegistrations.eventId, eventId),
           eq(eventRegistrations.userId, actor.userId),
-          ne(eventRegistrations.status, "canceled"),
+          notInArray(eventRegistrations.status, ["canceled", "expired"]),
         ),
       );
 
     const activeExistingRegs = existingRegs.filter(
-      (r) => r.status === "confirmed" || r.status === "waitlisted",
+      (r) =>
+        r.status === "confirmed" || r.status === "waitlisted" || r.status === "waitlist_offered",
     );
 
     if (!ev.allowMultipleActivities || !hasActivities) {
@@ -1601,8 +1658,7 @@ export function registerEventRoutes(
           and(
             eq(eventRegistrations.eventId, eventId),
             eq(eventRegistrations.invitedByUserId, actor.userId),
-            ne(eventRegistrations.status, "canceled"),
-            ne(eventRegistrations.status, "pending_payment"),
+            notInArray(eventRegistrations.status, ["canceled", "expired", "pending_payment"]),
           ),
         );
       const currentGuests = Number(existingGuestCountRow?.count ?? 0);
@@ -1614,22 +1670,38 @@ export function registerEventRoutes(
       }
     }
 
-    const confirmedRows = await db
-      .select({ activityId: eventRegistrations.activityId })
+    const activeSpotRows = await db
+      .select({
+        activityId: eventRegistrations.activityId,
+        status: eventRegistrations.status,
+      })
       .from(eventRegistrations)
       .where(
-        and(eq(eventRegistrations.eventId, eventId), eq(eventRegistrations.status, "confirmed")),
+        and(
+          eq(eventRegistrations.eventId, eventId),
+          inArray(eventRegistrations.status, ["confirmed", "waitlist_offered", "waitlisted"]),
+        ),
       );
-    const confirmedCount = confirmedRows.length;
-    const confirmedByActivity = new Map<string, number>();
-    for (const cr of confirmedRows) {
-      if (cr.activityId) {
-        confirmedByActivity.set(cr.activityId, (confirmedByActivity.get(cr.activityId) ?? 0) + 1);
+    let occupiedCount = 0;
+    let waitlistedCount = 0;
+    const occupiedByActivity = new Map<string, number>();
+    const waitlistedByActivity = new Map<string, number>();
+    for (const r of activeSpotRows) {
+      if (r.status === "confirmed" || r.status === "waitlist_offered") {
+        occupiedCount += 1;
+        if (r.activityId) {
+          occupiedByActivity.set(r.activityId, (occupiedByActivity.get(r.activityId) ?? 0) + 1);
+        }
+      } else if (r.status === "waitlisted") {
+        waitlistedCount += 1;
+        if (r.activityId) {
+          waitlistedByActivity.set(r.activityId, (waitlistedByActivity.get(r.activityId) ?? 0) + 1);
+        }
       }
     }
 
     const spotsNeeded = selectedMemberActivities.length + resolvedGuests.length;
-    const overallFull = ev.capacity != null && confirmedCount + spotsNeeded > ev.capacity;
+    const overallFull = ev.capacity != null && occupiedCount + spotsNeeded > ev.capacity;
 
     const neededByActivity = new Map<string, number>();
     for (const a of selectedMemberActivities) {
@@ -1640,14 +1712,55 @@ export function registerEventRoutes(
         neededByActivity.set(rg.activity.id, (neededByActivity.get(rg.activity.id) ?? 0) + 1);
       }
     }
+    const fullActivityIds: string[] = [];
     const fullActivityNames: string[] = [];
     for (const [aid, needed] of neededByActivity.entries()) {
       const act = activityById.get(aid);
-      if (act?.capacity != null && (confirmedByActivity.get(aid) ?? 0) + needed > act.capacity) {
+      if (act?.capacity != null && (occupiedByActivity.get(aid) ?? 0) + needed > act.capacity) {
+        fullActivityIds.push(aid);
         fullActivityNames.push(act.name);
       }
     }
-    const isFull = overallFull || fullActivityNames.length > 0;
+    const isFull = overallFull || fullActivityIds.length > 0;
+
+    if (isFull) {
+      const evMaxWl = ev.maxWaitlist ?? 0;
+      let canWaitlist = true;
+      let anyWaitlistEnabled = evMaxWl > 0;
+      if (overallFull) {
+        if (evMaxWl <= 0 || waitlistedCount + spotsNeeded > evMaxWl) {
+          canWaitlist = false;
+        }
+      }
+      for (const aid of fullActivityIds) {
+        const act = activityById.get(aid);
+        const needed = neededByActivity.get(aid) ?? 1;
+        const actMaxWl = act?.maxWaitlist ?? evMaxWl;
+        if (actMaxWl > 0) anyWaitlistEnabled = true;
+        if (actMaxWl <= 0 || (waitlistedByActivity.get(aid) ?? 0) + needed > actMaxWl) {
+          canWaitlist = false;
+        }
+      }
+      if (!canWaitlist) {
+        const msg =
+          fullActivityNames.length > 0
+            ? anyWaitlistEnabled
+              ? `${fullActivityNames.join(", ")} and its waitlist are currently full.`
+              : `Not enough remaining spots in ${fullActivityNames.join(", ")}.`
+            : anyWaitlistEnabled
+              ? "This event and its waitlist are currently full."
+              : spotsNeeded > 1
+                ? "Not enough remaining spots for you and your guest(s)."
+                : "This event is currently full.";
+        return c.json(
+          {
+            error: msg,
+            code: anyWaitlistEnabled ? "WAITLIST_FULL" : "EVENT_FULL",
+          },
+          409,
+        );
+      }
+    }
 
     const now = new Date();
     const waiverFields = ev.requireEventWaiver
@@ -1665,20 +1778,7 @@ export function registerEventRoutes(
     );
     const totalCents = memberTotalCents + guestsTotalCents;
 
-    if (totalCents > 0) {
-      if (isFull) {
-        return c.json(
-          {
-            error:
-              fullActivityNames.length > 0
-                ? `Not enough remaining spots in ${fullActivityNames.join(", ")}.`
-                : spotsNeeded > 1
-                  ? "Not enough remaining spots for you and your guest(s)."
-                  : "This paid session is currently full.",
-          },
-          409,
-        );
-      }
+    if (totalCents > 0 && !isFull) {
 
       const [userRow] = await db.select().from(users).where(eq(users.id, actor.userId)).limit(1);
       const successUrl = body.successUrl ?? `${config.APP_URL}/calendar.html?registered=${ev.id}`;
@@ -1903,16 +2003,32 @@ export function registerEventRoutes(
         ? `\nRegistered guest${guestRegs.length === 1 ? "" : "s"}: ${guestRegs.map((g) => g.guestName ?? "Guest").join(", ")}.`
         : "";
 
+    const waitlistNoteHtml =
+      nextStatus === "waitlisted"
+        ? `<p>If a spot opens up, we&rsquo;ll email you immediately and hold it for <strong>24 hours</strong> so you can claim it${totalCents > 0 ? " and complete payment" : ""}.</p>`
+        : "";
+    const waitlistNoteText =
+      nextStatus === "waitlisted"
+        ? `\nIf a spot opens up, we'll email you immediately and hold it for 24 hours so you can claim it${totalCents > 0 ? " and complete payment" : ""}.`
+        : "";
+
     await emailSender.send({
       to: actor.email,
       subject:
         nextStatus === "confirmed" ? `Confirmed: ${ev.title}` : `Waitlisted: ${ev.title}`,
-      html: `<p>Hi ${escapeHtmlText(actor.firstName)},</p><p>Your registration for <strong>${escapeHtmlText(ev.title)}</strong> (${escapeHtmlText(ev.location)}) is <strong>${nextStatus}</strong>.</p>${actHtml}${guestSummaryHtml}<p>Start time: ${escapeHtmlText(ev.startsAt.toUTCString())}</p>`,
-      text: `Hi ${actor.firstName},\n\nYour registration for ${ev.title} (${ev.location}) is ${nextStatus}.${actText}${guestSummaryText}\nStart time: ${ev.startsAt.toUTCString()}`,
+      html: `<p>Hi ${escapeHtmlText(actor.firstName)},</p><p>Your registration for <strong>${escapeHtmlText(ev.title)}</strong> (${escapeHtmlText(ev.location)}) is <strong>${nextStatus}</strong>.</p>${actHtml}${guestSummaryHtml}${waitlistNoteHtml}<p>Start time: ${escapeHtmlText(ev.startsAt.toUTCString())}</p>`,
+      text: `Hi ${actor.firstName},\n\nYour registration for ${ev.title} (${ev.location}) is ${nextStatus}.${actText}${guestSummaryText}${waitlistNoteText}\nStart time: ${ev.startsAt.toUTCString()}`,
     });
 
     return c.json(
-      { ok: true, requiresPayment: false, registration: reg, registrations: memberRegs, guestRegistrations: guestRegs },
+      {
+        ok: true,
+        requiresPayment: false,
+        waitlisted: nextStatus === "waitlisted",
+        registration: reg,
+        registrations: memberRegs,
+        guestRegistrations: guestRegs,
+      },
       201,
     );
   });
@@ -1930,6 +2046,7 @@ export function registerEventRoutes(
       .where(and(eq(events.id, eventId), isNull(events.canceledAt)))
       .limit(1);
     if (!ev) return c.json({ error: "Event not found or has been canceled." }, 404);
+    await expireStaleWaitlistOffers({ db, config, emailSender }, eventId);
     if (!ev.allowMemberGuests) {
       return c.json({ error: "Bringing guests is not enabled for this event." }, 403);
     }
@@ -1985,8 +2102,7 @@ export function registerEventRoutes(
           and(
             eq(eventRegistrations.eventId, eventId),
             eq(eventRegistrations.invitedByUserId, actor.userId),
-            ne(eventRegistrations.status, "canceled"),
-            ne(eventRegistrations.status, "pending_payment"),
+            notInArray(eventRegistrations.status, ["canceled", "expired", "pending_payment"]),
           ),
         );
       const currentGuests = Number(existingGuestCountRow?.count ?? 0);
@@ -2000,45 +2116,82 @@ export function registerEventRoutes(
       }
     }
 
-    const confirmedRows = await db
-      .select({ activityId: eventRegistrations.activityId })
+    const activeSpotRows = await db
+      .select({
+        activityId: eventRegistrations.activityId,
+        status: eventRegistrations.status,
+      })
       .from(eventRegistrations)
       .where(
-        and(eq(eventRegistrations.eventId, eventId), eq(eventRegistrations.status, "confirmed")),
+        and(
+          eq(eventRegistrations.eventId, eventId),
+          inArray(eventRegistrations.status, ["confirmed", "waitlist_offered", "waitlisted"]),
+        ),
       );
-    const confirmedCount = confirmedRows.length;
-    const confirmedByAct = new Map<string, number>();
-    for (const r of confirmedRows) {
-      if (r.activityId) confirmedByAct.set(r.activityId, (confirmedByAct.get(r.activityId) ?? 0) + 1);
+    let occupiedCount = 0;
+    let waitlistedCount = 0;
+    const occupiedByAct = new Map<string, number>();
+    const waitlistedByAct = new Map<string, number>();
+    for (const r of activeSpotRows) {
+      if (r.status === "confirmed" || r.status === "waitlist_offered") {
+        occupiedCount += 1;
+        if (r.activityId) occupiedByAct.set(r.activityId, (occupiedByAct.get(r.activityId) ?? 0) + 1);
+      } else if (r.status === "waitlisted") {
+        waitlistedCount += 1;
+        if (r.activityId) waitlistedByAct.set(r.activityId, (waitlistedByAct.get(r.activityId) ?? 0) + 1);
+      }
     }
     const neededByAct = new Map<string, number>();
     for (const rg of resolvedGuests) {
       if (rg.activityId) neededByAct.set(rg.activityId, (neededByAct.get(rg.activityId) ?? 0) + 1);
     }
+    const fullActIds: string[] = [];
     const fullActNames: string[] = [];
     for (const [aid, needed] of neededByAct.entries()) {
       const act = activityById.get(aid);
-      if (act?.capacity != null && (confirmedByAct.get(aid) ?? 0) + needed > act.capacity) {
+      if (act?.capacity != null && (occupiedByAct.get(aid) ?? 0) + needed > act.capacity) {
+        fullActIds.push(aid);
         fullActNames.push(act.name);
       }
     }
-    const isFull =
-      (ev.capacity != null && confirmedCount + guests.length > ev.capacity) ||
-      fullActNames.length > 0;
-    const totalCents = resolvedGuests.reduce((sum, rg) => sum + rg.priceCents, 0);
-
-    if (totalCents > 0) {
-      if (isFull) {
+    const overallFull = ev.capacity != null && occupiedCount + guests.length > ev.capacity;
+    const isFull = overallFull || fullActIds.length > 0;
+    if (isFull) {
+      const evMaxWl = ev.maxWaitlist ?? 0;
+      let canWaitlist = true;
+      let anyWaitlistEnabled = evMaxWl > 0;
+      if (overallFull && (evMaxWl <= 0 || waitlistedCount + guests.length > evMaxWl)) {
+        canWaitlist = false;
+      }
+      for (const aid of fullActIds) {
+        const act = activityById.get(aid);
+        const needed = neededByAct.get(aid) ?? 1;
+        const actMaxWl = act?.maxWaitlist ?? evMaxWl;
+        if (actMaxWl > 0) anyWaitlistEnabled = true;
+        if (actMaxWl <= 0 || (waitlistedByAct.get(aid) ?? 0) + needed > actMaxWl) {
+          canWaitlist = false;
+        }
+      }
+      if (!canWaitlist) {
         return c.json(
           {
             error:
               fullActNames.length > 0
-                ? `Not enough remaining spots in ${fullActNames.join(", ")}.`
-                : "Not enough remaining spots for your guest(s).",
+                ? anyWaitlistEnabled
+                  ? `${fullActNames.join(", ")} and its waitlist are currently full.`
+                  : `Not enough remaining spots in ${fullActNames.join(", ")}.`
+                : anyWaitlistEnabled
+                  ? "This event and its waitlist are currently full."
+                  : "Not enough remaining spots for your guest(s).",
+            code: anyWaitlistEnabled ? "WAITLIST_FULL" : "EVENT_FULL",
           },
           409,
         );
       }
+    }
+    const totalCents = resolvedGuests.reduce((sum, rg) => sum + rg.priceCents, 0);
+
+    if (totalCents > 0 && !isFull) {
 
       const [userRow] = await db.select().from(users).where(eq(users.id, actor.userId)).limit(1);
       const successUrl =
@@ -2202,8 +2355,16 @@ export function registerEventRoutes(
 
     await db
       .update(eventRegistrations)
-      .set({ status: "canceled", updatedAt: new Date() })
+      .set({ status: "canceled", waitlistOfferToken: null, updatedAt: new Date() })
       .where(eq(eventRegistrations.id, existing.id));
+
+    if (existing.status === "confirmed" || existing.status === "waitlist_offered") {
+      await expireStaleWaitlistOffers({ db, config, emailSender }, eventId);
+      await offerAvailableWaitlistSpots(
+        { db, config, emailSender },
+        { eventId, activityId: existing.activityId ?? null },
+      );
+    }
 
     return c.json({ ok: true });
   });
@@ -2313,6 +2474,7 @@ export function registerEventRoutes(
       .limit(1);
 
     if (!ev) return c.json({ error: "Event not found" }, 404);
+    await expireStaleWaitlistOffers({ db, config, emailSender }, eventId);
 
     if (ev.membershipRequired) {
       return c.json(
@@ -2341,6 +2503,7 @@ export function registerEventRoutes(
       priceCents: number;
       guestPriceCents?: number | null;
       capacity?: number | null;
+      maxWaitlist?: number | null;
     } | null = null;
     if (evActivities.length > 0) {
       const aid = data.activityId?.trim().toLowerCase() || (evActivities.length === 1 ? evActivities[0].id : "");
@@ -2359,28 +2522,67 @@ export function registerEventRoutes(
           eq(eventRegistrations.eventId, eventId),
           sql`lower(${eventRegistrations.guestEmail}) = ${data.email}`,
           ...(selectedActivity ? [eq(eventRegistrations.activityId, selectedActivity.id)] : []),
-          ne(eventRegistrations.status, "canceled"),
+          notInArray(eventRegistrations.status, ["canceled", "expired"]),
         ),
       )
       .limit(1);
 
-    if (existing && (existing.status === "confirmed" || existing.status === "waitlisted")) {
+    if (
+      existing &&
+      (existing.status === "confirmed" ||
+        existing.status === "waitlisted" ||
+        existing.status === "waitlist_offered")
+    ) {
       return c.json({ ok: true, alreadyRegistered: true, registration: existing });
     }
 
-    const confirmedRows = await db
-      .select({ activityId: eventRegistrations.activityId })
+    const activeSpotRows = await db
+      .select({
+        activityId: eventRegistrations.activityId,
+        status: eventRegistrations.status,
+      })
       .from(eventRegistrations)
       .where(
-        and(eq(eventRegistrations.eventId, eventId), eq(eventRegistrations.status, "confirmed")),
+        and(
+          eq(eventRegistrations.eventId, eventId),
+          inArray(eventRegistrations.status, ["confirmed", "waitlist_offered", "waitlisted"]),
+        ),
       );
-    const confirmedCount = confirmedRows.length;
-    const actConfirmed = selectedActivity
-      ? confirmedRows.filter((r) => r.activityId === selectedActivity!.id).length
-      : 0;
-    const isFull =
-      (ev.capacity != null && confirmedCount >= ev.capacity) ||
-      (selectedActivity?.capacity != null && actConfirmed >= selectedActivity.capacity);
+    let occupiedCount = 0;
+    let waitlistedCount = 0;
+    let actOccupied = 0;
+    let actWaitlisted = 0;
+    for (const r of activeSpotRows) {
+      if (r.status === "confirmed" || r.status === "waitlist_offered") {
+        occupiedCount += 1;
+        if (selectedActivity && r.activityId === selectedActivity.id) actOccupied += 1;
+      } else if (r.status === "waitlisted") {
+        waitlistedCount += 1;
+        if (selectedActivity && r.activityId === selectedActivity.id) actWaitlisted += 1;
+      }
+    }
+    const overallFull = ev.capacity != null && occupiedCount >= ev.capacity;
+    const actFull = selectedActivity?.capacity != null && actOccupied >= selectedActivity.capacity;
+    const isFull = overallFull || actFull;
+
+    if (isFull) {
+      const evMaxWl = ev.maxWaitlist ?? 0;
+      const actMaxWl = selectedActivity?.maxWaitlist ?? evMaxWl;
+      const anyWaitlistEnabled = evMaxWl > 0 || actMaxWl > 0;
+      const overallWlOk = !overallFull || (evMaxWl > 0 && waitlistedCount < evMaxWl);
+      const actWlOk = !actFull || (actMaxWl > 0 && actWaitlisted < actMaxWl);
+      if (!overallWlOk || !actWlOk) {
+        return c.json(
+          {
+            error: anyWaitlistEnabled
+              ? "This event and its waitlist are currently full."
+              : "This event is currently full.",
+            code: anyWaitlistEnabled ? "WAITLIST_FULL" : "EVENT_FULL",
+          },
+          409,
+        );
+      }
+    }
 
     const noteParts = ["Guest self-registered"];
     if (data.phone) noteParts.push(`Phone: ${data.phone}`);
@@ -2391,10 +2593,7 @@ export function registerEventRoutes(
       ? (selectedActivity.guestPriceCents ?? selectedActivity.priceCents)
       : (ev.guestPriceCents ?? ev.priceCents);
 
-    if (effectiveGuestPriceCents > 0) {
-      if (isFull) {
-        return c.json({ error: "This paid event is currently full." }, 409);
-      }
+    if (effectiveGuestPriceCents > 0 && !isFull) {
 
       const successUrl = data.successUrl ?? `${config.APP_URL}/calendar.html?registered=${ev.id}`;
       const cancelUrl = data.cancelUrl ?? `${config.APP_URL}/calendar.html`;
@@ -2493,18 +2692,30 @@ export function registerEventRoutes(
       })
       .returning();
 
+    const guestWlHtml =
+      nextStatus === "waitlisted"
+        ? `<p>If a spot opens up, we&rsquo;ll email you immediately and hold it for <strong>24 hours</strong> so you can claim it${effectiveGuestPriceCents > 0 ? " and complete payment" : ""}.</p>`
+        : "";
+    const guestWlText =
+      nextStatus === "waitlisted"
+        ? `\nIf a spot opens up, we'll email you immediately and hold it for 24 hours so you can claim it${effectiveGuestPriceCents > 0 ? " and complete payment" : ""}.`
+        : "";
+
     await emailSender.send({
       to: data.email,
       subject:
         nextStatus === "confirmed" ? `Confirmed: ${ev.title}` : `Waitlisted: ${ev.title}`,
-      html: `<p>Hi ${data.firstName},</p><p>Your guest registration for <strong>${ev.title}${selectedActivity ? ` (${selectedActivity.name})` : ""}</strong> (${ev.location}) is <strong>${nextStatus}</strong> and your waiver has been recorded.</p><p>Start time: ${ev.startsAt.toUTCString()}</p>`,
-      text: `Hi ${data.firstName},\n\nYour guest registration for ${ev.title}${selectedActivity ? ` (${selectedActivity.name})` : ""} (${ev.location}) is ${nextStatus} and your waiver has been recorded.\nStart time: ${ev.startsAt.toUTCString()}`,
+      html: `<p>Hi ${escapeHtmlText(data.firstName)},</p><p>Your guest registration for <strong>${escapeHtmlText(ev.title)}${selectedActivity ? ` (${escapeHtmlText(selectedActivity.name)})` : ""}</strong> (${escapeHtmlText(ev.location)}) is <strong>${nextStatus}</strong> and your waiver has been recorded.</p>${guestWlHtml}<p>Start time: ${escapeHtmlText(ev.startsAt.toUTCString())}</p>`,
+      text: `Hi ${data.firstName},\n\nYour guest registration for ${ev.title}${selectedActivity ? ` (${selectedActivity.name})` : ""} (${ev.location}) is ${nextStatus} and your waiver has been recorded.${guestWlText}\nStart time: ${ev.startsAt.toUTCString()}`,
     });
 
-    return c.json({ ok: true, requiresPayment: false, registration: reg }, 201);
+    return c.json(
+      { ok: true, requiresPayment: false, waitlisted: nextStatus === "waitlisted", registration: reg },
+      201,
+    );
   });
 
-  // Unregister (with optional ?registrationId or ?activityId, plus automatic waitlist promotion)
+  // Unregister (with optional ?registrationId or ?activityId, plus 24-hour waitlist offer cascade)
   app.delete("/api/v1/events/:id/register", async (c) => {
     const auth = requireAuth(c);
     if ("error" in auth) return auth.error;
@@ -2523,7 +2734,7 @@ export function registerEventRoutes(
           eq(eventRegistrations.userId, actor.userId),
           ...(regIdParam ? [eq(eventRegistrations.id, regIdParam)] : []),
           ...(activityIdParam ? [eq(eventRegistrations.activityId, activityIdParam)] : []),
-          ne(eventRegistrations.status, "canceled"),
+          notInArray(eventRegistrations.status, ["canceled", "expired"]),
         ),
       );
 
@@ -2534,64 +2745,443 @@ export function registerEventRoutes(
     const canceledIds = matched.map((m) => m.id);
     await db
       .update(eventRegistrations)
-      .set({ status: "canceled", updatedAt: new Date() })
+      .set({ status: "canceled", waitlistOfferToken: null, updatedAt: new Date() })
       .where(inArray(eventRegistrations.id, canceledIds));
 
-    let promotedRegistrationId: string | null = null;
-    const confirmedCanceled = matched.filter((m) => m.status === "confirmed");
-    if (confirmedCanceled.length > 0) {
-      const [ev] = await db.select().from(events).where(eq(events.id, eventId)).limit(1);
-      if (ev) {
-        const evActivities = Array.isArray(ev.activities) ? ev.activities : [];
-        for (const cc of confirmedCanceled) {
-          const act = cc.activityId ? evActivities.find((a) => a.id === cc.activityId) : null;
-          const slotPrice = act ? act.priceCents : ev.priceCents;
-          if (slotPrice > 0) continue;
-
-          const [nextWaitlisted] = await db
-            .select({
-              id: eventRegistrations.id,
-              userId: eventRegistrations.userId,
-              email: users.email,
-              firstName: users.firstName,
-              guestEmail: eventRegistrations.guestEmail,
-              guestName: eventRegistrations.guestName,
-            })
-            .from(eventRegistrations)
-            .leftJoin(users, eq(users.id, eventRegistrations.userId))
-            .where(
-              and(
-                eq(eventRegistrations.eventId, eventId),
-                eq(eventRegistrations.status, "waitlisted"),
-                ...(cc.activityId ? [eq(eventRegistrations.activityId, cc.activityId)] : []),
-              ),
-            )
-            .orderBy(asc(eventRegistrations.createdAt))
-            .limit(1);
-
-          if (nextWaitlisted) {
-            await db
-              .update(eventRegistrations)
-              .set({ status: "confirmed", updatedAt: new Date() })
-              .where(eq(eventRegistrations.id, nextWaitlisted.id));
-            promotedRegistrationId = nextWaitlisted.id;
-
-            const notifyEmail = nextWaitlisted.email ?? nextWaitlisted.guestEmail;
-            const notifyName = nextWaitlisted.firstName ?? nextWaitlisted.guestName ?? "Athlete";
-            if (notifyEmail) {
-              await emailSender.send({
-                to: notifyEmail,
-                subject: `Spot opened! You're in for ${ev.title}`,
-                html: `<p>Hi ${notifyName},</p><p>A spot opened up and you've been promoted from the waitlist to <strong>confirmed</strong> for <strong>${ev.title}${act ? ` (${act.name})` : ""}</strong>.</p>`,
-                text: `A spot opened up and you've been promoted from the waitlist to confirmed for ${ev.title}${act ? ` (${act.name})` : ""}.`,
-              });
-            }
-          }
+    let offeredRegistrationId: string | null = null;
+    const freedSpots = matched.filter(
+      (m) => m.status === "confirmed" || m.status === "waitlist_offered",
+    );
+    if (freedSpots.length > 0) {
+      await expireStaleWaitlistOffers({ db, config, emailSender }, eventId);
+      const seenActivities = new Set<string>();
+      for (const freed of freedSpots) {
+        const key = freed.activityId ?? "__event__";
+        if (seenActivities.has(key)) continue;
+        seenActivities.add(key);
+        const res = await offerAvailableWaitlistSpots(
+          { db, config, emailSender },
+          { eventId, activityId: freed.activityId ?? null },
+        );
+        if (!offeredRegistrationId && res.offeredIds.length > 0) {
+          offeredRegistrationId = res.offeredIds[0];
         }
       }
     }
 
-    return c.json({ ok: true, promotedRegistrationId });
+    return c.json({
+      ok: true,
+      offeredRegistrationId,
+      promotedRegistrationId: offeredRegistrationId,
+    });
+  });
+
+  function resolveRegistrationPriceCents(
+    ev: typeof events.$inferSelect,
+    reg: { userId: string | null; activityId: string | null },
+  ): number {
+    const isGuest = !reg.userId;
+    const evActivities = Array.isArray(ev.activities) ? ev.activities : [];
+    const act = reg.activityId ? (evActivities.find((a) => a.id === reg.activityId) ?? null) : null;
+    if (act) {
+      return isGuest ? (act.guestPriceCents ?? act.priceCents) : act.priceCents;
+    }
+    return isGuest ? (ev.guestPriceCents ?? ev.priceCents) : ev.priceCents;
+  }
+
+  async function acceptOfferedRegistration(params: {
+    reg: typeof eventRegistrations.$inferSelect;
+    ev: typeof events.$inferSelect;
+    successUrl?: string;
+    cancelUrl?: string;
+  }): Promise<
+    | { ok: false; status: 410 | 400; error: string }
+    | { ok: true; requiresPayment: false; registration: typeof eventRegistrations.$inferSelect }
+    | {
+        ok: true;
+        requiresPayment: true;
+        checkoutUrl: string;
+        checkoutMode: string;
+        registration: typeof eventRegistrations.$inferSelect;
+      }
+  > {
+    const { reg, ev } = params;
+    const now = new Date();
+    if (ev.canceledAt) {
+      return { ok: false, status: 400, error: "This event has been canceled." };
+    }
+    if (reg.status === "confirmed") {
+      return { ok: true, requiresPayment: false, registration: reg };
+    }
+    if (reg.status !== "waitlist_offered") {
+      return { ok: false, status: 410, error: "This waitlist offer is no longer active." };
+    }
+    if (reg.waitlistOfferExpiresAt && reg.waitlistOfferExpiresAt.getTime() <= now.getTime()) {
+      await expireStaleWaitlistOffers({ db, config, emailSender, now }, ev.id);
+      return {
+        ok: false,
+        status: 410,
+        error: "Your 24-hour window to claim this spot has expired and it has been offered to the next person on the waitlist.",
+      };
+    }
+
+    const ticketPriceCents = resolveRegistrationPriceCents(ev, reg);
+    const [memberUser] = reg.userId
+      ? await db.select().from(users).where(eq(users.id, reg.userId)).limit(1)
+      : [];
+    const recipientEmail = memberUser?.email ?? reg.guestEmail ?? null;
+    const recipientName = memberUser?.firstName ?? reg.guestName ?? "Athlete";
+
+    if (ticketPriceCents <= 0) {
+      const [confirmed] = await db
+        .update(eventRegistrations)
+        .set({
+          status: "confirmed",
+          paymentStatus: "free",
+          waitlistOfferToken: null,
+          updatedAt: now,
+        })
+        .where(eq(eventRegistrations.id, reg.id))
+        .returning();
+
+      if (recipientEmail) {
+        const actSuffix = reg.activityName ? ` (${reg.activityName})` : "";
+        await emailSender.send({
+          to: recipientEmail,
+          subject: `Confirmed: ${ev.title}`,
+          html: `<p>Hi ${escapeHtmlText(recipientName)},</p><p>You&rsquo;re in! Your waitlist spot for <strong>${escapeHtmlText(ev.title)}${escapeHtmlText(actSuffix)}</strong> (${escapeHtmlText(ev.location)}) is now <strong>confirmed</strong>.</p><p>Start time: ${escapeHtmlText(ev.startsAt.toUTCString())}</p>`,
+          text: `Hi ${recipientName},\n\nYou're in! Your waitlist spot for ${ev.title}${actSuffix} (${ev.location}) is now confirmed.\nStart time: ${ev.startsAt.toUTCString()}`,
+        });
+      }
+
+      return { ok: true, requiresPayment: false, registration: confirmed };
+    }
+
+    const successUrl = params.successUrl ?? `${config.APP_URL}/calendar.html?registered=${ev.id}`;
+    const cancelUrl = params.cancelUrl ?? `${config.APP_URL}/calendar.html`;
+    const isGuest = !reg.userId;
+    const lineName = reg.activityName
+      ? `${ev.title} — ${reg.activityName}${isGuest ? " (Guest)" : ""}`
+      : `${ev.title}${isGuest ? " (Guest)" : ""}`;
+
+    const checkout = await billing.createEventCheckout({
+      email: recipientEmail ?? "member@club.local",
+      eventTitle: lineName,
+      priceCents: ticketPriceCents,
+      stripeCustomerId: memberUser?.stripeCustomerId ?? null,
+      metadata: {
+        kind: "event_registration",
+        registrationId: reg.id,
+        eventId: ev.id,
+        ...(reg.userId ? { userId: reg.userId } : {}),
+        ...(reg.guestEmail ? { guestEmail: reg.guestEmail } : {}),
+        fromWaitlistOffer: "true",
+      },
+      successUrl,
+      cancelUrl,
+    });
+
+    // Keep status="waitlist_offered" so the spot remains held during Checkout;
+    // fulfillCheckoutSession flips it to confirmed + paid once payment succeeds.
+    const [updated] = await db
+      .update(eventRegistrations)
+      .set({
+        paymentStatus: "pending",
+        stripeCheckoutSessionId: checkout.sessionId,
+        updatedAt: now,
+      })
+      .where(eq(eventRegistrations.id, reg.id))
+      .returning();
+
+    await db.insert(transactions).values({
+      userId: reg.userId ?? null,
+      eventId: ev.id,
+      type: "event",
+      amountCents: ticketPriceCents,
+      status: "pending",
+      stripeSessionId: checkout.sessionId,
+      description: `Waitlist spot claimed${reg.activityName ? ` (${reg.activityName})` : ""}: ${ev.title}`,
+    });
+
+    return {
+      ok: true,
+      requiresPayment: true,
+      checkoutUrl: checkout.checkoutUrl,
+      checkoutMode: checkout.mode,
+      registration: updated,
+    };
+  }
+
+  // Waitlist Offer Response Page (1-click email link)
+  app.get("/api/v1/events/waitlist-offer/:token", async (c) => {
+    const token = c.req.param("token");
+    const actionHint = c.req.query("action") === "decline" ? "decline" : "accept";
+    const clubName = escapeHtmlText(config.CLUB_NAME);
+
+    const [row] = await db
+      .select({
+        reg: eventRegistrations,
+        ev: events,
+        userFirstName: users.firstName,
+      })
+      .from(eventRegistrations)
+      .innerJoin(events, eq(events.id, eventRegistrations.eventId))
+      .leftJoin(users, eq(users.id, eventRegistrations.userId))
+      .where(eq(eventRegistrations.waitlistOfferToken, token))
+      .limit(1);
+
+    if (!row) {
+      return c.html(
+        `<!doctype html><html lang="en"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><title>Offer Unavailable — ${clubName}</title></head><body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;max-width:560px;margin:48px auto;padding:0 20px;color:#0f172a;line-height:1.6;"><h1>Waitlist Offer Unavailable</h1><p>This waitlist offer has already been claimed, declined, or expired.</p><p><a href="/calendar.html" style="color:#0284c7;">View ${clubName} Calendar</a></p></body></html>`,
+        404,
+      );
+    }
+
+    const { reg, ev } = row;
+    const now = new Date();
+    if (reg.status === "waitlist_offered" && reg.waitlistOfferExpiresAt && reg.waitlistOfferExpiresAt <= now) {
+      await expireStaleWaitlistOffers({ db, config, emailSender, now }, ev.id);
+      return c.html(
+        `<!doctype html><html lang="en"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><title>Offer Expired — ${clubName}</title></head><body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;max-width:560px;margin:48px auto;padding:0 20px;color:#0f172a;line-height:1.6;"><h1>This 24-Hour Offer Has Expired</h1><p>The 24-hour window to claim a spot in <strong>${escapeHtmlText(ev.title)}</strong> has passed, and the spot has been offered to the next person on the waitlist.</p><p><a href="/calendar.html" style="color:#0284c7;">Return to ${clubName} Calendar</a></p></body></html>`,
+        410,
+      );
+    }
+
+    if (reg.status === "confirmed") {
+      return c.html(
+        `<!doctype html><html lang="en"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><title>Spot Confirmed — ${clubName}</title></head><body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;max-width:560px;margin:48px auto;padding:0 20px;color:#0f172a;line-height:1.6;"><h1>You&rsquo;re Confirmed!</h1><p>Your spot in <strong>${escapeHtmlText(ev.title)}</strong> is already confirmed.</p><p><a href="/calendar.html" style="color:#0284c7;">View ${clubName} Calendar</a></p></body></html>`,
+      );
+    }
+
+    if (reg.status !== "waitlist_offered" || ev.canceledAt) {
+      return c.html(
+        `<!doctype html><html lang="en"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><title>Offer Unavailable — ${clubName}</title></head><body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;max-width:560px;margin:48px auto;padding:0 20px;color:#0f172a;line-height:1.6;"><h1>Offer No Longer Active</h1><p>${ev.canceledAt ? "This event has been canceled." : "This waitlist offer is no longer active."}</p><p><a href="/calendar.html" style="color:#0284c7;">View ${clubName} Calendar</a></p></body></html>`,
+        410,
+      );
+    }
+
+    const priceCents = resolveRegistrationPriceCents(ev, reg);
+    const priceLabel = priceCents > 0 ? `$${(priceCents / 100).toFixed(2).replace(/\.00$/, "")}` : "Free";
+    const personName = escapeHtmlText(row.userFirstName ?? reg.guestName ?? "Athlete");
+    const actSuffix = reg.activityName ? ` — ${escapeHtmlText(reg.activityName)}` : "";
+    const deadline = reg.waitlistOfferExpiresAt ? escapeHtmlText(reg.waitlistOfferExpiresAt.toUTCString()) : "within 24 hours";
+    const encToken = encodeURIComponent(token);
+
+    return c.html(`<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><title>Claim Your Spot — ${clubName}</title></head>
+<body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;max-width:560px;margin:40px auto;padding:0 20px;color:#0f172a;line-height:1.6;">
+  <h1 style="margin-bottom:6px;">${actionHint === "decline" ? "Decline Waitlist Spot?" : "A Spot Opened Up!"}</h1>
+  <p style="color:#475569;margin-top:0;">Hi ${personName}, a spot is being held for you:</p>
+  <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:16px 18px;margin:16px 0;">
+    <div style="font-size:18px;font-weight:700;">${escapeHtmlText(ev.title)}${actSuffix}</div>
+    <div style="color:#475569;font-size:14px;margin-top:4px;">${escapeHtmlText(ev.startsAt.toUTCString())} &middot; ${escapeHtmlText(ev.location)}</div>
+    <div style="color:#0f172a;font-size:14px;margin-top:8px;">Price: <strong>${priceLabel}</strong></div>
+    <div style="color:#92400e;background:#fffbeb;border-radius:8px;padding:8px 10px;font-size:13px;margin-top:10px;">
+      Offer expires: <strong>${deadline}</strong>
+    </div>
+  </div>
+  <div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:20px;">
+    <form method="post" action="/api/v1/events/waitlist-offer/${encToken}/accept">
+      <button type="submit" style="background:${actionHint === "decline" ? "#f1f5f9" : "#0f172a"};color:${actionHint === "decline" ? "#0f172a" : "#ffffff"};border:1px solid ${actionHint === "decline" ? "#cbd5e1" : "#0f172a"};border-radius:8px;padding:12px 20px;font-size:15px;font-weight:600;cursor:pointer;">
+        ${priceCents > 0 ? `Claim &amp; Pay (${priceLabel})` : "Claim My Spot"}
+      </button>
+    </form>
+    <form method="post" action="/api/v1/events/waitlist-offer/${encToken}/decline">
+      <button type="submit" style="background:${actionHint === "decline" ? "#dc2626" : "#ffffff"};color:${actionHint === "decline" ? "#ffffff" : "#dc2626"};border:1px solid #dc2626;border-radius:8px;padding:12px 20px;font-size:15px;font-weight:600;cursor:pointer;">
+        Decline Spot
+      </button>
+    </form>
+  </div>
+</body>
+</html>`);
+  });
+
+  app.post("/api/v1/events/waitlist-offer/:token/accept", async (c) => {
+    const token = c.req.param("token");
+    const wantsJson =
+      (c.req.header("accept") ?? "").includes("application/json") ||
+      (c.req.header("content-type") ?? "").includes("application/json");
+    const clubName = escapeHtmlText(config.CLUB_NAME);
+
+    const [row] = await db
+      .select({ reg: eventRegistrations, ev: events })
+      .from(eventRegistrations)
+      .innerJoin(events, eq(events.id, eventRegistrations.eventId))
+      .where(eq(eventRegistrations.waitlistOfferToken, token))
+      .limit(1);
+
+    if (!row) {
+      if (wantsJson) return c.json({ error: "Waitlist offer not found or expired." }, 404);
+      return c.html("<h1>Waitlist offer not found or already used.</h1>", 404);
+    }
+
+    const result = await acceptOfferedRegistration({ reg: row.reg, ev: row.ev });
+    if (!result.ok) {
+      if (wantsJson) return c.json({ error: result.error }, result.status);
+      return c.html(
+        `<!doctype html><html lang="en"><head><meta charset="utf-8" /><title>Offer Expired — ${clubName}</title></head><body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;max-width:560px;margin:48px auto;padding:0 20px;color:#0f172a;"><h1>Unable to Claim Spot</h1><p>${escapeHtmlText(result.error)}</p><p><a href="/calendar.html" style="color:#0284c7;">Return to Calendar</a></p></body></html>`,
+        result.status,
+      );
+    }
+
+    if (result.requiresPayment) {
+      if (wantsJson) {
+        return c.json(
+          {
+            ok: true,
+            requiresPayment: true,
+            checkoutUrl: result.checkoutUrl,
+            checkoutMode: result.checkoutMode,
+            registration: result.registration,
+          },
+          202,
+        );
+      }
+      return c.redirect(result.checkoutUrl, 303);
+    }
+
+    if (wantsJson) {
+      return c.json({ ok: true, requiresPayment: false, registration: result.registration });
+    }
+    return c.html(
+      `<!doctype html><html lang="en"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><title>Spot Confirmed — ${clubName}</title></head><body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;max-width:560px;margin:48px auto;padding:0 20px;color:#0f172a;line-height:1.6;"><h1>You&rsquo;re Confirmed!</h1><p>Your spot in <strong>${escapeHtmlText(row.ev.title)}</strong> is locked in. See you there!</p><p><a href="/calendar.html" style="color:#0284c7;">View ${clubName} Calendar</a></p></body></html>`,
+    );
+  });
+
+  app.post("/api/v1/events/waitlist-offer/:token/decline", async (c) => {
+    const token = c.req.param("token");
+    const wantsJson =
+      (c.req.header("accept") ?? "").includes("application/json") ||
+      (c.req.header("content-type") ?? "").includes("application/json");
+    const clubName = escapeHtmlText(config.CLUB_NAME);
+
+    const [row] = await db
+      .select({ reg: eventRegistrations, ev: events })
+      .from(eventRegistrations)
+      .innerJoin(events, eq(events.id, eventRegistrations.eventId))
+      .where(eq(eventRegistrations.waitlistOfferToken, token))
+      .limit(1);
+
+    if (!row) {
+      if (wantsJson) return c.json({ error: "Waitlist offer not found or expired." }, 404);
+      return c.html("<h1>Waitlist offer not found or already used.</h1>", 404);
+    }
+
+    const { reg, ev } = row;
+    await db
+      .update(eventRegistrations)
+      .set({ status: "canceled", waitlistOfferToken: null, updatedAt: new Date() })
+      .where(eq(eventRegistrations.id, reg.id));
+
+    await expireStaleWaitlistOffers({ db, config, emailSender }, ev.id);
+    const cascaded = await offerAvailableWaitlistSpots(
+      { db, config, emailSender },
+      { eventId: ev.id, activityId: reg.activityId ?? null },
+    );
+
+    if (wantsJson) {
+      return c.json({ ok: true, offeredNextRegistrationId: cascaded.offeredIds[0] ?? null });
+    }
+    return c.html(
+      `<!doctype html><html lang="en"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><title>Spot Declined — ${clubName}</title></head><body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;max-width:560px;margin:48px auto;padding:0 20px;color:#0f172a;line-height:1.6;"><h1>Spot Declined</h1><p>Thanks for letting us know! Your spot in <strong>${escapeHtmlText(ev.title)}</strong> has been released to the next person on the waitlist.</p><p><a href="/calendar.html" style="color:#0284c7;">View ${clubName} Calendar</a></p></body></html>`,
+    );
+  });
+
+  // Signed-in member shortcuts to accept or decline their 24h waitlist offer directly from the calendar UI
+  app.post("/api/v1/events/:id/waitlist/accept", async (c) => {
+    const auth = requireAuth(c);
+    if ("error" in auth) return auth.error;
+    const { actor } = auth;
+
+    const eventId = c.req.param("id");
+    const body = await readJsonBody<{
+      registrationId?: string;
+      successUrl?: string;
+      cancelUrl?: string;
+    }>(c);
+
+    const [ev] = await db.select().from(events).where(eq(events.id, eventId)).limit(1);
+    if (!ev) return c.json({ error: "Event not found" }, 404);
+
+    const [reg] = await db
+      .select()
+      .from(eventRegistrations)
+      .where(
+        and(
+          eq(eventRegistrations.eventId, eventId),
+          eq(eventRegistrations.userId, actor.userId),
+          eq(eventRegistrations.status, "waitlist_offered"),
+          ...(body.registrationId ? [eq(eventRegistrations.id, body.registrationId)] : []),
+        ),
+      )
+      .limit(1);
+
+    if (!reg) {
+      return c.json({ error: "No active waitlist offer found for your account." }, 404);
+    }
+
+    const result = await acceptOfferedRegistration({
+      reg,
+      ev,
+      successUrl: body.successUrl,
+      cancelUrl: body.cancelUrl,
+    });
+    if (!result.ok) {
+      return c.json({ error: result.error }, result.status);
+    }
+    if (result.requiresPayment) {
+      return c.json(
+        {
+          ok: true,
+          requiresPayment: true,
+          checkoutUrl: result.checkoutUrl,
+          checkoutMode: result.checkoutMode,
+          registration: result.registration,
+        },
+        202,
+      );
+    }
+    return c.json({ ok: true, requiresPayment: false, registration: result.registration });
+  });
+
+  app.post("/api/v1/events/:id/waitlist/decline", async (c) => {
+    const auth = requireAuth(c);
+    if ("error" in auth) return auth.error;
+    const { actor } = auth;
+
+    const eventId = c.req.param("id");
+    const body = await readJsonBody<{ registrationId?: string }>(c);
+
+    const [reg] = await db
+      .select()
+      .from(eventRegistrations)
+      .where(
+        and(
+          eq(eventRegistrations.eventId, eventId),
+          eq(eventRegistrations.userId, actor.userId),
+          eq(eventRegistrations.status, "waitlist_offered"),
+          ...(body.registrationId ? [eq(eventRegistrations.id, body.registrationId)] : []),
+        ),
+      )
+      .limit(1);
+
+    if (!reg) {
+      return c.json({ error: "No active waitlist offer found for your account." }, 404);
+    }
+
+    await db
+      .update(eventRegistrations)
+      .set({ status: "canceled", waitlistOfferToken: null, updatedAt: new Date() })
+      .where(eq(eventRegistrations.id, reg.id));
+
+    await expireStaleWaitlistOffers({ db, config, emailSender }, eventId);
+    const cascaded = await offerAvailableWaitlistSpots(
+      { db, config, emailSender },
+      { eventId, activityId: reg.activityId ?? null },
+    );
+
+    return c.json({ ok: true, offeredNextRegistrationId: cascaded.offeredIds[0] ?? null });
   });
 
   // Poolside Coach Roster View
@@ -2602,6 +3192,8 @@ export function registerEventRoutes(
     const eventId = c.req.param("id");
     const [ev] = await db.select().from(events).where(eq(events.id, eventId)).limit(1);
     if (!ev) return c.json({ error: "Event not found" }, 404);
+
+    await expireStaleWaitlistOffers({ db, config, emailSender }, eventId);
 
     const rows = await db
       .select({
@@ -2617,6 +3209,7 @@ export function registerEventRoutes(
         activityName: eventRegistrations.activityName,
         status: eventRegistrations.status,
         paymentStatus: eventRegistrations.paymentStatus,
+        waitlistOfferExpiresAt: eventRegistrations.waitlistOfferExpiresAt,
         checkedInAt: eventRegistrations.checkedInAt,
         addedByCoachId: eventRegistrations.addedByCoachId,
         guestWaiverSigned: eventRegistrations.guestWaiverSigned,
@@ -2630,7 +3223,10 @@ export function registerEventRoutes(
       .leftJoin(users, eq(users.id, eventRegistrations.userId))
       .leftJoin(memberships, eq(memberships.userId, users.id))
       .where(
-        and(eq(eventRegistrations.eventId, eventId), ne(eventRegistrations.status, "canceled")),
+        and(
+          eq(eventRegistrations.eventId, eventId),
+          notInArray(eventRegistrations.status, ["canceled", "expired"]),
+        ),
       )
       .orderBy(asc(eventRegistrations.createdAt));
 
@@ -2667,6 +3263,7 @@ export function registerEventRoutes(
         hasWaiver: isGuest || ev.requireEventWaiver ? r.guestWaiverSigned : Number(r.waiverCount) > 0,
         status: r.status,
         paymentStatus: r.paymentStatus,
+        waitlistOfferExpiresAt: r.waitlistOfferExpiresAt ?? null,
         checkedIn: Boolean(r.checkedInAt),
         checkedInAt: r.checkedInAt,
         addedByCoach: Boolean(r.addedByCoachId),

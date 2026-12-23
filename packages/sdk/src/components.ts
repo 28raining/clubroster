@@ -586,11 +586,18 @@ function openGuestRegisterModal(
       ? (chosenAct.effectiveGuestPriceCents ?? chosenAct.guestPriceCents ?? chosenAct.priceCents)
       : (ev.effectiveGuestPriceCents ?? ev.guestPriceCents ?? ev.priceCents);
     const chosenSpots = chosenAct ? chosenAct.spotsRemaining : ev.spotsRemaining;
-    const submitLabel =
-      guestPriceCents > 0
-        ? `Sign Waiver & Pay (${formatPrice(guestPriceCents)})`
-        : chosenSpots === 0
-          ? "Sign Waiver & Join Waitlist"
+    const chosenWlSpots = chosenAct
+      ? (chosenAct.waitlistSpotsRemaining ?? ev.waitlistSpotsRemaining ?? 0)
+      : (ev.waitlistSpotsRemaining ?? 0);
+    const chosenIsFull = chosenSpots === 0;
+    const canJoinWl = chosenIsFull && chosenWlSpots > 0;
+    const blockedFull = chosenIsFull && !canJoinWl;
+    const submitLabel = blockedFull
+      ? "Event Full"
+      : canJoinWl
+        ? "Sign Waiver & Join Waitlist"
+        : guestPriceCents > 0
+          ? `Sign Waiver & Pay (${formatPrice(guestPriceCents)})`
           : "Sign Waiver & Register";
 
     backdrop.innerHTML = `
@@ -707,7 +714,7 @@ function openGuestRegisterModal(
 
             <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:4px;">
               <button type="button" class="cr-btn cr-btn-outline" data-close ${busy ? "disabled" : ""}>Cancel</button>
-              <button type="submit" class="cr-btn" ${busy ? "disabled" : ""}>
+              <button type="submit" class="cr-btn" ${busy || blockedFull ? "disabled" : ""}>
                 ${busy ? "Submitting..." : submitLabel}
               </button>
             </div>
@@ -820,12 +827,13 @@ function openMemberWaiverModal(
     (!ev.guestWaiverFileUrl ? defaultWaiverText : "");
 
   const render = () => {
-    const submitLabel =
-      ev.priceCents > 0
+    const isFull = ev.spotsRemaining === 0;
+    const canJoinWl = isFull && (ev.waitlistSpotsRemaining ?? 0) > 0;
+    const submitLabel = canJoinWl
+      ? "Agree & Join Waitlist"
+      : ev.priceCents > 0
         ? `Agree & Pay (${formatPrice(ev.priceCents)})`
-        : ev.spotsRemaining === 0
-          ? "Agree & Join Waitlist"
-          : "Agree & Register";
+        : "Agree & Register";
 
     backdrop.innerHTML = `
       <div class="cr-modal" style="max-width:520px;max-height:90vh;overflow-y:auto;">
@@ -972,7 +980,7 @@ function openMemberGuestsModal(
   const allowMultiActs = Boolean(ev.allowMultipleActivities);
   const alreadyActIds = new Set(
     (ev.myRegistrations ?? [])
-      .filter((r) => r.status === "confirmed" || r.status === "waitlisted")
+      .filter((r) => r.status === "confirmed" || r.status === "waitlisted" || r.status === "waitlist_offered")
       .map((r) => r.activityId)
       .filter((x): x is string => Boolean(x)),
   );
@@ -983,7 +991,7 @@ function openMemberGuestsModal(
 
   const guestPriceCentsFallback = ev.effectiveGuestPriceCents ?? ev.guestPriceCents ?? ev.priceCents;
   const existingGuestCount = (ev.myGuests ?? []).filter(
-    (g) => g.status === "confirmed" || g.status === "waitlisted",
+    (g) => g.status === "confirmed" || g.status === "waitlisted" || g.status === "waitlist_offered",
   ).length;
   const maxRemaining =
     ev.maxGuestsPerMember != null
@@ -1077,7 +1085,9 @@ function openMemberGuestsModal(
                   const spotsText =
                     act.capacity != null
                       ? act.spotsRemaining === 0
-                        ? "Full (Waitlist)"
+                        ? (act.waitlistSpotsRemaining ?? 0) > 0
+                          ? `Full (Waitlist open · ${act.waitlistSpotsRemaining} left)`
+                          : "Full"
                         : `${act.spotsRemaining} of ${act.capacity} spots left`
                       : act.confirmedCount != null
                         ? `${act.confirmedCount} going`
@@ -1933,9 +1943,15 @@ class CrCalendarElement extends HTMLElement {
 
     const isActivelyRegistered = (ev: ClubEvent) => {
       if (ev.myRegistrations && ev.myRegistrations.length > 0) {
-        return ev.myRegistrations.some((r) => r.status === "confirmed" || r.status === "waitlisted");
+        return ev.myRegistrations.some(
+          (r) => r.status === "confirmed" || r.status === "waitlisted" || r.status === "waitlist_offered",
+        );
       }
-      return ev.myRegistration?.status === "confirmed" || ev.myRegistration?.status === "waitlisted";
+      return (
+        ev.myRegistration?.status === "confirmed" ||
+        ev.myRegistration?.status === "waitlisted" ||
+        ev.myRegistration?.status === "waitlist_offered"
+      );
     };
 
     const upcomingEvents = categoryFiltered.filter((ev) => !isPastEvent(ev));
@@ -2053,6 +2069,48 @@ class CrCalendarElement extends HTMLElement {
         });
       });
 
+      listEl.querySelectorAll("[data-wl-accept]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const eventId = btn.getAttribute("data-wl-accept")!;
+          const regId = btn.getAttribute("data-reg-id") || undefined;
+          const button = btn as HTMLButtonElement;
+          const prevText = button.textContent ?? "Claim Spot";
+          button.disabled = true;
+          button.textContent = "Claiming...";
+          try {
+            const res = await defaultClient.acceptWaitlistOffer(eventId, regId);
+            if (res.requiresPayment && res.checkoutUrl) {
+              window.location.href = toSafeCheckoutTarget(res.checkoutUrl);
+              return;
+            }
+            await this.loadData();
+          } catch (err) {
+            alert((err as Error).message);
+            button.disabled = false;
+            button.textContent = prevText;
+            await this.loadData();
+          }
+        });
+      });
+
+      listEl.querySelectorAll("[data-wl-decline]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const eventId = btn.getAttribute("data-wl-decline")!;
+          const regId = btn.getAttribute("data-reg-id") || undefined;
+          const button = btn as HTMLButtonElement;
+          button.disabled = true;
+          button.textContent = "Declining...";
+          try {
+            await defaultClient.declineWaitlistOffer(eventId, regId);
+            await this.loadData();
+          } catch (err) {
+            alert((err as Error).message);
+            button.disabled = false;
+            button.textContent = "Decline";
+          }
+        });
+      });
+
       listEl.querySelectorAll("[data-cancel]").forEach((btn) => {
         btn.addEventListener("click", async () => {
           const eventId = btn.getAttribute("data-cancel")!;
@@ -2157,8 +2215,9 @@ class CrCalendarElement extends HTMLElement {
   private renderEventCard(ev: ClubEvent, user: ClubUser | null): string {
     const reg = ev.myRegistration;
     const myRegs = (ev.myRegistrations ?? (reg ? [reg] : [])).filter(
-      (r) => r.status === "confirmed" || r.status === "waitlisted",
+      (r) => r.status === "confirmed" || r.status === "waitlisted" || r.status === "waitlist_offered",
     );
+    const offeredRegs = myRegs.filter((r) => r.status === "waitlist_offered");
     const evActivities = ev.activities ?? [];
     const hasActivities = evActivities.length > 0;
     const isCanceled = Boolean(ev.canceledAt);
@@ -2166,7 +2225,9 @@ class CrCalendarElement extends HTMLElement {
     startOfToday.setHours(0, 0, 0, 0);
     const isPast = Boolean(ev.endsAt && new Date(ev.endsAt).getTime() < startOfToday.getTime());
     const guestPriceCents = ev.effectiveGuestPriceCents ?? ev.guestPriceCents ?? ev.priceCents;
-    const myGuests = (ev.myGuests ?? []).filter((g) => g.status === "confirmed" || g.status === "waitlisted");
+    const myGuests = (ev.myGuests ?? []).filter(
+      (g) => g.status === "confirmed" || g.status === "waitlisted" || g.status === "waitlist_offered",
+    );
     const canBringMoreGuests =
       Boolean(ev.allowMemberGuests) &&
       !isCanceled &&
@@ -2179,6 +2240,13 @@ class CrCalendarElement extends HTMLElement {
       !isCanceled &&
       !isPast &&
       evActivities.some((a) => !registeredActIds.has(a.id));
+
+    const maxWaitlist = ev.maxWaitlist ?? 0;
+    const wlSpotsRem = ev.waitlistSpotsRemaining ?? 0;
+    const isFull = ev.spotsRemaining === 0;
+    const canJoinWaitlist = isFull && maxWaitlist > 0 && wlSpotsRem > 0;
+    const isWaitlistFull = isFull && maxWaitlist > 0 && wlSpotsRem === 0;
+    const isHardFull = isFull && !canJoinWaitlist;
 
     const whenHtml =
       ev.startsAt == null
@@ -2194,8 +2262,12 @@ class CrCalendarElement extends HTMLElement {
         : escapeHtml(
             ev.capacity == null
               ? `${ev.confirmedCount} going`
-              : ev.spotsRemaining === 0
-                ? `Full (${ev.confirmedCount}/${ev.capacity}) • Waitlist open`
+              : isFull
+                ? canJoinWaitlist
+                  ? `Full (${ev.confirmedCount}/${ev.capacity}) • Waitlist open (${wlSpotsRem} left)`
+                  : isWaitlistFull
+                    ? `Full (${ev.confirmedCount}/${ev.capacity}) • Waitlist full`
+                    : `Full (${ev.confirmedCount}/${ev.capacity})`
                 : `${ev.confirmedCount} registered (${ev.spotsRemaining} of ${ev.capacity} spots left)`,
           );
 
@@ -2211,6 +2283,7 @@ class CrCalendarElement extends HTMLElement {
         actionHtml = `
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end;">
             ${myRegs
+              .filter((r) => r.status !== "waitlist_offered")
               .map(
                 (r) => `
               <span class="cr-badge ${r.status === "waitlisted" ? "cr-badge-paid" : "cr-badge-active"}">
@@ -2226,6 +2299,8 @@ class CrCalendarElement extends HTMLElement {
             ${canBringMoreGuests ? `<button type="button" class="cr-btn cr-btn-outline" style="padding:6px 12px;font-size:13px;" data-add-guest="${ev.id}">${addGuestLabel}</button>` : ""}
           </div>
         `;
+      } else if (reg && reg.status === "waitlist_offered") {
+        actionHtml = `<span class="cr-badge" style="background:#fef3c7;color:#92400e;font-weight:700;">Spot Offered (24h)</span>`;
       } else if (reg && reg.status === "confirmed") {
         actionHtml = `
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
@@ -2244,25 +2319,53 @@ class CrCalendarElement extends HTMLElement {
       }
     } else if (user && ev.membershipRequired && user.membershipStatus !== "active" && user.role === "member") {
       actionHtml = `<a href="/join.html" class="cr-btn cr-btn-outline">Renew Membership to Register</a>`;
+    } else if (!hasActivities && isHardFull) {
+      actionHtml = `<button type="button" class="cr-btn cr-btn-outline" disabled>${isWaitlistFull ? "Waitlist Full" : "Event Full"}</button>`;
     } else if (!user && !ev.membershipRequired) {
       const label = hasActivities
         ? "Choose Activity & Register as Guest"
-        : guestPriceCents > 0
-          ? `Register as Guest (${formatPrice(guestPriceCents)})`
-          : ev.spotsRemaining === 0
-            ? "Join Waitlist as Guest"
+        : canJoinWaitlist
+          ? "Join Waitlist as Guest"
+          : guestPriceCents > 0
+            ? `Register as Guest (${formatPrice(guestPriceCents)})`
             : "Register as Guest";
       actionHtml = `<button type="button" class="cr-btn" data-register-guest="${ev.id}">${label}</button>`;
     } else {
       const label = hasActivities
         ? "Choose Activity & Register"
-        : ev.priceCents > 0
-          ? `Register & Pay (${formatPrice(ev.priceCents)})`
-          : ev.spotsRemaining === 0
-            ? "Join Waitlist"
+        : canJoinWaitlist
+          ? "Join Waitlist"
+          : ev.priceCents > 0
+            ? `Register & Pay (${formatPrice(ev.priceCents)})`
             : "Register";
       actionHtml = `<button type="button" class="cr-btn" data-register="${ev.id}">${label}</button>`;
     }
+
+    const offeredBannersHtml = !isCanceled && !isPast && offeredRegs.length > 0
+      ? offeredRegs
+          .map((or) => {
+            const actObj = or.activityId ? evActivities.find((a) => a.id === or.activityId) : null;
+            const claimPriceCents = actObj ? actObj.priceCents : ev.priceCents;
+            const claimLabel =
+              claimPriceCents > 0 ? `Claim & Pay (${formatPrice(claimPriceCents)})` : "Claim My Spot";
+            const deadlineStr = or.waitlistOfferExpiresAt
+              ? formatDateTime(or.waitlistOfferExpiresAt)
+              : "within 24 hours";
+            return `
+              <div style="padding:12px 14px;border-radius:10px;background:#fffbeb;border:1px solid #fcd34d;color:#92400e;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+                <div style="font-size:13px;">
+                  <strong>A spot opened up for you${or.activityName ? ` (${escapeHtml(or.activityName)})` : ""}!</strong>
+                  <div style="margin-top:2px;">Claim by <strong>${escapeHtml(deadlineStr)}</strong> before it passes to the next person.</div>
+                </div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                  <button type="button" class="cr-btn" style="padding:7px 14px;font-size:13px;" data-wl-accept="${ev.id}" data-reg-id="${or.id}">${claimLabel}</button>
+                  <button type="button" class="cr-btn cr-btn-outline" style="padding:7px 12px;font-size:13px;" data-wl-decline="${ev.id}" data-reg-id="${or.id}">Decline</button>
+                </div>
+              </div>
+            `;
+          })
+          .join("")
+      : "";
 
     const showGuestPriceBadge =
       !hasActivities && (ev.allowMemberGuests || !ev.membershipRequired) && guestPriceCents !== ev.priceCents;
@@ -2332,6 +2435,7 @@ class CrCalendarElement extends HTMLElement {
           </div>
           <div>${actionHtml}</div>
         </div>
+        ${offeredBannersHtml}
         ${activitiesHtml}
         ${
           isCanceled && ev.cancelReason
@@ -2355,7 +2459,7 @@ class CrCalendarElement extends HTMLElement {
   }
 
   private renderMonthlyGrid(events: ClubEvent[], user: ClubUser | null): string {
-    if (!user) {
+    if (!user && !events.some((e) => e.startsAt != null)) {
       return `
         <div class="cr-cal-grid-wrap cr-card" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
           <div>

@@ -270,10 +270,12 @@ export function buildOpenApiSpec(config: AppConfig, version = "0.3.1") {
         description: { type: ["string", "null"] },
         workoutNotes: { type: ["string", "null"] },
         category: { type: "string" },
+        visibility: { type: "string", enum: ["public", "details_members_only", "members_only"] },
         location: { type: ["string", "null"] },
         startsAt: { type: ["string", "null"], format: "date-time" },
         endsAt: { type: ["string", "null"], format: "date-time" },
         capacity: { type: ["integer", "null"] },
+        maxWaitlist: { type: "integer" },
         priceCents: { type: "integer" },
         membershipRequired: { type: "boolean" },
         requireEventWaiver: { type: "boolean" },
@@ -287,8 +289,10 @@ export function buildOpenApiSpec(config: AppConfig, version = "0.3.1") {
         slackAutoPostHoursBefore: { type: ["integer", "null"] },
         coachName: { type: ["string", "null"] },
         confirmedCount: { type: ["integer", "null"] },
+        offeredCount: { type: ["integer", "null"] },
         waitlistedCount: { type: ["integer", "null"] },
         spotsRemaining: { type: ["integer", "null"] },
+        waitlistSpotsRemaining: { type: ["integer", "null"] },
       },
     },
     SlackDeliverySummary: {
@@ -1198,10 +1202,56 @@ export function buildOpenApiSpec(config: AppConfig, version = "0.3.1") {
         },
         delete: {
           tags: ["events"],
-          summary: "Unregister and automatically promote waitlisted athlete",
+          summary: "Unregister and send a 24-hour waitlist offer to the next waitlisted athlete",
           security: AUTH_SECURITY,
           parameters: [pathParam("id", "Event ID")],
           responses: { "200": jsonResponse("Unregistered"), ...standardErrorResponses() },
+        },
+      },
+      "/api/v1/events/{id}/waitlist/accept": {
+        post: {
+          tags: ["events"],
+          summary: "Claim an active 24-hour waitlist offer as the signed-in member (confirms free spot or returns Stripe checkoutUrl for paid spot)",
+          security: AUTH_SECURITY,
+          parameters: [pathParam("id", "Event ID")],
+          responses: {
+            "200": jsonResponse("Waitlist spot confirmed"),
+            "202": jsonResponse("Paid waitlist spot checkout URL"),
+            ...standardErrorResponses(true),
+          },
+        },
+      },
+      "/api/v1/events/{id}/waitlist/decline": {
+        post: {
+          tags: ["events"],
+          summary: "Decline an active 24-hour waitlist offer and immediately offer the spot to the next person in line",
+          security: AUTH_SECURITY,
+          parameters: [pathParam("id", "Event ID")],
+          responses: { "200": jsonResponse("Offer declined and cascaded"), ...standardErrorResponses() },
+        },
+      },
+      "/api/v1/events/waitlist-offer/{token}": {
+        get: {
+          tags: ["events"],
+          summary: "1-click waitlist offer response page from offer email (claim or decline within 24 hours)",
+          parameters: [pathParam("token", "Waitlist offer token")],
+          responses: { "200": { description: "HTML offer response page" }, "410": { description: "Offer expired" } },
+        },
+      },
+      "/api/v1/events/waitlist-offer/{token}/accept": {
+        post: {
+          tags: ["events"],
+          summary: "Accept a 24-hour waitlist offer by email token (free confirm or paid Stripe checkout redirect)",
+          parameters: [pathParam("token", "Waitlist offer token")],
+          responses: { "200": jsonResponse("Confirmed"), "202": jsonResponse("Checkout URL"), "410": jsonResponse("Offer expired") },
+        },
+      },
+      "/api/v1/events/waitlist-offer/{token}/decline": {
+        post: {
+          tags: ["events"],
+          summary: "Decline a 24-hour waitlist offer by email token and cascade to the next waitlisted person",
+          parameters: [pathParam("token", "Waitlist offer token")],
+          responses: { "200": jsonResponse("Declined and cascaded") },
         },
       },
       "/api/v1/events/{id}/guests": {

@@ -28,10 +28,19 @@ export type MembershipStatus = z.infer<typeof MembershipStatusSchema>;
 export const RegistrationStatusSchema = z.enum([
   "confirmed",
   "waitlisted",
+  "waitlist_offered",
   "pending_payment",
   "canceled",
+  "expired",
 ]);
 export type RegistrationStatus = z.infer<typeof RegistrationStatusSchema>;
+
+export const EventVisibilitySchema = z.enum([
+  "public",
+  "details_members_only",
+  "members_only",
+]);
+export type EventVisibility = z.infer<typeof EventVisibilitySchema>;
 
 export const EventCategorySchema = z
   .string()
@@ -74,6 +83,7 @@ export const EventActivitySchema = z.object({
   priceCents: z.number().int().min(0).max(500000).default(0),
   guestPriceCents: z.number().int().min(0).max(500000).nullable().optional(),
   capacity: z.number().int().min(1).max(2000).nullable().optional(),
+  maxWaitlist: z.number().int().min(0).max(500).nullable().optional(),
 });
 export type EventActivity = z.infer<typeof EventActivitySchema>;
 
@@ -442,6 +452,8 @@ export const CreateEventSchema = z.object({
   startsAt: z.string().datetime(),
   endsAt: z.string().datetime(),
   capacity: z.number().int().min(1).max(2000).nullable().optional(),
+  maxWaitlist: z.number().int().min(0).max(500).default(0),
+  visibility: EventVisibilitySchema.optional(),
   priceCents: z.number().int().min(0).max(500000).default(0),
   guestPriceCents: z.number().int().min(0).max(500000).nullable().optional(),
   allowMemberGuests: z.boolean().default(false),
@@ -469,6 +481,8 @@ export const UpdateEventSchema = z.object({
   startsAt: z.string().datetime().optional(),
   endsAt: z.string().datetime().optional(),
   capacity: z.number().int().min(1).max(2000).nullable().optional(),
+  maxWaitlist: z.number().int().min(0).max(500).optional(),
+  visibility: EventVisibilitySchema.optional(),
   priceCents: z.number().int().min(0).max(500000).optional(),
   guestPriceCents: z.number().int().min(0).max(500000).nullable().optional(),
   allowMemberGuests: z.boolean().optional(),

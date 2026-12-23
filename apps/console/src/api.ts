@@ -32,9 +32,12 @@ export interface EventActivityItem {
   guestPriceCents?: number | null;
   effectiveGuestPriceCents?: number;
   capacity?: number | null;
+  maxWaitlist?: number | null;
   confirmedCount?: number | null;
+  offeredCount?: number | null;
   waitlistedCount?: number | null;
   spotsRemaining?: number | null;
+  waitlistSpotsRemaining?: number | null;
 }
 
 export interface SessionEvent {
@@ -43,10 +46,12 @@ export interface SessionEvent {
   description: string;
   workoutNotes?: string;
   category: string;
+  visibility?: "public" | "details_members_only" | "members_only";
   location: string;
   startsAt: string;
   endsAt: string;
   capacity: number | null;
+  maxWaitlist?: number;
   priceCents: number;
   guestPriceCents?: number | null;
   effectiveGuestPriceCents?: number;
@@ -67,6 +72,9 @@ export interface SessionEvent {
   canceledAt?: string | null;
   cancelReason?: string | null;
   confirmedCount: number;
+  offeredCount?: number;
+  waitlistedCount?: number;
+  waitlistSpotsRemaining?: number;
   checkedInCount: number;
 }
 
@@ -90,6 +98,7 @@ export interface RosterItem {
   hasWaiver: boolean;
   status: string;
   paymentStatus: string;
+  waitlistOfferExpiresAt?: string | null;
   checkedIn: boolean;
   checkedInAt: string | null;
   addedByCoach: boolean;

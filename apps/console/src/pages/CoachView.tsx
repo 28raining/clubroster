@@ -453,6 +453,14 @@ export function CoachView() {
                   <span className={`badge ${item.hasWaiver ? "badge-green" : "badge-amber"}`}>
                     {item.hasWaiver ? "Waiver OK" : "Needs Waiver"}
                   </span>
+                  {item.status === "waitlist_offered" && (
+                    <span className="badge badge-blue">
+                      Spot Offered{item.waitlistOfferExpiresAt ? ` (until ${new Date(item.waitlistOfferExpiresAt).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })})` : ""}
+                    </span>
+                  )}
+                  {item.status === "waitlisted" && (
+                    <span className="badge badge-amber">Waitlisted</span>
+                  )}
                   {item.addedByCoach && <span className="badge badge-slate">Walk-up</span>}
                   {item.paymentStatus !== "free" && (
                     <span className="badge badge-amber">{item.paymentStatus}</span>

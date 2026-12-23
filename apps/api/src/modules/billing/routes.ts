@@ -124,7 +124,7 @@ async function fulfillCheckoutSession(
     if (matchedRegs.length > 0) {
       await db
         .update(eventRegistrations)
-        .set({ status: "confirmed", paymentStatus: "paid", updatedAt: new Date() })
+        .set({ status: "confirmed", paymentStatus: "paid", waitlistOfferToken: null, updatedAt: new Date() })
         .where(eq(eventRegistrations.stripeCheckoutSessionId, params.stripeSessionId));
 
       const [ev] = await db.select().from(events).where(eq(events.id, matchedRegs[0].eventId)).limit(1);

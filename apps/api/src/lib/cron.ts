@@ -13,11 +13,14 @@ import { getClubSettings } from "./settings.js";
 import type { SlackSender } from "./slack.js";
 import { dispatchAnnouncement } from "../modules/comms/routes.js";
 import { postEventToSlackChannels } from "../modules/events/routes.js";
+import { expireStaleWaitlistOffers } from "./waitlist.js";
 
 export interface ScheduledAutomationsResult {
   slackPosted: number;
   announcementsSent: number;
   renewalRemindersSent: number;
+  waitlistOffersExpired: number;
+  waitlistOffersSent: number;
   errors: string[];
 }
 
@@ -34,6 +37,8 @@ export async function runScheduledAutomations(deps: {
   let slackPosted = 0;
   let announcementsSent = 0;
   let renewalRemindersSent = 0;
+  let waitlistOffersExpired = 0;
+  let waitlistOffersSent = 0;
   const errors: string[] = [];
 
   // 1. Automated Event Slack Auto-Posting (X hours before start)
@@ -235,5 +240,21 @@ export async function runScheduledAutomations(deps: {
     errors.push(`Renewal reminders failed: ${(err as Error).message}`);
   }
 
-  return { slackPosted, announcementsSent, renewalRemindersSent, errors };
+  // 4. Expire 24-hour waitlist offers & cascade spots to the next person in line
+  try {
+    const wl = await expireStaleWaitlistOffers({ db, config, emailSender, now });
+    waitlistOffersExpired = wl.expiredCount;
+    waitlistOffersSent = wl.offeredCount;
+  } catch (err) {
+    errors.push(`Waitlist offer expiration failed: ${(err as Error).message}`);
+  }
+
+  return {
+    slackPosted,
+    announcementsSent,
+    renewalRemindersSent,
+    waitlistOffersExpired,
+    waitlistOffersSent,
+    errors,
+  };
 }

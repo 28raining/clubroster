@@ -33,9 +33,12 @@ export interface ClubEventActivity {
   guestPriceCents?: number | null;
   effectiveGuestPriceCents?: number;
   capacity?: number | null;
+  maxWaitlist?: number | null;
   confirmedCount?: number | null;
+  offeredCount?: number | null;
   waitlistedCount?: number | null;
   spotsRemaining?: number | null;
+  waitlistSpotsRemaining?: number | null;
 }
 
 export interface ClubEvent {
@@ -44,10 +47,12 @@ export interface ClubEvent {
   description: string;
   workoutNotes?: string | null;
   category: string;
+  visibility?: "public" | "details_members_only" | "members_only";
   location: string | null;
   startsAt: string | null;
   endsAt: string | null;
   capacity: number | null;
+  maxWaitlist?: number;
   priceCents: number;
   guestPriceCents?: number | null;
   effectiveGuestPriceCents?: number;
@@ -68,8 +73,10 @@ export interface ClubEvent {
   cancelReason?: string | null;
   coachName: string | null;
   confirmedCount: number | null;
+  offeredCount?: number | null;
   waitlistedCount: number | null;
   spotsRemaining: number | null;
+  waitlistSpotsRemaining?: number | null;
   descriptionHidden?: boolean;
   detailsHidden?: boolean;
   myRegistration: {
@@ -78,6 +85,7 @@ export interface ClubEvent {
     paymentStatus: string;
     activityId?: string | null;
     activityName?: string | null;
+    waitlistOfferExpiresAt?: string | null;
   } | null;
   myRegistrations?: Array<{
     id: string;
@@ -85,6 +93,7 @@ export interface ClubEvent {
     paymentStatus: string;
     activityId?: string | null;
     activityName?: string | null;
+    waitlistOfferExpiresAt?: string | null;
   }>;
   myGuests?: Array<{
     id: string;
@@ -95,6 +104,7 @@ export interface ClubEvent {
     status: string;
     paymentStatus: string;
     guestWaiverSigned: boolean;
+    waitlistOfferExpiresAt?: string | null;
   }>;
 }
 
@@ -538,6 +548,32 @@ export class ClubRosterClient {
     return this.request<{ ok: boolean }>(`/api/v1/events/${eventId}/register${qs}`, {
       method: "DELETE",
     });
+  }
+
+  async acceptWaitlistOffer(eventId: string, registrationId?: string) {
+    return this.request<{
+      ok: boolean;
+      requiresPayment?: boolean;
+      checkoutUrl?: string;
+      registration: { id: string; status: string };
+    }>(`/api/v1/events/${eventId}/waitlist/accept`, {
+      method: "POST",
+      body: JSON.stringify({
+        ...(registrationId ? { registrationId } : {}),
+        successUrl: `${window.location.origin}${window.location.pathname}?registered=${eventId}`,
+        cancelUrl: `${window.location.origin}${window.location.pathname}`,
+      }),
+    });
+  }
+
+  async declineWaitlistOffer(eventId: string, registrationId?: string) {
+    return this.request<{ ok: boolean; offeredNextRegistrationId?: string | null }>(
+      `/api/v1/events/${eventId}/waitlist/decline`,
+      {
+        method: "POST",
+        body: JSON.stringify(registrationId ? { registrationId } : {}),
+      },
+    );
   }
 
   async listMemberTypes(): Promise<MemberType[]> {

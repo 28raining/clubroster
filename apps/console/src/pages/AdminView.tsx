@@ -741,6 +741,10 @@ export function AdminView() {
   const [evStarts, setEvStarts] = useState("");
   const [evEnds, setEvEnds] = useState("");
   const [evCap, setEvCap] = useState("24");
+  const [evMaxWaitlist, setEvMaxWaitlist] = useState("0");
+  const [evVisibility, setEvVisibility] = useState<"public" | "details_members_only" | "members_only">(
+    "details_members_only",
+  );
   const [evPrice, setEvPrice] = useState("0");
   const [evGuestPrice, setEvGuestPrice] = useState("");
   const [evAllowMemberGuests, setEvAllowMemberGuests] = useState(false);
@@ -767,6 +771,10 @@ export function AdminView() {
   const [editEvStarts, setEditEvStarts] = useState("");
   const [editEvEnds, setEditEvEnds] = useState("");
   const [editEvCap, setEditEvCap] = useState("");
+  const [editEvMaxWaitlist, setEditEvMaxWaitlist] = useState("0");
+  const [editEvVisibility, setEditEvVisibility] = useState<
+    "public" | "details_members_only" | "members_only"
+  >("details_members_only");
   const [editEvPrice, setEditEvPrice] = useState("0");
   const [editEvGuestPrice, setEditEvGuestPrice] = useState("");
   const [editEvAllowMemberGuests, setEditEvAllowMemberGuests] = useState(false);
@@ -1303,6 +1311,8 @@ export function AdminView() {
             startsAt: new Date(evStarts).toISOString(),
             endsAt: new Date(evEnds).toISOString(),
             capacity: evCap ? Number(evCap) : null,
+            maxWaitlist: Math.max(0, Number(evMaxWaitlist || 0)),
+            visibility: evVisibility,
             priceCents: Math.round(Number(evPrice || 0) * 100),
             guestPriceCents: evGuestPrice.trim() !== "" ? Math.round(Number(evGuestPrice) * 100) : null,
             allowMemberGuests: evAllowMemberGuests,
@@ -1330,6 +1340,8 @@ export function AdminView() {
         setEvTitle("");
         setEvDesc("");
         setEvWorkout("");
+        setEvMaxWaitlist("0");
+        setEvVisibility("details_members_only");
         setEvAllowGuests(false);
         setEvAllowMemberGuests(false);
         setEvGuestPrice("");
@@ -1363,6 +1375,10 @@ export function AdminView() {
     setEditEvStarts(toLocalDateTimeInput(ev.startsAt));
     setEditEvEnds(toLocalDateTimeInput(ev.endsAt));
     setEditEvCap(ev.capacity != null ? String(ev.capacity) : "");
+    setEditEvMaxWaitlist(String(ev.maxWaitlist ?? 0));
+    setEditEvVisibility(
+      ev.visibility ?? (ev.membershipRequired ? "details_members_only" : "public"),
+    );
     setEditEvPrice(ev.priceCents ? (ev.priceCents / 100).toFixed(2).replace(/\.00$/, "") : "0");
     setEditEvGuestPrice(
       ev.guestPriceCents != null
@@ -1413,6 +1429,10 @@ export function AdminView() {
     setEvStarts(toLocalDateTimeInput(nextStart.toISOString()));
     setEvEnds(toLocalDateTimeInput(nextEnd.toISOString()));
     setEvCap(ev.capacity != null ? String(ev.capacity) : "");
+    setEvMaxWaitlist(String(ev.maxWaitlist ?? 0));
+    setEvVisibility(
+      ev.visibility ?? (ev.membershipRequired ? "details_members_only" : "public"),
+    );
     setEvPrice(ev.priceCents ? (ev.priceCents / 100).toFixed(2).replace(/\.00$/, "") : "0");
     setEvDesc(ev.description ?? "");
     setEvWorkout(ev.workoutNotes ?? "");
@@ -1524,6 +1544,8 @@ export function AdminView() {
           startsAt: startsDate.toISOString(),
           endsAt: endsDate.toISOString(),
           capacity: parsedCap,
+          maxWaitlist: Math.max(0, Number(editEvMaxWaitlist || 0)),
+          visibility: editEvVisibility,
           priceCents: parsedPriceCents,
           guestPriceCents:
             editEvGuestPrice.trim() !== ""
@@ -2569,7 +2591,22 @@ export function AdminView() {
               <input className="input" placeholder="Location" value={evLocation} onChange={(e) => setEvLocation(e.target.value)} required />
               <input className="input" type="datetime-local" value={evStarts} onChange={(e) => setEvStarts(e.target.value)} required />
               <input className="input" type="datetime-local" value={evEnds} onChange={(e) => setEvEnds(e.target.value)} required />
-              <input className="input" type="number" placeholder="Capacity" value={evCap} onChange={(e) => setEvCap(e.target.value)} />
+              <input className="input" type="number" min={1} placeholder="Capacity (blank = unlimited)" value={evCap} onChange={(e) => setEvCap(e.target.value)} />
+              <input className="input" type="number" min={0} placeholder="Max Waitlist (0 = none)" title="Max waitlist length (0 = no waitlist; offered spots expire after 24h)" value={evMaxWaitlist} onChange={(e) => setEvMaxWaitlist(e.target.value)} />
+              <select
+                className="select"
+                aria-label="Event visibility"
+                value={evVisibility}
+                onChange={(e) =>
+                  setEvVisibility(
+                    e.target.value as "public" | "details_members_only" | "members_only",
+                  )
+                }
+              >
+                <option value="public">Visible to everyone</option>
+                <option value="details_members_only">Visible to everyone, details to members only</option>
+                <option value="members_only">Visible to members only</option>
+              </select>
               <input className="input" type="number" step="0.01" placeholder="Price USD (0 = free)" value={evPrice} onChange={(e) => setEvPrice(e.target.value)} />
               <select
                 className="select"
@@ -2936,6 +2973,12 @@ export function AdminView() {
                           {actList.length} Activities
                         </span>
                       )}
+                      {ev.visibility === "members_only" && (
+                        <span className="badge badge-slate" style={{ marginLeft: 6 }}>Members Only</span>
+                      )}
+                      {ev.visibility === "public" && (
+                        <span className="badge badge-green" style={{ marginLeft: 6 }}>Public</span>
+                      )}
                       {ev.allowMemberGuests && <span className="badge badge-blue" style={{ marginLeft: 6 }}>+1 Guests</span>}
                       {!ev.membershipRequired && <span className="badge badge-blue" style={{ marginLeft: 6 }}>Open to Guests</span>}
                       {ev.requireEventWaiver ? (
@@ -2967,7 +3010,16 @@ export function AdminView() {
                         </div>
                       )}
                     </td>
-                    <td>{ev.confirmedCount}{ev.capacity ? ` / ${ev.capacity}` : ""}</td>
+                    <td>
+                      <div>{ev.confirmedCount}{ev.capacity ? ` / ${ev.capacity}` : ""}</div>
+                      {((ev.offeredCount ?? 0) > 0 || (ev.waitlistedCount ?? 0) > 0) && (
+                        <div className="muted" style={{ fontSize: 11 }}>
+                          {(ev.offeredCount ?? 0) > 0 ? `${ev.offeredCount} offered (24h)` : ""}
+                          {(ev.offeredCount ?? 0) > 0 && (ev.waitlistedCount ?? 0) > 0 ? " · " : ""}
+                          {(ev.waitlistedCount ?? 0) > 0 ? `${ev.waitlistedCount} waitlisted` : ""}
+                        </div>
+                      )}
+                    </td>
                     <td>
                       <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
                         {!ev.canceledAt && (
@@ -4642,15 +4694,10 @@ export function AdminView() {
           <div className="card grid">
             <h3 style={{ margin: 0 }}>Privacy Controls (Non-Member Visibility)</h3>
             <div className="muted" style={{ fontSize: 13 }}>
-              Choose what visitors who are not signed in can see on your calendar, iCal feed, and club announcements. Signed-in members always see everything.
+              Choose what visitors who are not signed in can see on club announcements. Event visibility (everyone, details to members only, or members only) is now set per event in the <strong>Sessions</strong> tab.
             </div>
             {(
               [
-                ["publicShowEventsList", "Show upcoming activities list to non-members"],
-                ["publicShowEventTime", "Show activity date & time (When) to non-members"],
-                ["publicShowEventLocation", "Show activity location (Where) to non-members"],
-                ["publicShowEventDescription", "Show activity description to non-members"],
-                ["publicShowEventRoster", "Show roster / spot counts to non-members"],
                 ["publicShowAnnouncementTitles", "Show announcement titles to non-members"],
                 ["publicShowAnnouncementBodies", "Show announcement message text to non-members"],
               ] as const
@@ -6243,7 +6290,7 @@ export function AdminView() {
                 </div>
               </div>
 
-              <div style={{ display: "grid", gap: 10, gridTemplateColumns: "1fr 1fr" }}>
+              <div style={{ display: "grid", gap: 10, gridTemplateColumns: "1fr 1fr 1fr" }}>
                 <div>
                   <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Capacity (blank = unlimited)</label>
                   <input
@@ -6253,6 +6300,17 @@ export function AdminView() {
                     placeholder="Unlimited"
                     value={editEvCap}
                     onChange={(e) => setEditEvCap(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Max Waitlist (0 = none)</label>
+                  <input
+                    className="input"
+                    type="number"
+                    min={0}
+                    placeholder="0"
+                    value={editEvMaxWaitlist}
+                    onChange={(e) => setEditEvMaxWaitlist(e.target.value)}
                   />
                 </div>
                 <div>
@@ -6266,6 +6324,23 @@ export function AdminView() {
                     onChange={(e) => setEditEvPrice(e.target.value)}
                   />
                 </div>
+              </div>
+
+              <div>
+                <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Visibility</label>
+                <select
+                  className="select"
+                  value={editEvVisibility}
+                  onChange={(e) =>
+                    setEditEvVisibility(
+                      e.target.value as "public" | "details_members_only" | "members_only",
+                    )
+                  }
+                >
+                  <option value="public">Visible to everyone</option>
+                  <option value="details_members_only">Visible to everyone, details to members only</option>
+                  <option value="members_only">Visible to members only</option>
+                </select>
               </div>
 
               <div style={{ padding: "12px 14px", border: "1px solid #e2e8f0", borderRadius: 10, background: "#f8fafc", display: "grid", gap: 10 }}>

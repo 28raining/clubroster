@@ -1,11 +1,11 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { inArray } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { loadConfig } from "../src/config.js";
 import { createNodeDb } from "../src/db/node.js";
 import { runMigrationsOnDb } from "../src/db/migrate.js";
 import { seedDemoClubOnDb } from "../src/seed.js";
 import { createClubRosterApp, type BuiltApp } from "../src/app.js";
-import { mailingListSubscriptions, memberships, users } from "../src/db/schema.js";
+import { eventRegistrations, mailingListSubscriptions, memberships, users } from "../src/db/schema.js";
 import type { SlackSender, SlackWebhookPayload } from "../src/lib/slack.js";
 import { bytesToBase64Url, sha256Base64Url } from "../src/lib/crypto.js";
 import { createEmailSender, parseEmailAddress } from "../src/lib/email.js";
@@ -179,9 +179,11 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
     expect(openapi.statusCode).toBe(200);
     expect(openapi.json().openapi).toBe("3.1.0");
 
-    // By default, unauthenticated .ics calendar feed respects logged-out privacy (401)
+    // Unauthenticated .ics calendar feed only includes visibility="public" events (excludes details_members_only sessions)
     const anonIcs = await inject({ method: "GET", url: "/api/v1/events/calendar.ics" });
-    expect(anonIcs.statusCode).toBe(401);
+    expect(anonIcs.statusCode).toBe(200);
+    expect(anonIcs.body).toContain("BEGIN:VCALENDAR");
+    expect(anonIcs.body).not.toContain("Masters Swim");
 
     // Authenticated member gets a personal tokenized .ics feed
     const member = await signInAs("maya.chen@example.com");
@@ -296,6 +298,7 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
         startsAt,
         endsAt,
         capacity: 1,
+        maxWaitlist: 5,
         priceCents: 0,
         membershipRequired: true,
       },
@@ -333,7 +336,17 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
       headers: { cookie: active1.cookie },
     });
     expect(cancelRes.statusCode).toBe(200);
+    expect(cancelRes.json().offeredRegistrationId).toBe(r2.json().registration.id);
     expect(cancelRes.json().promotedRegistrationId).toBe(r2.json().registration.id);
+
+    // Waitlisted athlete accepts the 24-hour spot offer
+    const claimRes = await inject({
+      method: "POST",
+      url: `/api/v1/events/${freeEventId}/waitlist/accept`,
+      headers: { cookie: active2.cookie },
+    });
+    expect(claimRes.statusCode).toBe(200);
+    expect(claimRes.json().registration.status).toBe("confirmed");
 
     const paidEvtRes = await inject({
       method: "POST",
@@ -1616,78 +1629,48 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
     });
     expect(oldTokCheck.statusCode).toBe(401);
 
-    // 2. Granular Privacy Controls enforced across /events, /calendar.ics, and /announcements
-    const hideAll = await inject({
+    // 2. Announcement Privacy Controls + Per-Event Visibility across /events and /calendar.ics
+    const hideAllAnn = await inject({
       method: "PATCH",
       url: "/api/v1/admin/settings",
       headers: { cookie: admin.cookie },
       payload: {
         privacy: {
-          publicShowEventsList: false,
-          publicShowEventTime: false,
-          publicShowEventLocation: false,
-          publicShowEventDescription: false,
-          publicShowEventRoster: false,
           publicShowAnnouncementTitles: false,
           publicShowAnnouncementBodies: false,
         },
       },
     });
-    expect(hideAll.statusCode).toBe(200);
-
-    const anonHiddenEv = await inject({ method: "GET", url: "/api/v1/events" });
-    expect(anonHiddenEv.json().events).toEqual([]);
-    expect(anonHiddenEv.json().eventsHidden).toBe(true);
+    expect(hideAllAnn.statusCode).toBe(200);
 
     const anonHiddenAnn = await inject({ method: "GET", url: "/api/v1/comms/announcements" });
     expect(anonHiddenAnn.json().announcements).toEqual([]);
     expect(anonHiddenAnn.json().announcementsHidden).toBe(true);
 
-    // Open time + announcements publicly (while still hiding location!) -> public iCal works with LOCATION omitted
-    const openTimeOnly = await inject({
+    const openAnn = await inject({
       method: "PATCH",
       url: "/api/v1/admin/settings",
       headers: { cookie: admin.cookie },
       payload: {
         privacy: {
-          publicShowEventsList: true,
-          publicShowEventTime: true,
-          publicShowEventLocation: false,
-          publicShowEventDescription: true,
-          publicShowEventRoster: false,
           publicShowAnnouncementTitles: true,
           publicShowAnnouncementBodies: true,
         },
       },
     });
-    expect(openTimeOnly.statusCode).toBe(200);
-
-    const pubEvents = await inject({ method: "GET", url: "/api/v1/events" });
-    expect(pubEvents.json().events.length).toBeGreaterThan(0);
-    expect(pubEvents.json().events[0].startsAt).toBeTruthy();
-    expect(pubEvents.json().events[0].location).toBeNull();
-
-    const pubIcs = await inject({ method: "GET", url: "/api/v1/events/calendar.ics" });
-    expect(pubIcs.statusCode).toBe(200);
-    expect(pubIcs.body).toContain("DTSTART:");
-    expect(pubIcs.body).not.toContain("LOCATION:");
+    expect(openAnn.statusCode).toBe(200);
 
     const pubAnn = await inject({ method: "GET", url: "/api/v1/comms/announcements" });
     expect(pubAnn.json().announcements[0].bodyHidden).toBe(false);
     expect(pubAnn.json().announcements[0].bodyHtml).toBeTruthy();
 
-    // Restore default privacy
+    // Restore default announcement privacy
     await inject({
       method: "PATCH",
       url: "/api/v1/admin/settings",
       headers: { cookie: admin.cookie },
       payload: {
         privacy: {
-          publicShowEventsList: true,
-          publicShowEventTime: false,
-          publicShowEventLocation: false,
-          publicShowEventDescription: true,
-          publicShowEventRoster: false,
           publicShowAnnouncementTitles: true,
           publicShowAnnouncementBodies: false,
         },
@@ -4354,5 +4337,254 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
     // Clean up test events
     await inject({ method: "DELETE", url: `/api/v1/events/${multiId}`, headers: { cookie: admin.cookie }, payload: {} });
     await inject({ method: "DELETE", url: `/api/v1/events/${pastId}`, headers: { cookie: admin.cookie }, payload: {} });
+  });
+
+  it("enforces per-event visibility modes and capped waitlists with 24h offers, decline, paid claim, and expiry cascade", async () => {
+    const admin = await signInAs("admin@thedemoclub.org");
+    const maya = await signInAs("maya.chen@example.com");
+    const carlos = await signInAs("carlos.mendez@example.com");
+    const priya = await signInAs("priya.nair@example.com");
+
+    const startsAt = new Date(Date.now() + 72 * 3600_000).toISOString();
+    const endsAt = new Date(Date.now() + 74 * 3600_000).toISOString();
+
+    // 1. Per-event visibility: public, details_members_only, members_only
+    const pubRes = await inject({
+      method: "POST",
+      url: "/api/v1/events",
+      headers: { cookie: admin.cookie },
+      payload: {
+        title: "Vis Test — Open Community 5K",
+        category: "run",
+        location: "Riverfront Park",
+        startsAt,
+        endsAt,
+        visibility: "public",
+      },
+    });
+    expect(pubRes.statusCode).toBe(201);
+    const pubId = pubRes.json().event.id as string;
+
+    const detRes = await inject({
+      method: "POST",
+      url: "/api/v1/events",
+      headers: { cookie: admin.cookie },
+      payload: {
+        title: "Vis Test — Members Details Track",
+        category: "run",
+        location: "Secret High School Track",
+        startsAt,
+        endsAt,
+        visibility: "details_members_only",
+      },
+    });
+    expect(detRes.statusCode).toBe(201);
+    const detId = detRes.json().event.id as string;
+
+    const memRes = await inject({
+      method: "POST",
+      url: "/api/v1/events",
+      headers: { cookie: admin.cookie },
+      payload: {
+        title: "Vis Test — Private Board Dinner",
+        category: "social",
+        location: "Clubhouse Vault",
+        startsAt,
+        endsAt,
+        visibility: "members_only",
+      },
+    });
+    expect(memRes.statusCode).toBe(201);
+    const memId = memRes.json().event.id as string;
+
+    // Signed-out visitor: sees public with full details, sees details_members_only with hidden location/time, does NOT see members_only
+    const anonList = await inject({ method: "GET", url: "/api/v1/events" });
+    expect(anonList.statusCode).toBe(200);
+    const anonEvents = anonList.json().events as Array<{
+      id: string;
+      location: string | null;
+      startsAt: string | null;
+      detailsHidden: boolean;
+    }>;
+    const anonPub = anonEvents.find((e) => e.id === pubId);
+    const anonDet = anonEvents.find((e) => e.id === detId);
+    const anonMem = anonEvents.find((e) => e.id === memId);
+    expect(anonPub).toBeTruthy();
+    expect(anonPub?.location).toBe("Riverfront Park");
+    expect(anonPub?.startsAt).toBeTruthy();
+    expect(anonPub?.detailsHidden).toBe(false);
+    expect(anonDet).toBeTruthy();
+    expect(anonDet?.location).toBeNull();
+    expect(anonDet?.startsAt).toBeNull();
+    expect(anonDet?.detailsHidden).toBe(true);
+    expect(anonMem).toBeUndefined();
+
+    // Unauthenticated iCal feed includes ONLY visibility="public" events
+    const anonIcs = await inject({ method: "GET", url: "/api/v1/events/calendar.ics" });
+    expect(anonIcs.statusCode).toBe(200);
+    expect(anonIcs.body).toContain("Vis Test — Open Community 5K");
+    expect(anonIcs.body).toContain("LOCATION:Riverfront Park");
+    expect(anonIcs.body).not.toContain("Vis Test — Members Details Track");
+    expect(anonIcs.body).not.toContain("Vis Test — Private Board Dinner");
+
+    // Signed-in member sees all 3 with full details
+    const memberList = await inject({ method: "GET", url: "/api/v1/events", headers: { cookie: maya.cookie } });
+    const memberEvents = memberList.json().events as Array<{ id: string; location: string | null }>;
+    expect(memberEvents.find((e) => e.id === pubId)?.location).toBe("Riverfront Park");
+    expect(memberEvents.find((e) => e.id === detId)?.location).toBe("Secret High School Track");
+    expect(memberEvents.find((e) => e.id === memId)?.location).toBe("Clubhouse Vault");
+
+    // 2. Default maxWaitlist = 0 rejects registrations once capacity is reached
+    const noWlRes = await inject({
+      method: "POST",
+      url: "/api/v1/events",
+      headers: { cookie: admin.cookie },
+      payload: {
+        title: "No Waitlist Clinic",
+        category: "clinic",
+        location: "Pool",
+        startsAt,
+        endsAt,
+        capacity: 1,
+        priceCents: 0,
+      },
+    });
+    expect(noWlRes.statusCode).toBe(201);
+    expect(noWlRes.json().event.maxWaitlist).toBe(0);
+    const noWlId = noWlRes.json().event.id as string;
+
+    expect((await inject({ method: "POST", url: `/api/v1/events/${noWlId}/register`, headers: { cookie: maya.cookie } })).statusCode).toBe(201);
+    const rejectedFull = await inject({ method: "POST", url: `/api/v1/events/${noWlId}/register`, headers: { cookie: carlos.cookie } });
+    expect(rejectedFull.statusCode).toBe(409);
+    expect(rejectedFull.json().code).toBe("EVENT_FULL");
+
+    // 3. Paid event with maxWaitlist = 2: waitlist is free upfront, decline cascades, paid claim completes checkout
+    const paidWlRes = await inject({
+      method: "POST",
+      url: "/api/v1/events",
+      headers: { cookie: admin.cookie },
+      payload: {
+        title: "Paid Bike Fit (Waitlist)",
+        category: "bike",
+        location: "Bike Studio",
+        startsAt,
+        endsAt,
+        capacity: 1,
+        maxWaitlist: 2,
+        priceCents: 3000,
+      },
+    });
+    expect(paidWlRes.statusCode).toBe(201);
+    const paidWlId = paidWlRes.json().event.id as string;
+
+    // Maya pays and takes the 1 confirmed spot
+    const mayaPay = await inject({ method: "POST", url: `/api/v1/events/${paidWlId}/register`, headers: { cookie: maya.cookie } });
+    expect(mayaPay.statusCode).toBe(202);
+    const mayaCheckoutPath = new URL(mayaPay.json().checkoutUrl as string).pathname;
+    expect((await inject({ method: "POST", url: `${mayaCheckoutPath}/complete`, payload: {} })).statusCode).toBe(200);
+
+    // Carlos & Priya join the paid waitlist WITHOUT paying upfront
+    const carlosWl = await inject({ method: "POST", url: `/api/v1/events/${paidWlId}/register`, headers: { cookie: carlos.cookie } });
+    expect(carlosWl.statusCode).toBe(201);
+    expect(carlosWl.json().requiresPayment).toBe(false);
+    expect(carlosWl.json().registration.status).toBe("waitlisted");
+
+    const priyaWl = await inject({ method: "POST", url: `/api/v1/events/${paidWlId}/register`, headers: { cookie: priya.cookie } });
+    expect(priyaWl.statusCode).toBe(201);
+    expect(priyaWl.json().registration.status).toBe("waitlisted");
+
+    // Admin tries to join as 3rd waitlisted -> rejected with 409 WAITLIST_FULL
+    const adminWlFull = await inject({ method: "POST", url: `/api/v1/events/${paidWlId}/register`, headers: { cookie: admin.cookie } });
+    expect(adminWlFull.statusCode).toBe(409);
+    expect(adminWlFull.json().code).toBe("WAITLIST_FULL");
+
+    // Maya cancels -> Carlos receives 24h offer email with token link
+    built.emailSender.clearMemory();
+    const mayaCancel = await inject({ method: "DELETE", url: `/api/v1/events/${paidWlId}/register`, headers: { cookie: maya.cookie } });
+    expect(mayaCancel.statusCode).toBe(200);
+    expect(mayaCancel.json().offeredRegistrationId).toBe(carlosWl.json().registration.id);
+
+    const offerEmail = built.emailSender.getSentMemory().find((m) => m.to === "carlos.mendez@example.com");
+    expect(offerEmail).toBeTruthy();
+    const tokenMatch = offerEmail!.text.match(/\/api\/v1\/events\/waitlist-offer\/([A-Za-z0-9_-]+)/);
+    expect(tokenMatch).toBeTruthy();
+    const carlosOfferToken = tokenMatch![1];
+
+    // Offer page renders cleanly
+    const offerPage = await inject({ method: "GET", url: `/api/v1/events/waitlist-offer/${carlosOfferToken}` });
+    expect(offerPage.statusCode).toBe(200);
+    expect(offerPage.body).toContain("Paid Bike Fit (Waitlist)");
+
+    // Carlos declines via email token -> spot cascades immediately to Priya
+    const carlosDecline = await inject({
+      method: "POST",
+      url: `/api/v1/events/waitlist-offer/${carlosOfferToken}/decline`,
+      headers: { accept: "application/json" },
+    });
+    expect(carlosDecline.statusCode).toBe(200);
+    expect(carlosDecline.json().offeredNextRegistrationId).toBe(priyaWl.json().registration.id);
+
+    // Priya claims her paid waitlist offer -> gets 202 checkoutUrl, completes payment -> confirmed & paid
+    const priyaClaim = await inject({
+      method: "POST",
+      url: `/api/v1/events/${paidWlId}/waitlist/accept`,
+      headers: { cookie: priya.cookie },
+    });
+    expect(priyaClaim.statusCode).toBe(202);
+    expect(priyaClaim.json().requiresPayment).toBe(true);
+    const priyaCheckoutPath = new URL(priyaClaim.json().checkoutUrl as string).pathname;
+    expect((await inject({ method: "POST", url: `${priyaCheckoutPath}/complete`, payload: {} })).statusCode).toBe(200);
+
+    const paidRoster = await inject({ method: "GET", url: `/api/v1/events/${paidWlId}/roster`, headers: { cookie: admin.cookie } });
+    const priyaRow = (paidRoster.json().roster as Array<{ email: string; status: string; paymentStatus: string }>).find(
+      (r) => r.email === "priya.nair@example.com",
+    );
+    expect(priyaRow?.status).toBe("confirmed");
+    expect(priyaRow?.paymentStatus).toBe("paid");
+
+    // 4. 24-hour offer expiration auto-cascades to next waitlisted person on next read
+    const expWlRes = await inject({
+      method: "POST",
+      url: "/api/v1/events",
+      headers: { cookie: admin.cookie },
+      payload: {
+        title: "Expiry Cascade Swim",
+        category: "swim",
+        location: "Pool Lane 2",
+        startsAt,
+        endsAt,
+        capacity: 1,
+        maxWaitlist: 2,
+        priceCents: 0,
+      },
+    });
+    const expWlId = expWlRes.json().event.id as string;
+
+    await inject({ method: "POST", url: `/api/v1/events/${expWlId}/register`, headers: { cookie: maya.cookie } });
+    const cReg = (await inject({ method: "POST", url: `/api/v1/events/${expWlId}/register`, headers: { cookie: carlos.cookie } })).json().registration;
+    const pReg = (await inject({ method: "POST", url: `/api/v1/events/${expWlId}/register`, headers: { cookie: priya.cookie } })).json().registration;
+
+    await inject({ method: "DELETE", url: `/api/v1/events/${expWlId}/register`, headers: { cookie: maya.cookie } });
+
+    // Fast-forward Carlos's 24h offer expiration into the past
+    await testDb
+      .update(eventRegistrations)
+      .set({ waitlistOfferExpiresAt: new Date(Date.now() - 60_000) })
+      .where(eq(eventRegistrations.id, cReg.id));
+
+    // Reading events lazily expires Carlos and immediately offers the spot to Priya!
+    const afterExpiry = await inject({ method: "GET", url: "/api/v1/events", headers: { cookie: priya.cookie } });
+    const expEv = (afterExpiry.json().events as Array<{
+      id: string;
+      myRegistration: { id: string; status: string; waitlistOfferExpiresAt: string | null } | null;
+    }>).find((e) => e.id === expWlId);
+    expect(expEv?.myRegistration?.id).toBe(pReg.id);
+    expect(expEv?.myRegistration?.status).toBe("waitlist_offered");
+    expect(expEv?.myRegistration?.waitlistOfferExpiresAt).toBeTruthy();
+
+    // Clean up test events
+    for (const eid of [pubId, detId, memId, noWlId, paidWlId, expWlId]) {
+      await inject({ method: "DELETE", url: `/api/v1/events/${eid}`, headers: { cookie: admin.cookie }, payload: {} });
+    }
   });
 });

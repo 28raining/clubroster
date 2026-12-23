@@ -17,6 +17,7 @@ export interface EventActivityRow {
   priceCents: number;
   guestPriceCents?: number | null;
   capacity?: number | null;
+  maxWaitlist?: number | null;
 }
 
 export const memberTypes = sqliteTable("member_types", {
@@ -153,6 +154,8 @@ export const events = sqliteTable(
     startsAt: integer("starts_at", { mode: "timestamp_ms" }).notNull(),
     endsAt: integer("ends_at", { mode: "timestamp_ms" }).notNull(),
     capacity: integer("capacity"),
+    maxWaitlist: integer("max_waitlist").notNull().default(0),
+    visibility: text("visibility").notNull().default("details_members_only"), // public | details_members_only | members_only
     priceCents: integer("price_cents").notNull().default(0),
     guestPriceCents: integer("guest_price_cents"),
     allowMemberGuests: integer("allow_member_guests", { mode: "boolean" }).notNull().default(false),
@@ -196,7 +199,10 @@ export const eventRegistrations = sqliteTable(
     guestEmail: text("guest_email"),
     activityId: text("activity_id"),
     activityName: text("activity_name"),
-    status: text("status").notNull().default("confirmed"), // confirmed | waitlisted | pending_payment | canceled
+    status: text("status").notNull().default("confirmed"), // confirmed | waitlisted | waitlist_offered | pending_payment | canceled | expired
+    waitlistOfferToken: text("waitlist_offer_token").unique(),
+    waitlistOfferedAt: integer("waitlist_offered_at", { mode: "timestamp_ms" }),
+    waitlistOfferExpiresAt: integer("waitlist_offer_expires_at", { mode: "timestamp_ms" }),
     checkedInAt: integer("checked_in_at", { mode: "timestamp_ms" }),
     checkedInBy: text("checked_in_by").references(() => users.id, { onDelete: "set null" }),
     addedByCoachId: text("added_by_coach_id").references(() => users.id, { onDelete: "set null" }),
