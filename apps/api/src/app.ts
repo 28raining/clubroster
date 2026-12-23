@@ -13,7 +13,7 @@ import {
 } from "./lib/auth-context.js";
 import { getClubSettings, toPublicClubSettings, updateClubSettings } from "./lib/settings.js";
 
-export const CLUBROSTER_VERSION = "0.3.1";
+export const CLUBROSTER_VERSION = "0.4.0";
 import { logAudit } from "./lib/audit.js";
 import {
   createEmailSender,

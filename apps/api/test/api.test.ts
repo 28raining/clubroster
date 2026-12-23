@@ -1902,7 +1902,7 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
     expect(specRes.statusCode).toBe(200);
     const spec = specRes.json();
     expect(spec.openapi).toBe("3.1.0");
-    expect(spec.info.version).toBe("0.3.1");
+    expect(spec.info.version).toBe("0.4.0");
     expect(spec.components.securitySchemes.oauth2.type).toBe("oauth2");
     expect(spec.components.securitySchemes.apiKeyAuth).toBeUndefined();
     expect(spec.paths["/api/v1/auth/api-keys"]).toBeUndefined();

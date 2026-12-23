@@ -87,7 +87,7 @@ function standardErrorResponses(includeForbidden = false): Record<string, JsonSc
   };
 }
 
-export function buildOpenApiSpec(config: AppConfig, version = "0.3.1") {
+export function buildOpenApiSpec(config: AppConfig, version = "0.4.0") {
   const adminUpsertSchema = zodToJsonSchema(AdminUpsertMemberBaseSchema);
   adminUpsertSchema.description =
     "Idempotently create or update a member by email (auto-restores if soft-deleted). Canonical camelCase fields are shown; REST requests also accept exported CSV snake_case aliases (first_name, last_name, membership_status, member_type_slug, starts_at, expires_at, directory_opt_in, email_bounced, club_roles, custom_fields_json, waiver_accepted_at, waiver_version) and coerce empty strings (\"\") to null/undefined.";
