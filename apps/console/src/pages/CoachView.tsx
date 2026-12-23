@@ -16,8 +16,10 @@ function formatMembershipBadge(status: string): string {
 
 export function CoachView() {
   const [events, setEvents] = useState<SessionEvent[]>([]);
+  const [showPastEvents, setShowPastEvents] = useState(false);
   const [selectedEventId, setSelectedEventId] = useState<string>("");
   const [roster, setRoster] = useState<RosterItem[]>([]);
+  const [activityFilter, setActivityFilter] = useState<string>("all");
   const [slackTargets, setSlackTargets] = useState<PublicSlackTarget[]>([]);
   const [workoutDraft, setWorkoutDraft] = useState("");
   const [slackTargetId, setSlackTargetId] = useState("");
@@ -39,22 +41,30 @@ export function CoachView() {
   const [submitting, setSubmitting] = useState(false);
   const [busyCheckins, setBusyCheckins] = useState<Record<string, boolean>>({});
 
-  const loadEvents = async () => {
+  const loadEvents = async (includePast = showPastEvents) => {
     setLoading(true);
     try {
+      const urlEvent = new URLSearchParams(window.location.search).get("eventId");
+      const query = includePast || urlEvent ? "?includePast=true" : "";
       const [eventsData, settingsData] = await Promise.all([
-        apiFetch<{ events: SessionEvent[] }>("/api/v1/events"),
+        apiFetch<{ events: SessionEvent[] }>(`/api/v1/events${query}`),
         apiFetch<{ settings: { enableCoachCheckin: boolean } }>("/api/v1/settings").catch(() => ({
           settings: { enableCoachCheckin: true },
         })),
       ]);
-      setEvents(eventsData.events);
+      const nowStart = new Date();
+      nowStart.setHours(0, 0, 0, 0);
+      const visibleList = includePast
+        ? eventsData.events
+        : eventsData.events.filter(
+            (e) => new Date(e.endsAt).getTime() >= nowStart.getTime() || e.id === urlEvent,
+          );
+      setEvents(visibleList);
       setEnableCheckin(settingsData.settings.enableCoachCheckin);
-      const urlEvent = new URLSearchParams(window.location.search).get("eventId");
-      if (urlEvent && eventsData.events.some((e) => e.id === urlEvent)) {
+      if (urlEvent && visibleList.some((e) => e.id === urlEvent)) {
         setSelectedEventId(urlEvent);
-      } else if (!selectedEventId && eventsData.events.length > 0) {
-        setSelectedEventId(eventsData.events[0].id);
+      } else if (!selectedEventId && visibleList.length > 0) {
+        setSelectedEventId(visibleList[0].id);
       }
     } catch (err) {
       setError((err as Error).message);
@@ -134,7 +144,10 @@ export function CoachView() {
   }, []);
 
   useEffect(() => {
-    if (selectedEventId) void loadRoster(selectedEventId);
+    if (selectedEventId) {
+      setActivityFilter("all");
+      void loadRoster(selectedEventId);
+    }
   }, [selectedEventId]);
 
   useEffect(() => {
@@ -247,9 +260,23 @@ export function CoachView() {
       {error && <div className="alert-err" style={{ marginBottom: 14 }}>{error}</div>}
 
       <div className="card" style={{ marginBottom: 16 }}>
-        <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 6 }}>
-          Active Session
-        </label>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 6, flexWrap: "wrap" }}>
+          <label style={{ fontWeight: 700, fontSize: 13 }}>
+            Active Session
+          </label>
+          <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, cursor: "pointer" }} className="muted">
+            <input
+              type="checkbox"
+              checked={showPastEvents}
+              onChange={(e) => {
+                const next = e.target.checked;
+                setShowPastEvents(next);
+                void loadEvents(next);
+              }}
+            />
+            Include past sessions
+          </label>
+        </div>
         {loading ? (
           <div className="grid" style={{ gap: 10 }}>
             <span className="skel" style={{ width: "100%", height: 40 }} />
@@ -371,15 +398,45 @@ export function CoachView() {
         </div>
       )}
 
+      {selectedEvent && selectedEvent.activities && selectedEvent.activities.length > 0 && (
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 12 }}>
+          <button
+            type="button"
+            className={activityFilter === "all" ? "btn" : "btn btn-outline"}
+            style={{ padding: "5px 12px", fontSize: 12 }}
+            onClick={() => setActivityFilter("all")}
+          >
+            All ({roster.length})
+          </button>
+          {selectedEvent.activities.map((act) => {
+            const count = roster.filter((r) => r.activityId === act.id).length;
+            return (
+              <button
+                key={act.id}
+                type="button"
+                className={activityFilter === act.id ? "btn" : "btn btn-outline"}
+                style={{ padding: "5px 12px", fontSize: 12 }}
+                onClick={() => setActivityFilter(act.id)}
+              >
+                {act.name} ({count})
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       <div className="grid">
-        {roster.length === 0 ? (
+        {(activityFilter === "all" ? roster : roster.filter((r) => r.activityId === activityFilter)).length === 0 ? (
           <div className="card muted">No athletes on this roster yet. Tap &ldquo;+ Add Athlete&rdquo; to add walk-ups.</div>
         ) : (
-          roster.map((item) => (
+          (activityFilter === "all" ? roster : roster.filter((r) => r.activityId === activityFilter)).map((item) => (
             <div key={item.registrationId} className={`roster-row ${enableCheckin && item.checkedIn ? "checked" : ""}`}>
               <div>
                 <div style={{ fontWeight: 700, fontSize: 16 }}>{item.name}</div>
                 <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 5 }}>
+                  {item.activityName && (
+                    <span className="badge badge-slate" style={{ fontWeight: 700 }}>{item.activityName}</span>
+                  )}
                   <span
                     className={`badge ${
                       item.membershipStatus === "active"

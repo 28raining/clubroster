@@ -1,5 +1,5 @@
 import type { Hono } from "hono";
-import { and, asc, eq, gte, inArray, isNull, lte, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNull, lt, lte, ne, sql } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import {
   AddEventGuestsSchema,
@@ -217,6 +217,9 @@ export function registerEventRoutes(
     const actor = c.get("actor");
     const category = c.req.query("category");
     const includePast = c.req.query("includePast");
+    const onlyPast = c.req.query("onlyPast");
+    const fromParam = c.req.query("from");
+    const toParam = c.req.query("to");
     const todayOnly = c.req.query("todayOnly");
     const isLoggedIn = Boolean(actor);
     const settings = isLoggedIn ? null : await getClubSettings(db);
@@ -240,12 +243,29 @@ export function registerEventRoutes(
     if (category) {
       conditions.push(eq(events.category, category));
     }
+    const fromDate = fromParam ? new Date(fromParam) : null;
+    const toDate = toParam ? new Date(toParam) : null;
+    const hasCustomRange =
+      Boolean(fromDate && !Number.isNaN(fromDate.getTime())) ||
+      Boolean(toDate && !Number.isNaN(toDate.getTime()));
+
     if (todayOnly === "true") {
       conditions.push(gte(events.endsAt, startOfToday));
       conditions.push(lte(events.startsAt, endOfToday));
+    } else if (onlyPast === "true") {
+      conditions.push(lt(events.endsAt, startOfToday));
+    } else if (hasCustomRange) {
+      if (fromDate && !Number.isNaN(fromDate.getTime())) {
+        conditions.push(gte(events.endsAt, fromDate));
+      }
+      if (toDate && !Number.isNaN(toDate.getTime())) {
+        conditions.push(lte(events.startsAt, toDate));
+      }
     } else if (includePast !== "true") {
       conditions.push(gte(events.endsAt, startOfToday));
     }
+
+    const rowLimit = includePast === "true" || onlyPast === "true" || hasCustomRange ? 300 : 100;
 
     const eventRows = await db
       .select({
@@ -262,6 +282,8 @@ export function registerEventRoutes(
         guestPriceCents: events.guestPriceCents,
         allowMemberGuests: events.allowMemberGuests,
         maxGuestsPerMember: events.maxGuestsPerMember,
+        activities: events.activities,
+        allowMultipleActivities: events.allowMultipleActivities,
         membershipRequired: events.membershipRequired,
         requireEventWaiver: events.requireEventWaiver,
         guestWaiverText: events.guestWaiverText,
@@ -279,8 +301,8 @@ export function registerEventRoutes(
       .from(events)
       .leftJoin(users, eq(users.id, events.coachId))
       .where(conditions.length > 0 ? and(...conditions) : undefined)
-      .orderBy(asc(events.startsAt))
-      .limit(100);
+      .orderBy(onlyPast === "true" ? desc(events.startsAt) : asc(events.startsAt))
+      .limit(rowLimit);
 
     if (eventRows.length === 0) {
       return c.json({ events: [] });
@@ -294,6 +316,8 @@ export function registerEventRoutes(
         invitedByUserId: eventRegistrations.invitedByUserId,
         guestName: eventRegistrations.guestName,
         guestEmail: eventRegistrations.guestEmail,
+        activityId: eventRegistrations.activityId,
+        activityName: eventRegistrations.activityName,
         guestWaiverSigned: eventRegistrations.guestWaiverSigned,
         status: eventRegistrations.status,
         paymentStatus: eventRegistrations.paymentStatus,
@@ -303,13 +327,25 @@ export function registerEventRoutes(
       .where(ne(eventRegistrations.status, "canceled"));
 
     const countsByEvent = new Map<string, { confirmed: number; waitlisted: number; checkedIn: number }>();
-    const myRegByEvent = new Map<string, { id: string; status: string; paymentStatus: string }>();
+    const countsByEventActivity = new Map<string, { confirmed: number; waitlisted: number }>();
+    const myRegsByEvent = new Map<
+      string,
+      Array<{
+        id: string;
+        status: string;
+        paymentStatus: string;
+        activityId: string | null;
+        activityName: string | null;
+      }>
+    >();
     const myGuestsByEvent = new Map<
       string,
       Array<{
         id: string;
         guestName: string;
         guestEmail: string | null;
+        activityId: string | null;
+        activityName: string | null;
         status: string;
         paymentStatus: string;
         guestWaiverSigned: boolean;
@@ -323,12 +359,24 @@ export function registerEventRoutes(
       if (r.checkedInAt) entry.checkedIn += 1;
       countsByEvent.set(r.eventId, entry);
 
+      if (r.activityId) {
+        const actKey = `${r.eventId}:${r.activityId}`;
+        const actEntry = countsByEventActivity.get(actKey) ?? { confirmed: 0, waitlisted: 0 };
+        if (r.status === "confirmed") actEntry.confirmed += 1;
+        if (r.status === "waitlisted") actEntry.waitlisted += 1;
+        countsByEventActivity.set(actKey, actEntry);
+      }
+
       if (actor && r.userId === actor.userId) {
-        myRegByEvent.set(r.eventId, {
+        const list = myRegsByEvent.get(r.eventId) ?? [];
+        list.push({
           id: r.id,
           status: r.status,
           paymentStatus: r.paymentStatus,
+          activityId: r.activityId ?? null,
+          activityName: r.activityName ?? null,
         });
+        myRegsByEvent.set(r.eventId, list);
       }
       if (actor && !r.userId && r.invitedByUserId === actor.userId) {
         const list = myGuestsByEvent.get(r.eventId) ?? [];
@@ -336,6 +384,8 @@ export function registerEventRoutes(
           id: r.id,
           guestName: r.guestName ?? "Guest",
           guestEmail: r.guestEmail ?? null,
+          activityId: r.activityId ?? null,
+          activityName: r.activityName ?? null,
           status: r.status,
           paymentStatus: r.paymentStatus,
           guestWaiverSigned: Boolean(r.guestWaiverSigned),
@@ -353,6 +403,19 @@ export function registerEventRoutes(
       const hasWaiverFile = Number(ev.hasGuestWaiverFile) > 0;
       const guestWaiverFileUrl = hasWaiverFile ? `/api/v1/events/${ev.id}/waiver` : null;
       const hasCustomWaiver = Boolean(ev.guestWaiverText?.trim() || hasWaiverFile);
+      const rawActivities = Array.isArray(ev.activities) ? ev.activities : [];
+      const myRegs = myRegsByEvent.get(ev.id) ?? [];
+      const enrichedActivities = rawActivities.map((a) => {
+        const ac = countsByEventActivity.get(`${ev.id}:${a.id}`) ?? { confirmed: 0, waitlisted: 0 };
+        const actSpots = a.capacity == null ? null : Math.max(0, a.capacity - ac.confirmed);
+        return {
+          ...a,
+          effectiveGuestPriceCents: a.guestPriceCents ?? a.priceCents,
+          confirmedCount: ac.confirmed,
+          waitlistedCount: ac.waitlisted,
+          spotsRemaining: actSpots,
+        };
+      });
       if (!isLoggedIn && !guestsAllowed) {
         const showTime = Boolean(privacy?.publicShowEventTime);
         const showLoc = Boolean(privacy?.publicShowEventLocation);
@@ -374,6 +437,13 @@ export function registerEventRoutes(
           effectiveGuestPriceCents,
           allowMemberGuests: Boolean(ev.allowMemberGuests),
           maxGuestsPerMember: ev.maxGuestsPerMember ?? null,
+          activities: enrichedActivities.map((a) => ({
+            ...a,
+            confirmedCount: showRoster ? a.confirmedCount : null,
+            waitlistedCount: showRoster ? a.waitlistedCount : null,
+            spotsRemaining: showRoster ? a.spotsRemaining : null,
+          })),
+          allowMultipleActivities: Boolean(ev.allowMultipleActivities),
           membershipRequired: ev.membershipRequired,
           requireEventWaiver: Boolean(ev.requireEventWaiver),
           guestsAllowed,
@@ -393,6 +463,7 @@ export function registerEventRoutes(
           spotsRemaining: showRoster ? spotsRemaining : null,
           detailsHidden: !showTime || !showLoc || !showRoster,
           myRegistration: null,
+          myRegistrations: [],
           myGuests: [],
         };
       }
@@ -412,6 +483,8 @@ export function registerEventRoutes(
         effectiveGuestPriceCents,
         allowMemberGuests: Boolean(ev.allowMemberGuests),
         maxGuestsPerMember: ev.maxGuestsPerMember ?? null,
+        activities: enrichedActivities,
+        allowMultipleActivities: Boolean(ev.allowMultipleActivities),
         membershipRequired: ev.membershipRequired,
         requireEventWaiver: Boolean(ev.requireEventWaiver),
         guestsAllowed,
@@ -430,7 +503,8 @@ export function registerEventRoutes(
         checkedInCount: isLoggedIn ? counts.checkedIn : null,
         spotsRemaining,
         detailsHidden: false,
-        myRegistration: myRegByEvent.get(ev.id) ?? null,
+        myRegistration: myRegs[0] ?? null,
+        myRegistrations: myRegs,
         myGuests: myGuestsByEvent.get(ev.id) ?? [],
       };
     });
@@ -645,6 +719,8 @@ export function registerEventRoutes(
         guestPriceCents: data.guestPriceCents ?? null,
         allowMemberGuests: data.allowMemberGuests,
         maxGuestsPerMember: data.maxGuestsPerMember ?? null,
+        activities: data.activities,
+        allowMultipleActivities: data.allowMultipleActivities,
         membershipRequired: data.membershipRequired,
         requireEventWaiver: data.requireEventWaiver,
         guestWaiverText,
@@ -734,6 +810,8 @@ export function registerEventRoutes(
       "guestPriceCents",
       "allowMemberGuests",
       "maxGuestsPerMember",
+      "activities",
+      "allowMultipleActivities",
       "membershipRequired",
       "requireEventWaiver",
       "guestWaiverText",
@@ -771,6 +849,10 @@ export function registerEventRoutes(
     if (data.guestPriceCents !== undefined) patch.guestPriceCents = data.guestPriceCents;
     if (data.allowMemberGuests !== undefined) patch.allowMemberGuests = data.allowMemberGuests;
     if (data.maxGuestsPerMember !== undefined) patch.maxGuestsPerMember = data.maxGuestsPerMember;
+    if (data.activities !== undefined) patch.activities = data.activities;
+    if (data.allowMultipleActivities !== undefined) {
+      patch.allowMultipleActivities = data.allowMultipleActivities;
+    }
     if (data.membershipRequired !== undefined) patch.membershipRequired = data.membershipRequired;
     if (data.requireEventWaiver !== undefined) patch.requireEventWaiver = data.requireEventWaiver;
     if (data.guestWaiverText !== undefined) {
@@ -1365,6 +1447,8 @@ export function registerEventRoutes(
       successUrl?: string;
       cancelUrl?: string;
       waiverAccepted?: boolean;
+      activityId?: string;
+      activityIds?: string[];
       guests?: unknown;
     }>(c);
 
@@ -1391,7 +1475,62 @@ export function registerEventRoutes(
       );
     }
 
-    const [existing] = await db
+    const evActivities = Array.isArray(ev.activities) ? ev.activities : [];
+    const hasActivities = evActivities.length > 0;
+    const activityById = new Map(evActivities.map((a) => [a.id, a]));
+
+    type SelectedActivity = {
+      id: string | null;
+      name: string | null;
+      priceCents: number;
+      guestPriceCents: number;
+      capacity: number | null;
+    };
+
+    let selectedMemberActivities: SelectedActivity[] = [];
+    if (hasActivities) {
+      const rawIds =
+        Array.isArray(body.activityIds) && body.activityIds.length > 0
+          ? body.activityIds
+          : body.activityId
+            ? [body.activityId]
+            : [];
+      const uniqueIds = Array.from(new Set(rawIds.map((x) => String(x).trim().toLowerCase()).filter(Boolean)));
+      if (uniqueIds.length === 0) {
+        return c.json(
+          { error: "Please select an activity for this event.", code: "ACTIVITY_REQUIRED" },
+          400,
+        );
+      }
+      if (!ev.allowMultipleActivities && uniqueIds.length > 1) {
+        return c.json({ error: "Only one activity may be selected for this event." }, 400);
+      }
+      for (const aid of uniqueIds) {
+        const found = activityById.get(aid);
+        if (!found) {
+          return c.json({ error: `Unknown event activity: ${aid}` }, 400);
+        }
+        selectedMemberActivities.push({
+          id: found.id,
+          name: found.name,
+          priceCents: found.priceCents,
+          guestPriceCents: found.guestPriceCents ?? found.priceCents,
+          capacity: found.capacity ?? null,
+        });
+      }
+    } else {
+      selectedMemberActivities = [
+        {
+          id: null,
+          name: null,
+          priceCents: ev.priceCents,
+          guestPriceCents: ev.guestPriceCents ?? ev.priceCents,
+          capacity: null,
+        },
+      ];
+    }
+
+    const existingRegs = await db
       .select()
       .from(eventRegistrations)
       .where(
@@ -1400,11 +1539,58 @@ export function registerEventRoutes(
           eq(eventRegistrations.userId, actor.userId),
           ne(eventRegistrations.status, "canceled"),
         ),
-      )
-      .limit(1);
+      );
 
-    if (existing && (existing.status === "confirmed" || existing.status === "waitlisted")) {
-      return c.json({ ok: true, alreadyRegistered: true, registration: existing });
+    const activeExistingRegs = existingRegs.filter(
+      (r) => r.status === "confirmed" || r.status === "waitlisted",
+    );
+
+    if (!ev.allowMultipleActivities || !hasActivities) {
+      if (activeExistingRegs.length > 0) {
+        return c.json({ ok: true, alreadyRegistered: true, registration: activeExistingRegs[0] });
+      }
+    } else {
+      const alreadyActIds = new Set(
+        activeExistingRegs.map((r) => r.activityId).filter((x): x is string => Boolean(x)),
+      );
+      selectedMemberActivities = selectedMemberActivities.filter((a) => !alreadyActIds.has(a.id!));
+      if (selectedMemberActivities.length === 0) {
+        return c.json({
+          ok: true,
+          alreadyRegistered: true,
+          registration: activeExistingRegs[0],
+        });
+      }
+    }
+
+    // Resolve each guest's activity (defaulting to member's first selected activity if omitted)
+    const resolvedGuests: Array<{
+      guest: z.infer<typeof MemberGuestInputSchema>;
+      activity: SelectedActivity;
+    }> = [];
+    for (const g of guests) {
+      if (hasActivities) {
+        const gActId = g.activityId?.trim().toLowerCase() || selectedMemberActivities[0]?.id;
+        const found = gActId ? activityById.get(gActId) : undefined;
+        if (!found) {
+          return c.json({ error: `Invalid activity selected for guest ${g.firstName}.` }, 400);
+        }
+        resolvedGuests.push({
+          guest: g,
+          activity: {
+            id: found.id,
+            name: found.name,
+            priceCents: found.priceCents,
+            guestPriceCents: found.guestPriceCents ?? found.priceCents,
+            capacity: found.capacity ?? null,
+          },
+        });
+      } else {
+        resolvedGuests.push({
+          guest: g,
+          activity: selectedMemberActivities[0],
+        });
+      }
     }
 
     if (guests.length > 0 && ev.maxGuestsPerMember != null) {
@@ -1428,15 +1614,41 @@ export function registerEventRoutes(
       }
     }
 
-    const [countRow] = await db
-      .select({ count: sql<number>`cast(count(*) as integer)` })
+    const confirmedRows = await db
+      .select({ activityId: eventRegistrations.activityId })
       .from(eventRegistrations)
       .where(
         and(eq(eventRegistrations.eventId, eventId), eq(eventRegistrations.status, "confirmed")),
       );
-    const confirmedCount = Number(countRow?.count ?? 0);
-    const spotsNeeded = 1 + guests.length;
-    const isFull = ev.capacity != null && confirmedCount + spotsNeeded > ev.capacity;
+    const confirmedCount = confirmedRows.length;
+    const confirmedByActivity = new Map<string, number>();
+    for (const cr of confirmedRows) {
+      if (cr.activityId) {
+        confirmedByActivity.set(cr.activityId, (confirmedByActivity.get(cr.activityId) ?? 0) + 1);
+      }
+    }
+
+    const spotsNeeded = selectedMemberActivities.length + resolvedGuests.length;
+    const overallFull = ev.capacity != null && confirmedCount + spotsNeeded > ev.capacity;
+
+    const neededByActivity = new Map<string, number>();
+    for (const a of selectedMemberActivities) {
+      if (a.id) neededByActivity.set(a.id, (neededByActivity.get(a.id) ?? 0) + 1);
+    }
+    for (const rg of resolvedGuests) {
+      if (rg.activity.id) {
+        neededByActivity.set(rg.activity.id, (neededByActivity.get(rg.activity.id) ?? 0) + 1);
+      }
+    }
+    const fullActivityNames: string[] = [];
+    for (const [aid, needed] of neededByActivity.entries()) {
+      const act = activityById.get(aid);
+      if (act?.capacity != null && (confirmedByActivity.get(aid) ?? 0) + needed > act.capacity) {
+        fullActivityNames.push(act.name);
+      }
+    }
+    const isFull = overallFull || fullActivityNames.length > 0;
+
     const now = new Date();
     const waiverFields = ev.requireEventWaiver
       ? {
@@ -1446,17 +1658,23 @@ export function registerEventRoutes(
         }
       : {};
 
-    const effectiveGuestPriceCents = ev.guestPriceCents ?? ev.priceCents;
-    const totalCents = ev.priceCents + guests.length * effectiveGuestPriceCents;
+    const memberTotalCents = selectedMemberActivities.reduce((sum, a) => sum + a.priceCents, 0);
+    const guestsTotalCents = resolvedGuests.reduce(
+      (sum, rg) => sum + rg.activity.guestPriceCents,
+      0,
+    );
+    const totalCents = memberTotalCents + guestsTotalCents;
 
     if (totalCents > 0) {
       if (isFull) {
         return c.json(
           {
             error:
-              spotsNeeded > 1
-                ? "Not enough remaining spots for you and your guest(s)."
-                : "This paid session is currently full.",
+              fullActivityNames.length > 0
+                ? `Not enough remaining spots in ${fullActivityNames.join(", ")}.`
+                : spotsNeeded > 1
+                  ? "Not enough remaining spots for you and your guest(s)."
+                  : "This paid session is currently full.",
           },
           409,
         );
@@ -1466,35 +1684,53 @@ export function registerEventRoutes(
       const successUrl = body.successUrl ?? `${config.APP_URL}/calendar.html?registered=${ev.id}`;
       const cancelUrl = body.cancelUrl ?? `${config.APP_URL}/calendar.html`;
 
-      const reg =
-        existing ??
-        (
-          await db
+      // Build grouped line items
+      const lineItemMap = new Map<string, { name: string; unitAmountCents: number; quantity: number }>();
+      const pushLine = (name: string, unitAmountCents: number) => {
+        if (unitAmountCents <= 0) return;
+        const key = `${name}::${unitAmountCents}`;
+        const existingItem = lineItemMap.get(key);
+        if (existingItem) existingItem.quantity += 1;
+        else lineItemMap.set(key, { name, unitAmountCents, quantity: 1 });
+      };
+      for (const a of selectedMemberActivities) {
+        pushLine(a.name ? `${ev.title} — ${a.name} (Member)` : `${ev.title} (Member)`, a.priceCents);
+      }
+      for (const rg of resolvedGuests) {
+        pushLine(
+          rg.activity.name ? `${ev.title} — ${rg.activity.name} (Guest)` : `${ev.title} (Guest)`,
+          rg.activity.guestPriceCents,
+        );
+      }
+      const lineItems = Array.from(lineItemMap.values());
+
+      // Reuse a pending registration for single-activity if present, else insert fresh
+      const pendingByAct = new Map(
+        existingRegs
+          .filter((r) => r.status === "pending_payment")
+          .map((r) => [r.activityId ?? "__single__", r]),
+      );
+
+      const memberRegs = [];
+      for (const a of selectedMemberActivities) {
+        const reuse = pendingByAct.get(a.id ?? "__single__");
+        if (reuse) {
+          memberRegs.push(reuse);
+        } else {
+          const [created] = await db
             .insert(eventRegistrations)
             .values({
               eventId,
               userId: actor.userId,
+              activityId: a.id,
+              activityName: a.name,
               status: "pending_payment",
-              paymentStatus: ev.priceCents > 0 ? "pending" : "free",
+              paymentStatus: a.priceCents > 0 ? "pending" : "free",
               ...waiverFields,
             })
-            .returning()
-        )[0];
-
-      const lineItems: Array<{ name: string; unitAmountCents: number; quantity: number }> = [];
-      if (ev.priceCents > 0) {
-        lineItems.push({
-          name: `${ev.title} (Member)`,
-          unitAmountCents: ev.priceCents,
-          quantity: 1,
-        });
-      }
-      if (guests.length > 0 && effectiveGuestPriceCents > 0) {
-        lineItems.push({
-          name: `${ev.title} (Guest)`,
-          unitAmountCents: effectiveGuestPriceCents,
-          quantity: guests.length,
-        });
+            .returning();
+          memberRegs.push(created);
+        }
       }
 
       const checkout = await billing.createEventCheckout({
@@ -1505,26 +1741,29 @@ export function registerEventRoutes(
         stripeCustomerId: userRow?.stripeCustomerId,
         metadata: {
           kind: "event_registration",
-          registrationId: reg.id,
+          registrationId: memberRegs[0].id,
           eventId: ev.id,
           userId: actor.userId,
-          guestCount: String(guests.length),
+          guestCount: String(resolvedGuests.length),
         },
         successUrl,
         cancelUrl,
       });
 
-      await db
-        .update(eventRegistrations)
-        .set({
-          stripeCheckoutSessionId: checkout.sessionId,
-          ...waiverFields,
-          updatedAt: now,
-        })
-        .where(eq(eventRegistrations.id, reg.id));
+      for (const mr of memberRegs) {
+        await db
+          .update(eventRegistrations)
+          .set({
+            stripeCheckoutSessionId: checkout.sessionId,
+            ...waiverFields,
+            updatedAt: now,
+          })
+          .where(eq(eventRegistrations.id, mr.id));
+      }
 
       const guestRegs = [];
-      for (const g of guests) {
+      for (const rg of resolvedGuests) {
+        const g = rg.guest;
         const guestName = `${g.firstName} ${g.lastName}`.trim();
         const waiverToken = ev.requireEventWaiver ? randomToken(24) : null;
         const [gr] = await db
@@ -1535,8 +1774,10 @@ export function registerEventRoutes(
             invitedByUserId: actor.userId,
             guestName,
             guestEmail: g.email ?? null,
+            activityId: rg.activity.id,
+            activityName: rg.activity.name,
             status: "pending_payment",
-            paymentStatus: effectiveGuestPriceCents > 0 ? "pending" : "free",
+            paymentStatus: rg.activity.guestPriceCents > 0 ? "pending" : "free",
             guestWaiverSigned: false,
             guestWaiverToken: waiverToken,
             stripeCheckoutSessionId: checkout.sessionId,
@@ -1546,10 +1787,14 @@ export function registerEventRoutes(
         guestRegs.push(gr);
       }
 
+      const actLabel = selectedMemberActivities
+        .map((a) => a.name)
+        .filter(Boolean)
+        .join(", ");
       const desc =
-        guests.length > 0
-          ? `Event registration (+${guests.length} guest${guests.length === 1 ? "" : "s"}): ${ev.title}`
-          : `Session registration: ${ev.title}`;
+        resolvedGuests.length > 0
+          ? `Event registration${actLabel ? ` (${actLabel})` : ""} (+${resolvedGuests.length} guest${resolvedGuests.length === 1 ? "" : "s"}): ${ev.title}`
+          : `Session registration${actLabel ? ` (${actLabel})` : ""}: ${ev.title}`;
 
       await db.insert(transactions).values({
         userId: actor.userId,
@@ -1567,7 +1812,8 @@ export function registerEventRoutes(
           requiresPayment: true,
           checkoutUrl: checkout.checkoutUrl,
           checkoutMode: checkout.mode,
-          registration: { ...reg, ...waiverFields, stripeCheckoutSessionId: checkout.sessionId },
+          registration: { ...memberRegs[0], ...waiverFields, stripeCheckoutSessionId: checkout.sessionId },
+          registrations: memberRegs,
           guestRegistrations: guestRegs,
         },
         202,
@@ -1575,19 +1821,27 @@ export function registerEventRoutes(
     }
 
     const nextStatus = isFull ? "waitlisted" : "confirmed";
-    const [reg] = await db
-      .insert(eventRegistrations)
-      .values({
-        eventId,
-        userId: actor.userId,
-        status: nextStatus,
-        paymentStatus: "free",
-        ...waiverFields,
-      })
-      .returning();
+    const memberRegs = [];
+    for (const a of selectedMemberActivities) {
+      const [mr] = await db
+        .insert(eventRegistrations)
+        .values({
+          eventId,
+          userId: actor.userId,
+          activityId: a.id,
+          activityName: a.name,
+          status: nextStatus,
+          paymentStatus: "free",
+          ...waiverFields,
+        })
+        .returning();
+      memberRegs.push(mr);
+    }
+    const reg = memberRegs[0];
 
     const guestRegs = [];
-    for (const g of guests) {
+    for (const rg of resolvedGuests) {
+      const g = rg.guest;
       const guestName = `${g.firstName} ${g.lastName}`.trim();
       const waiverToken = ev.requireEventWaiver ? randomToken(24) : null;
       const [gr] = await db
@@ -1598,6 +1852,8 @@ export function registerEventRoutes(
           invitedByUserId: actor.userId,
           guestName,
           guestEmail: g.email ?? null,
+          activityId: rg.activity.id,
+          activityName: rg.activity.name,
           status: nextStatus,
           paymentStatus: "free",
           guestWaiverSigned: false,
@@ -1611,23 +1867,33 @@ export function registerEventRoutes(
         const waiverUrl = waiverToken
           ? `${config.APP_URL}/api/v1/events/guest-waiver/${encodeURIComponent(waiverToken)}`
           : null;
+        const actNote = rg.activity.name ? ` (${rg.activity.name})` : "";
         await emailSender.send({
           to: g.email,
           subject: waiverUrl
             ? `Action Required — Sign Waiver for ${ev.title}`
             : `You're registered for ${ev.title}`,
-          html: `<p>Hi ${escapeHtmlText(guestName)},</p><p>${escapeHtmlText(actor.firstName)} ${escapeHtmlText(actor.lastName)} registered you as a guest for <strong>${escapeHtmlText(ev.title)}</strong> (${escapeHtmlText(ev.location)}) on ${escapeHtmlText(ev.startsAt.toUTCString())}.</p>${
+          html: `<p>Hi ${escapeHtmlText(guestName)},</p><p>${escapeHtmlText(actor.firstName)} ${escapeHtmlText(actor.lastName)} registered you as a guest for <strong>${escapeHtmlText(ev.title)}${escapeHtmlText(actNote)}</strong> (${escapeHtmlText(ev.location)}) on ${escapeHtmlText(ev.startsAt.toUTCString())}.</p>${
             waiverUrl
               ? `<p>Please sign the event waiver before attending: <a href="${waiverUrl}">Review &amp; Sign Waiver</a></p>`
               : ""
           }`,
-          text: `Hi ${guestName},\n\n${actor.firstName} ${actor.lastName} registered you as a guest for ${ev.title} (${ev.location}) on ${ev.startsAt.toUTCString()}.${
+          text: `Hi ${guestName},\n\n${actor.firstName} ${actor.lastName} registered you as a guest for ${ev.title}${actNote} (${ev.location}) on ${ev.startsAt.toUTCString()}.${
             waiverUrl ? `\n\nPlease sign the event waiver before attending: ${waiverUrl}` : ""
           }`,
         });
       }
     }
 
+    const actNames = selectedMemberActivities.map((a) => a.name).filter(Boolean);
+    const actHtml =
+      actNames.length > 0
+        ? `<p>Selected ${actNames.length === 1 ? "activity" : "activities"}: <strong>${actNames.map((n) => escapeHtmlText(n!)).join(", ")}</strong>.</p>`
+        : "";
+    const actText =
+      actNames.length > 0
+        ? `\nSelected ${actNames.length === 1 ? "activity" : "activities"}: ${actNames.join(", ")}.`
+        : "";
     const guestSummaryHtml =
       guestRegs.length > 0
         ? `<p>Registered guest${guestRegs.length === 1 ? "" : "s"}: <strong>${guestRegs.map((g) => escapeHtmlText(g.guestName ?? "Guest")).join(", ")}</strong>.</p>`
@@ -1641,11 +1907,14 @@ export function registerEventRoutes(
       to: actor.email,
       subject:
         nextStatus === "confirmed" ? `Confirmed: ${ev.title}` : `Waitlisted: ${ev.title}`,
-      html: `<p>Hi ${escapeHtmlText(actor.firstName)},</p><p>Your registration for <strong>${escapeHtmlText(ev.title)}</strong> (${escapeHtmlText(ev.location)}) is <strong>${nextStatus}</strong>.</p>${guestSummaryHtml}<p>Start time: ${escapeHtmlText(ev.startsAt.toUTCString())}</p>`,
-      text: `Hi ${actor.firstName},\n\nYour registration for ${ev.title} (${ev.location}) is ${nextStatus}.${guestSummaryText}\nStart time: ${ev.startsAt.toUTCString()}`,
+      html: `<p>Hi ${escapeHtmlText(actor.firstName)},</p><p>Your registration for <strong>${escapeHtmlText(ev.title)}</strong> (${escapeHtmlText(ev.location)}) is <strong>${nextStatus}</strong>.</p>${actHtml}${guestSummaryHtml}<p>Start time: ${escapeHtmlText(ev.startsAt.toUTCString())}</p>`,
+      text: `Hi ${actor.firstName},\n\nYour registration for ${ev.title} (${ev.location}) is ${nextStatus}.${actText}${guestSummaryText}\nStart time: ${ev.startsAt.toUTCString()}`,
     });
 
-    return c.json({ ok: true, requiresPayment: false, registration: reg, guestRegistrations: guestRegs }, 201);
+    return c.json(
+      { ok: true, requiresPayment: false, registration: reg, registrations: memberRegs, guestRegistrations: guestRegs },
+      201,
+    );
   });
 
   // Add Guest(s) for an already-registered signed-in member
@@ -1675,6 +1944,39 @@ export function registerEventRoutes(
     }
     const { guests } = parsed.data;
 
+    const evActivities = Array.isArray(ev.activities) ? ev.activities : [];
+    const hasActivities = evActivities.length > 0;
+    const activityById = new Map(evActivities.map((a) => [a.id, a]));
+
+    const resolvedGuests: Array<{
+      guest: z.infer<typeof MemberGuestInputSchema>;
+      activityId: string | null;
+      activityName: string | null;
+      priceCents: number;
+    }> = [];
+    for (const g of guests) {
+      if (hasActivities) {
+        const aid = g.activityId?.trim().toLowerCase() || (evActivities.length === 1 ? evActivities[0].id : "");
+        const found = aid ? activityById.get(aid) : undefined;
+        if (!found) {
+          return c.json({ error: `Please select a valid activity for guest ${g.firstName}.` }, 400);
+        }
+        resolvedGuests.push({
+          guest: g,
+          activityId: found.id,
+          activityName: found.name,
+          priceCents: found.guestPriceCents ?? found.priceCents,
+        });
+      } else {
+        resolvedGuests.push({
+          guest: g,
+          activityId: null,
+          activityName: null,
+          priceCents: ev.guestPriceCents ?? ev.priceCents,
+        });
+      }
+    }
+
     if (ev.maxGuestsPerMember != null) {
       const [existingGuestCountRow] = await db
         .select({ count: sql<number>`cast(count(*) as integer)` })
@@ -1698,20 +2000,44 @@ export function registerEventRoutes(
       }
     }
 
-    const [countRow] = await db
-      .select({ count: sql<number>`cast(count(*) as integer)` })
+    const confirmedRows = await db
+      .select({ activityId: eventRegistrations.activityId })
       .from(eventRegistrations)
       .where(
         and(eq(eventRegistrations.eventId, eventId), eq(eventRegistrations.status, "confirmed")),
       );
-    const confirmedCount = Number(countRow?.count ?? 0);
-    const isFull = ev.capacity != null && confirmedCount + guests.length > ev.capacity;
-    const effectiveGuestPriceCents = ev.guestPriceCents ?? ev.priceCents;
-    const totalCents = guests.length * effectiveGuestPriceCents;
+    const confirmedCount = confirmedRows.length;
+    const confirmedByAct = new Map<string, number>();
+    for (const r of confirmedRows) {
+      if (r.activityId) confirmedByAct.set(r.activityId, (confirmedByAct.get(r.activityId) ?? 0) + 1);
+    }
+    const neededByAct = new Map<string, number>();
+    for (const rg of resolvedGuests) {
+      if (rg.activityId) neededByAct.set(rg.activityId, (neededByAct.get(rg.activityId) ?? 0) + 1);
+    }
+    const fullActNames: string[] = [];
+    for (const [aid, needed] of neededByAct.entries()) {
+      const act = activityById.get(aid);
+      if (act?.capacity != null && (confirmedByAct.get(aid) ?? 0) + needed > act.capacity) {
+        fullActNames.push(act.name);
+      }
+    }
+    const isFull =
+      (ev.capacity != null && confirmedCount + guests.length > ev.capacity) ||
+      fullActNames.length > 0;
+    const totalCents = resolvedGuests.reduce((sum, rg) => sum + rg.priceCents, 0);
 
     if (totalCents > 0) {
       if (isFull) {
-        return c.json({ error: "Not enough remaining spots for your guest(s)." }, 409);
+        return c.json(
+          {
+            error:
+              fullActNames.length > 0
+                ? `Not enough remaining spots in ${fullActNames.join(", ")}.`
+                : "Not enough remaining spots for your guest(s).",
+          },
+          409,
+        );
       }
 
       const [userRow] = await db.select().from(users).where(eq(users.id, actor.userId)).limit(1);
@@ -1719,17 +2045,23 @@ export function registerEventRoutes(
         parsed.data.successUrl ?? `${config.APP_URL}/calendar.html?registered=${ev.id}`;
       const cancelUrl = parsed.data.cancelUrl ?? `${config.APP_URL}/calendar.html`;
 
+      const lineMap = new Map<string, { name: string; unitAmountCents: number; quantity: number }>();
+      for (const rg of resolvedGuests) {
+        if (rg.priceCents <= 0) continue;
+        const name = rg.activityName
+          ? `${ev.title} — ${rg.activityName} (Guest)`
+          : `${ev.title} (Guest)`;
+        const key = `${name}::${rg.priceCents}`;
+        const prev = lineMap.get(key);
+        if (prev) prev.quantity += 1;
+        else lineMap.set(key, { name, unitAmountCents: rg.priceCents, quantity: 1 });
+      }
+
       const checkout = await billing.createEventCheckout({
         email: actor.email,
         eventTitle: `${ev.title} (Guest)`,
         priceCents: totalCents,
-        lineItems: [
-          {
-            name: `${ev.title} (Guest)`,
-            unitAmountCents: effectiveGuestPriceCents,
-            quantity: guests.length,
-          },
-        ],
+        lineItems: Array.from(lineMap.values()),
         stripeCustomerId: userRow?.stripeCustomerId,
         metadata: {
           kind: "event_registration",
@@ -1742,7 +2074,8 @@ export function registerEventRoutes(
       });
 
       const guestRegs = [];
-      for (const g of guests) {
+      for (const rg of resolvedGuests) {
+        const g = rg.guest;
         const guestName = `${g.firstName} ${g.lastName}`.trim();
         const waiverToken = ev.requireEventWaiver ? randomToken(24) : null;
         const [gr] = await db
@@ -1753,8 +2086,10 @@ export function registerEventRoutes(
             invitedByUserId: actor.userId,
             guestName,
             guestEmail: g.email ?? null,
+            activityId: rg.activityId,
+            activityName: rg.activityName,
             status: "pending_payment",
-            paymentStatus: "pending",
+            paymentStatus: rg.priceCents > 0 ? "pending" : "free",
             guestWaiverSigned: false,
             guestWaiverToken: waiverToken,
             stripeCheckoutSessionId: checkout.sessionId,
@@ -1788,7 +2123,8 @@ export function registerEventRoutes(
 
     const nextStatus = isFull ? "waitlisted" : "confirmed";
     const guestRegs = [];
-    for (const g of guests) {
+    for (const rg of resolvedGuests) {
+      const g = rg.guest;
       const guestName = `${g.firstName} ${g.lastName}`.trim();
       const waiverToken = ev.requireEventWaiver ? randomToken(24) : null;
       const [gr] = await db
@@ -1799,6 +2135,8 @@ export function registerEventRoutes(
           invitedByUserId: actor.userId,
           guestName,
           guestEmail: g.email ?? null,
+          activityId: rg.activityId,
+          activityName: rg.activityName,
           status: nextStatus,
           paymentStatus: "free",
           guestWaiverSigned: false,
@@ -1812,17 +2150,18 @@ export function registerEventRoutes(
         const waiverUrl = waiverToken
           ? `${config.APP_URL}/api/v1/events/guest-waiver/${encodeURIComponent(waiverToken)}`
           : null;
+        const actNote = rg.activityName ? ` (${rg.activityName})` : "";
         await emailSender.send({
           to: g.email,
           subject: waiverUrl
             ? `Action Required — Sign Waiver for ${ev.title}`
             : `You're registered for ${ev.title}`,
-          html: `<p>Hi ${escapeHtmlText(guestName)},</p><p>${escapeHtmlText(actor.firstName)} ${escapeHtmlText(actor.lastName)} registered you as a guest for <strong>${escapeHtmlText(ev.title)}</strong> (${escapeHtmlText(ev.location)}) on ${escapeHtmlText(ev.startsAt.toUTCString())}.</p>${
+          html: `<p>Hi ${escapeHtmlText(guestName)},</p><p>${escapeHtmlText(actor.firstName)} ${escapeHtmlText(actor.lastName)} registered you as a guest for <strong>${escapeHtmlText(ev.title)}${escapeHtmlText(actNote)}</strong> (${escapeHtmlText(ev.location)}) on ${escapeHtmlText(ev.startsAt.toUTCString())}.</p>${
             waiverUrl
               ? `<p>Please sign the event waiver before attending: <a href="${waiverUrl}">Review &amp; Sign Waiver</a></p>`
               : ""
           }`,
-          text: `Hi ${guestName},\n\n${actor.firstName} ${actor.lastName} registered you as a guest for ${ev.title} (${ev.location}) on ${ev.startsAt.toUTCString()}.${
+          text: `Hi ${guestName},\n\n${actor.firstName} ${actor.lastName} registered you as a guest for ${ev.title}${actNote} (${ev.location}) on ${ev.startsAt.toUTCString()}.${
             waiverUrl ? `\n\nPlease sign the event waiver before attending: ${waiverUrl}` : ""
           }`,
         });
@@ -1995,6 +2334,22 @@ export function registerEventRoutes(
     const now = new Date();
     const ipAddress = getClientIp(c);
 
+    const evActivities = Array.isArray(ev.activities) ? ev.activities : [];
+    let selectedActivity: {
+      id: string;
+      name: string;
+      priceCents: number;
+      guestPriceCents?: number | null;
+      capacity?: number | null;
+    } | null = null;
+    if (evActivities.length > 0) {
+      const aid = data.activityId?.trim().toLowerCase() || (evActivities.length === 1 ? evActivities[0].id : "");
+      selectedActivity = evActivities.find((a) => a.id === aid) ?? null;
+      if (!selectedActivity) {
+        return c.json({ error: "Please select an activity for this event." }, 400);
+      }
+    }
+
     // Check duplicate guest registration for this event by email
     const [existing] = await db
       .select()
@@ -2003,6 +2358,7 @@ export function registerEventRoutes(
         and(
           eq(eventRegistrations.eventId, eventId),
           sql`lower(${eventRegistrations.guestEmail}) = ${data.email}`,
+          ...(selectedActivity ? [eq(eventRegistrations.activityId, selectedActivity.id)] : []),
           ne(eventRegistrations.status, "canceled"),
         ),
       )
@@ -2012,21 +2368,28 @@ export function registerEventRoutes(
       return c.json({ ok: true, alreadyRegistered: true, registration: existing });
     }
 
-    const [countRow] = await db
-      .select({ count: sql<number>`cast(count(*) as integer)` })
+    const confirmedRows = await db
+      .select({ activityId: eventRegistrations.activityId })
       .from(eventRegistrations)
       .where(
         and(eq(eventRegistrations.eventId, eventId), eq(eventRegistrations.status, "confirmed")),
       );
-    const confirmedCount = Number(countRow?.count ?? 0);
-    const isFull = ev.capacity != null && confirmedCount >= ev.capacity;
+    const confirmedCount = confirmedRows.length;
+    const actConfirmed = selectedActivity
+      ? confirmedRows.filter((r) => r.activityId === selectedActivity!.id).length
+      : 0;
+    const isFull =
+      (ev.capacity != null && confirmedCount >= ev.capacity) ||
+      (selectedActivity?.capacity != null && actConfirmed >= selectedActivity.capacity);
 
     const noteParts = ["Guest self-registered"];
     if (data.phone) noteParts.push(`Phone: ${data.phone}`);
     if (data.notes) noteParts.push(data.notes);
     const combinedNotes = noteParts.join(" · ");
 
-    const effectiveGuestPriceCents = ev.guestPriceCents ?? ev.priceCents;
+    const effectiveGuestPriceCents = selectedActivity
+      ? (selectedActivity.guestPriceCents ?? selectedActivity.priceCents)
+      : (ev.guestPriceCents ?? ev.priceCents);
 
     if (effectiveGuestPriceCents > 0) {
       if (isFull) {
@@ -2046,6 +2409,8 @@ export function registerEventRoutes(
               userId: null,
               guestName,
               guestEmail: data.email,
+              activityId: selectedActivity?.id ?? null,
+              activityName: selectedActivity?.name ?? null,
               status: "pending_payment",
               paymentStatus: "pending",
               guestWaiverSigned: true,
@@ -2058,7 +2423,9 @@ export function registerEventRoutes(
 
       const checkout = await billing.createEventCheckout({
         email: data.email,
-        eventTitle: `${ev.title} (Guest)`,
+        eventTitle: selectedActivity
+          ? `${ev.title} — ${selectedActivity.name} (Guest)`
+          : `${ev.title} (Guest)`,
         priceCents: effectiveGuestPriceCents,
         metadata: {
           kind: "event_registration",
@@ -2074,6 +2441,8 @@ export function registerEventRoutes(
         .update(eventRegistrations)
         .set({
           guestName,
+          activityId: selectedActivity?.id ?? null,
+          activityName: selectedActivity?.name ?? null,
           guestWaiverSigned: true,
           guestWaiverAcceptedAt: now,
           guestWaiverIp: ipAddress,
@@ -2090,7 +2459,7 @@ export function registerEventRoutes(
         amountCents: effectiveGuestPriceCents,
         status: "pending",
         stripeSessionId: checkout.sessionId,
-        description: `Guest registration (${guestName}): ${ev.title}`,
+        description: `Guest registration (${guestName}${selectedActivity ? ` · ${selectedActivity.name}` : ""}): ${ev.title}`,
       });
 
       return c.json(
@@ -2113,6 +2482,8 @@ export function registerEventRoutes(
         userId: null,
         guestName,
         guestEmail: data.email,
+        activityId: selectedActivity?.id ?? null,
+        activityName: selectedActivity?.name ?? null,
         status: nextStatus,
         paymentStatus: "free",
         guestWaiverSigned: true,
@@ -2126,82 +2497,95 @@ export function registerEventRoutes(
       to: data.email,
       subject:
         nextStatus === "confirmed" ? `Confirmed: ${ev.title}` : `Waitlisted: ${ev.title}`,
-      html: `<p>Hi ${data.firstName},</p><p>Your guest registration for <strong>${ev.title}</strong> (${ev.location}) is <strong>${nextStatus}</strong> and your waiver has been recorded.</p><p>Start time: ${ev.startsAt.toUTCString()}</p>`,
-      text: `Hi ${data.firstName},\n\nYour guest registration for ${ev.title} (${ev.location}) is ${nextStatus} and your waiver has been recorded.\nStart time: ${ev.startsAt.toUTCString()}`,
+      html: `<p>Hi ${data.firstName},</p><p>Your guest registration for <strong>${ev.title}${selectedActivity ? ` (${selectedActivity.name})` : ""}</strong> (${ev.location}) is <strong>${nextStatus}</strong> and your waiver has been recorded.</p><p>Start time: ${ev.startsAt.toUTCString()}</p>`,
+      text: `Hi ${data.firstName},\n\nYour guest registration for ${ev.title}${selectedActivity ? ` (${selectedActivity.name})` : ""} (${ev.location}) is ${nextStatus} and your waiver has been recorded.\nStart time: ${ev.startsAt.toUTCString()}`,
     });
 
     return c.json({ ok: true, requiresPayment: false, registration: reg }, 201);
   });
 
-  // Unregister (with automatic waitlist promotion)
+  // Unregister (with optional ?registrationId or ?activityId, plus automatic waitlist promotion)
   app.delete("/api/v1/events/:id/register", async (c) => {
     const auth = requireAuth(c);
     if ("error" in auth) return auth.error;
     const { actor } = auth;
 
     const eventId = c.req.param("id");
-    const [existing] = await db
+    const regIdParam = c.req.query("registrationId");
+    const activityIdParam = c.req.query("activityId");
+
+    const matched = await db
       .select()
       .from(eventRegistrations)
       .where(
         and(
           eq(eventRegistrations.eventId, eventId),
           eq(eventRegistrations.userId, actor.userId),
+          ...(regIdParam ? [eq(eventRegistrations.id, regIdParam)] : []),
+          ...(activityIdParam ? [eq(eventRegistrations.activityId, activityIdParam)] : []),
           ne(eventRegistrations.status, "canceled"),
         ),
-      )
-      .limit(1);
+      );
 
-    if (!existing) {
+    if (matched.length === 0) {
       return c.json({ error: "No active registration found" }, 404);
     }
 
-    const wasConfirmed = existing.status === "confirmed";
+    const canceledIds = matched.map((m) => m.id);
     await db
       .update(eventRegistrations)
       .set({ status: "canceled", updatedAt: new Date() })
-      .where(eq(eventRegistrations.id, existing.id));
+      .where(inArray(eventRegistrations.id, canceledIds));
 
     let promotedRegistrationId: string | null = null;
-    if (wasConfirmed) {
+    const confirmedCanceled = matched.filter((m) => m.status === "confirmed");
+    if (confirmedCanceled.length > 0) {
       const [ev] = await db.select().from(events).where(eq(events.id, eventId)).limit(1);
-      if (ev && ev.priceCents === 0) {
-        const [nextWaitlisted] = await db
-          .select({
-            id: eventRegistrations.id,
-            userId: eventRegistrations.userId,
-            email: users.email,
-            firstName: users.firstName,
-            guestEmail: eventRegistrations.guestEmail,
-            guestName: eventRegistrations.guestName,
-          })
-          .from(eventRegistrations)
-          .leftJoin(users, eq(users.id, eventRegistrations.userId))
-          .where(
-            and(
-              eq(eventRegistrations.eventId, eventId),
-              eq(eventRegistrations.status, "waitlisted"),
-            ),
-          )
-          .orderBy(asc(eventRegistrations.createdAt))
-          .limit(1);
+      if (ev) {
+        const evActivities = Array.isArray(ev.activities) ? ev.activities : [];
+        for (const cc of confirmedCanceled) {
+          const act = cc.activityId ? evActivities.find((a) => a.id === cc.activityId) : null;
+          const slotPrice = act ? act.priceCents : ev.priceCents;
+          if (slotPrice > 0) continue;
 
-        if (nextWaitlisted) {
-          await db
-            .update(eventRegistrations)
-            .set({ status: "confirmed", updatedAt: new Date() })
-            .where(eq(eventRegistrations.id, nextWaitlisted.id));
-          promotedRegistrationId = nextWaitlisted.id;
+          const [nextWaitlisted] = await db
+            .select({
+              id: eventRegistrations.id,
+              userId: eventRegistrations.userId,
+              email: users.email,
+              firstName: users.firstName,
+              guestEmail: eventRegistrations.guestEmail,
+              guestName: eventRegistrations.guestName,
+            })
+            .from(eventRegistrations)
+            .leftJoin(users, eq(users.id, eventRegistrations.userId))
+            .where(
+              and(
+                eq(eventRegistrations.eventId, eventId),
+                eq(eventRegistrations.status, "waitlisted"),
+                ...(cc.activityId ? [eq(eventRegistrations.activityId, cc.activityId)] : []),
+              ),
+            )
+            .orderBy(asc(eventRegistrations.createdAt))
+            .limit(1);
 
-          const notifyEmail = nextWaitlisted.email ?? nextWaitlisted.guestEmail;
-          const notifyName = nextWaitlisted.firstName ?? nextWaitlisted.guestName ?? "Athlete";
-          if (notifyEmail) {
-            await emailSender.send({
-              to: notifyEmail,
-              subject: `Spot opened! You're in for ${ev.title}`,
-              html: `<p>Hi ${notifyName},</p><p>A spot opened up and you've been promoted from the waitlist to <strong>confirmed</strong> for <strong>${ev.title}</strong>.</p>`,
-              text: `A spot opened up and you've been promoted from the waitlist to confirmed for ${ev.title}.`,
-            });
+          if (nextWaitlisted) {
+            await db
+              .update(eventRegistrations)
+              .set({ status: "confirmed", updatedAt: new Date() })
+              .where(eq(eventRegistrations.id, nextWaitlisted.id));
+            promotedRegistrationId = nextWaitlisted.id;
+
+            const notifyEmail = nextWaitlisted.email ?? nextWaitlisted.guestEmail;
+            const notifyName = nextWaitlisted.firstName ?? nextWaitlisted.guestName ?? "Athlete";
+            if (notifyEmail) {
+              await emailSender.send({
+                to: notifyEmail,
+                subject: `Spot opened! You're in for ${ev.title}`,
+                html: `<p>Hi ${notifyName},</p><p>A spot opened up and you've been promoted from the waitlist to <strong>confirmed</strong> for <strong>${ev.title}${act ? ` (${act.name})` : ""}</strong>.</p>`,
+                text: `A spot opened up and you've been promoted from the waitlist to confirmed for ${ev.title}${act ? ` (${act.name})` : ""}.`,
+              });
+            }
           }
         }
       }
@@ -2229,6 +2613,8 @@ export function registerEventRoutes(
         email: users.email,
         guestName: eventRegistrations.guestName,
         guestEmail: eventRegistrations.guestEmail,
+        activityId: eventRegistrations.activityId,
+        activityName: eventRegistrations.activityName,
         status: eventRegistrations.status,
         paymentStatus: eventRegistrations.paymentStatus,
         checkedInAt: eventRegistrations.checkedInAt,
@@ -2273,6 +2659,8 @@ export function registerEventRoutes(
         name: isGuest ? (r.guestName ?? "Walk-up Guest") : `${r.firstName} ${r.lastName}`,
         email: isGuest ? r.guestEmail : r.email,
         isGuest,
+        activityId: r.activityId ?? null,
+        activityName: r.activityName ?? null,
         membershipStatus: isGuest
           ? "guest"
           : resolveMembershipStatus(r.membershipStatus, r.membershipExpiresAt, nowMs),

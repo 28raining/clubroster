@@ -13,6 +13,8 @@ export interface ClubUser {
   firstName: string;
   lastName: string;
   phone: string | null;
+  gender?: string | null;
+  lastLoginAt?: string | null;
   role: "member" | "coach" | "admin";
   directoryOptIn: boolean;
   emailUnsubscribed?: boolean;
@@ -21,6 +23,19 @@ export interface ClubUser {
   membershipExpiresAt: string | null;
   waiverAcceptedAt: string | null;
   waiverVersion: string | null;
+}
+
+export interface ClubEventActivity {
+  id: string;
+  name: string;
+  description?: string;
+  priceCents: number;
+  guestPriceCents?: number | null;
+  effectiveGuestPriceCents?: number;
+  capacity?: number | null;
+  confirmedCount?: number | null;
+  waitlistedCount?: number | null;
+  spotsRemaining?: number | null;
 }
 
 export interface ClubEvent {
@@ -38,6 +53,8 @@ export interface ClubEvent {
   effectiveGuestPriceCents?: number;
   allowMemberGuests?: boolean;
   maxGuestsPerMember?: number | null;
+  activities?: ClubEventActivity[];
+  allowMultipleActivities?: boolean;
   membershipRequired: boolean;
   requireEventWaiver?: boolean;
   guestsAllowed?: boolean;
@@ -55,11 +72,26 @@ export interface ClubEvent {
   spotsRemaining: number | null;
   descriptionHidden?: boolean;
   detailsHidden?: boolean;
-  myRegistration: { id: string; status: string; paymentStatus: string } | null;
+  myRegistration: {
+    id: string;
+    status: string;
+    paymentStatus: string;
+    activityId?: string | null;
+    activityName?: string | null;
+  } | null;
+  myRegistrations?: Array<{
+    id: string;
+    status: string;
+    paymentStatus: string;
+    activityId?: string | null;
+    activityName?: string | null;
+  }>;
   myGuests?: Array<{
     id: string;
     guestName: string;
     guestEmail: string | null;
+    activityId?: string | null;
+    activityName?: string | null;
     status: string;
     paymentStatus: string;
     guestWaiverSigned: boolean;
@@ -87,7 +119,14 @@ export interface ClubPublicSettings {
   eventCategories: Array<{ slug: string; label: string; color?: string }>;
   waiverVersion: string;
   waiverText: string;
-  customProfileFields: Array<{ key: string; label: string; placeholder?: string; required?: boolean }>;
+  customProfileFields: Array<{
+    key: string;
+    label: string;
+    type?: "text" | "select" | "tel" | "email" | "date";
+    options?: string[];
+    placeholder?: string;
+    required?: boolean;
+  }>;
   contactRecipients: Array<{ id: string; label: string }>;
   memberCommunityLinks?: {
     slackInviteUrl: string | null;
@@ -388,8 +427,17 @@ export class ClubRosterClient {
     return data.events;
   }
 
-  async listEventsWithMeta(category?: string): Promise<{ events: ClubEvent[]; eventsHidden?: boolean }> {
-    const qs = category ? `?category=${encodeURIComponent(category)}` : "";
+  async listEventsWithMeta(
+    category?: string,
+    opts?: { includePast?: boolean; onlyPast?: boolean; from?: string; to?: string },
+  ): Promise<{ events: ClubEvent[]; eventsHidden?: boolean }> {
+    const params = new URLSearchParams();
+    if (category) params.set("category", category);
+    if (opts?.includePast) params.set("includePast", "true");
+    if (opts?.onlyPast) params.set("onlyPast", "true");
+    if (opts?.from) params.set("from", opts.from);
+    if (opts?.to) params.set("to", opts.to);
+    const qs = params.toString() ? `?${params.toString()}` : "";
     return this.request<{ events: ClubEvent[]; eventsHidden?: boolean }>(`/api/v1/events${qs}`);
   }
 
@@ -407,7 +455,9 @@ export class ClubRosterClient {
     eventId: string,
     opts?: {
       waiverAccepted?: boolean;
-      guests?: Array<{ firstName: string; lastName: string; email?: string; notes?: string }>;
+      activityId?: string;
+      activityIds?: string[];
+      guests?: Array<{ firstName: string; lastName: string; email?: string; activityId?: string; notes?: string }>;
     },
   ) {
     return this.request<{
@@ -419,6 +469,8 @@ export class ClubRosterClient {
       method: "POST",
       body: JSON.stringify({
         ...(opts?.waiverAccepted ? { waiverAccepted: true } : {}),
+        ...(opts?.activityId ? { activityId: opts.activityId } : {}),
+        ...(opts?.activityIds && opts.activityIds.length > 0 ? { activityIds: opts.activityIds } : {}),
         ...(opts?.guests && opts.guests.length > 0 ? { guests: opts.guests } : {}),
         successUrl: `${window.location.origin}${window.location.pathname}?registered=${eventId}`,
         cancelUrl: `${window.location.origin}${window.location.pathname}`,
@@ -428,7 +480,7 @@ export class ClubRosterClient {
 
   async addEventGuests(
     eventId: string,
-    guests: Array<{ firstName: string; lastName: string; email?: string; notes?: string }>,
+    guests: Array<{ firstName: string; lastName: string; email?: string; activityId?: string; notes?: string }>,
   ) {
     return this.request<{
       ok: boolean;
@@ -457,6 +509,7 @@ export class ClubRosterClient {
       lastName: string;
       email: string;
       phone?: string;
+      activityId?: string;
       waiverAccepted: true;
       notes?: string;
     },
@@ -477,8 +530,12 @@ export class ClubRosterClient {
     });
   }
 
-  async cancelRegistration(eventId: string) {
-    return this.request<{ ok: boolean }>(`/api/v1/events/${eventId}/register`, {
+  async cancelRegistration(eventId: string, opts?: { registrationId?: string; activityId?: string }) {
+    const params = new URLSearchParams();
+    if (opts?.registrationId) params.set("registrationId", opts.registrationId);
+    if (opts?.activityId) params.set("activityId", opts.activityId);
+    const qs = params.toString() ? `?${params.toString()}` : "";
+    return this.request<{ ok: boolean }>(`/api/v1/events/${eventId}/register${qs}`, {
       method: "DELETE",
     });
   }
@@ -493,6 +550,7 @@ export class ClubRosterClient {
     firstName: string;
     lastName: string;
     phone?: string;
+    gender?: string;
     memberTypeSlug: string;
     waiverAccepted: true;
     waiverVersion?: string;
@@ -541,6 +599,7 @@ export class ClubRosterClient {
     firstName?: string;
     lastName?: string;
     phone?: string | null;
+    gender?: string | null;
     directoryOptIn?: boolean;
     emailUnsubscribed?: boolean;
     customFields?: Record<string, string>;

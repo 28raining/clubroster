@@ -3,6 +3,25 @@ import { z } from "zod";
 export const UserRoleSchema = z.enum(["member", "coach", "admin"]);
 export type UserRole = z.infer<typeof UserRoleSchema>;
 
+export const GenderSchema = z.enum(["female", "male", "non_binary", "prefer_not_to_say"]);
+export type Gender = z.infer<typeof GenderSchema>;
+
+export function coerceOptionalGender(val: unknown): unknown {
+  if (val === undefined) return undefined;
+  if (val === null) return null;
+  if (typeof val === "string") {
+    const s = val.trim().toLowerCase().replace(/[\s-]+/g, "_");
+    if (s === "") return null;
+    if (s === "f" || s === "female" || s === "woman") return "female";
+    if (s === "m" || s === "male" || s === "man") return "male";
+    if (s === "nb" || s === "non_binary" || s === "nonbinary" || s === "other") return "non_binary";
+    if (s === "prefer_not_to_say" || s === "unknown" || s === "unspecified" || s === "decline") {
+      return "prefer_not_to_say";
+    }
+  }
+  return val;
+}
+
 export const MembershipStatusSchema = z.enum(["active", "pending", "expired", "canceled"]);
 export type MembershipStatus = z.infer<typeof MembershipStatusSchema>;
 
@@ -28,16 +47,35 @@ export const EventCategoryConfigSchema = z.object({
 });
 export type EventCategoryConfig = z.infer<typeof EventCategoryConfigSchema>;
 
+export const CustomProfileFieldTypeSchema = z.enum(["text", "select", "tel", "email", "date"]);
+export type CustomProfileFieldType = z.infer<typeof CustomProfileFieldTypeSchema>;
+
 export const CustomProfileFieldSchema = z.object({
   key: z
     .string()
     .trim()
     .regex(/^[a-zA-Z0-9_-]{1,40}$/, "Field key must be alphanumeric/underscore/hyphen"),
   label: z.string().trim().min(1).max(80),
+  type: CustomProfileFieldTypeSchema.optional(),
+  options: z.array(z.string().trim().min(1).max(80)).max(30).optional(),
   placeholder: z.string().trim().max(120).optional(),
   required: z.boolean().optional(),
 });
 export type CustomProfileField = z.infer<typeof CustomProfileFieldSchema>;
+
+export const EventActivitySchema = z.object({
+  id: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .regex(/^[a-z0-9][a-z0-9_-]{0,47}$/, "Activity ID must be lowercase alphanumeric, hyphen, or underscore"),
+  name: z.string().trim().min(1).max(100),
+  description: z.string().trim().max(300).optional(),
+  priceCents: z.number().int().min(0).max(500000).default(0),
+  guestPriceCents: z.number().int().min(0).max(500000).nullable().optional(),
+  capacity: z.number().int().min(1).max(2000).nullable().optional(),
+});
+export type EventActivity = z.infer<typeof EventActivitySchema>;
 
 export const ContactRecipientSchema = z.object({
   id: z
@@ -147,6 +185,7 @@ export const UpdateProfileSchema = z.object({
   firstName: z.string().trim().min(1).max(80).optional(),
   lastName: z.string().trim().min(1).max(80).optional(),
   phone: z.string().trim().max(40).nullable().optional(),
+  gender: z.preprocess(coerceOptionalGender, GenderSchema.nullable()).optional(),
   directoryOptIn: z.boolean().optional(),
   emailUnsubscribed: z.boolean().optional(),
   customFields: CustomFieldsSchema.optional(),
@@ -249,6 +288,10 @@ export function normalizeAdminUpsertMemberInput(raw: unknown): unknown {
   if (out.emailUnsubscribed === undefined && r.email_unsubscribed !== undefined) {
     out.emailUnsubscribed = r.email_unsubscribed;
   }
+  if (out.lastLoginAt === undefined) {
+    if (r.last_login_at !== undefined) out.lastLoginAt = r.last_login_at;
+    else if (r.last_login_datetime !== undefined) out.lastLoginAt = r.last_login_datetime;
+  }
   if (out.customFields === undefined) {
     if (r.custom_fields !== undefined) out.customFields = r.custom_fields;
     else if (r.custom_fields_json !== undefined) out.customFields = r.custom_fields_json;
@@ -281,6 +324,12 @@ export function normalizeAdminUpsertMemberInput(raw: unknown): unknown {
   if (out.waiverAcceptedAt !== undefined) {
     out.waiverAcceptedAt = coerceOptionalNullableDatetime(out.waiverAcceptedAt);
   }
+  if (out.lastLoginAt !== undefined) {
+    out.lastLoginAt = coerceOptionalNullableDatetime(out.lastLoginAt);
+  }
+  if (out.gender !== undefined) {
+    out.gender = coerceOptionalGender(out.gender);
+  }
   if (out.directoryOptIn !== undefined) {
     out.directoryOptIn = coerceOptionalBoolean(out.directoryOptIn);
   }
@@ -305,11 +354,13 @@ export const AdminUpsertMemberBaseSchema = z.object({
   firstName: z.string().trim().min(1).max(80),
   lastName: z.string().trim().min(1).max(80),
   phone: z.string().trim().max(40).nullable().optional(),
+  gender: z.preprocess(coerceOptionalGender, GenderSchema.nullable()).optional(),
   role: UserRoleSchema.default("member"),
   status: MembershipStatusSchema.default("active"),
   memberTypeSlug: z.string().trim().min(1).optional(),
   startsAt: z.string().datetime().nullable().optional(),
   expiresAt: z.string().datetime().nullable().optional(),
+  lastLoginAt: z.string().datetime().nullable().optional(),
   directoryOptIn: z.boolean().optional(),
   emailBounced: z.boolean().optional(),
   emailUnsubscribed: z.boolean().optional(),
@@ -358,6 +409,7 @@ export const AdminPatchMemberSchema = z.object({
   phone: z
     .preprocess((v) => (typeof v === "string" && v.trim() === "" ? null : v), z.string().trim().max(40).nullable())
     .optional(),
+  gender: z.preprocess(coerceOptionalGender, GenderSchema.nullable()).optional(),
   role: UserRoleSchema.optional(),
   status: MembershipStatusSchema.optional(),
   memberTypeSlug: z
@@ -394,6 +446,8 @@ export const CreateEventSchema = z.object({
   guestPriceCents: z.number().int().min(0).max(500000).nullable().optional(),
   allowMemberGuests: z.boolean().default(false),
   maxGuestsPerMember: z.number().int().min(1).max(20).nullable().optional(),
+  activities: z.array(EventActivitySchema).max(20).default([]),
+  allowMultipleActivities: z.boolean().default(false),
   membershipRequired: z.boolean().default(true),
   requireEventWaiver: z.boolean().default(false),
   guestWaiverText: z.string().max(20000).nullable().optional(),
@@ -419,6 +473,8 @@ export const UpdateEventSchema = z.object({
   guestPriceCents: z.number().int().min(0).max(500000).nullable().optional(),
   allowMemberGuests: z.boolean().optional(),
   maxGuestsPerMember: z.number().int().min(1).max(20).nullable().optional(),
+  activities: z.array(EventActivitySchema).max(20).optional(),
+  allowMultipleActivities: z.boolean().optional(),
   membershipRequired: z.boolean().optional(),
   requireEventWaiver: z.boolean().optional(),
   guestWaiverText: z.string().max(20000).nullable().optional(),
@@ -463,6 +519,7 @@ export const MemberGuestInputSchema = z.object({
     .email()
     .optional()
     .or(z.literal("").transform(() => undefined)),
+  activityId: z.string().trim().toLowerCase().max(48).optional(),
   notes: z.string().trim().max(300).optional(),
 });
 
@@ -478,6 +535,7 @@ export const GuestEventRegistrationSchema = z.object({
   email: z.string().trim().toLowerCase().email(),
   phone: z.string().trim().max(40).optional(),
   waiverAccepted: z.literal(true),
+  activityId: z.string().trim().toLowerCase().max(48).optional(),
   notes: z.string().trim().max(300).optional(),
   successUrl: z.string().url().optional(),
   cancelUrl: z.string().url().optional(),
@@ -525,6 +583,7 @@ export const JoinCheckoutSchema = z.object({
   firstName: z.string().trim().min(1).max(80),
   lastName: z.string().trim().min(1).max(80),
   phone: z.string().trim().max(40).optional(),
+  gender: z.preprocess(coerceOptionalGender, GenderSchema.nullable()).optional(),
   memberTypeSlug: z.string().trim().min(1),
   waiverAccepted: z.literal(true),
   waiverVersion: z.string().trim().min(1).default("2026-v1"),
@@ -551,6 +610,7 @@ export const CreateAnnouncementSchema = z.object({
   audienceType: AnnouncementAudienceSchema.default("all_active"),
   mailingListSlug: z.string().trim().optional(),
   eventId: z.string().trim().min(1).max(120).optional(),
+  eventActivityId: z.string().trim().toLowerCase().max(48).nullable().optional(),
   memberTypeSlug: z.string().trim().min(1).max(80).optional(),
   clubRoleSlug: z.string().trim().min(1).max(80).optional(),
   expiringWithinDays: z.number().int().min(1).max(365).optional(),
@@ -637,7 +697,7 @@ export const ClubSettingsSchema = z.object({
   eventCategories: z.array(EventCategoryConfigSchema).min(1).max(20),
   waiverVersion: z.string().trim().min(1).max(40),
   waiverText: z.string().trim().min(1).max(10000),
-  customProfileFields: z.array(CustomProfileFieldSchema).max(12),
+  customProfileFields: z.array(CustomProfileFieldSchema).max(30),
   contactRecipients: z.array(ContactRecipientSchema).max(30),
   slackWebhooks: z.array(SlackWebhookTargetSchema).max(20),
   memberCommunityLinks: MemberCommunityLinksSchema,

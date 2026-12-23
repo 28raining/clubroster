@@ -2125,7 +2125,7 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
       headers: { authorization: `Bearer ${oauthAccessToken}` },
     });
     expect(csvRes.statusCode).toBe(200);
-    expect(csvRes.body).toContain("first_name,last_name,phone,role,membership_status");
+    expect(csvRes.body).toContain("first_name,last_name,phone,gender,role,membership_status");
 
     const snakeSingle = await inject({
       method: "POST",
@@ -4151,5 +4151,208 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
       headers: { cookie: maya.cookie },
     });
     expect(calAfterDelete.json().events.some((e: { id: string }) => e.id === eventId)).toBe(false);
+  });
+
+  it("supports multi-activity events (race vs. volunteer), past event browsing, gender, lastLoginAt, and dropdown custom profile fields", async () => {
+    const admin = await signInAs("admin@thedemoclub.org");
+    const maya = await signInAs("maya.chen@example.com");
+
+    // 1. Verify lastLoginAt was recorded on sign-in, gender updates work, and dropdown custom profile fields save
+    const meRes = await inject({
+      method: "GET",
+      url: "/api/v1/auth/me",
+      headers: { cookie: maya.cookie },
+    });
+    expect(meRes.json().user.lastLoginAt).toBeTruthy();
+
+    const patchMe = await inject({
+      method: "PATCH",
+      url: "/api/v1/members/me",
+      headers: { cookie: maya.cookie },
+      payload: { gender: "Female" },
+    });
+    expect(patchMe.statusCode).toBe(200);
+    expect(patchMe.json().user.gender).toBe("female");
+
+    // Bulk upsert normalizes legacy CSV gender + last_login_datetime
+    const upsertRes = await inject({
+      method: "POST",
+      url: "/api/v1/admin/members/bulk",
+      headers: { cookie: admin.cookie },
+      payload: {
+        members: [
+          {
+            email: "csv.legacy@example.com",
+            first_name: "Jordan",
+            last_name: "Smith",
+            gender: "Non-Binary",
+            last_login_datetime: "2026-09-14T11:44:00.000Z",
+          },
+        ],
+      },
+    });
+    expect(upsertRes.statusCode).toBe(200);
+    const exportCsv = await inject({
+      method: "GET",
+      url: "/api/v1/admin/export/members?format=csv",
+      headers: { cookie: admin.cookie },
+    });
+    expect(exportCsv.body).toContain("gender");
+    expect(exportCsv.body).toContain("last_login_at");
+    expect(exportCsv.body).toContain("non_binary");
+
+    // Settings accepts dropdown customProfileFields (up to 30)
+    const curSettings = (
+      await inject({ method: "GET", url: "/api/v1/admin/settings", headers: { cookie: admin.cookie } })
+    ).json().settings;
+    const updSettings = await inject({
+      method: "PATCH",
+      url: "/api/v1/admin/settings",
+      headers: { cookie: admin.cookie },
+      payload: {
+        ...curSettings,
+        customProfileFields: [
+          ...curSettings.customProfileFields,
+          { key: "kitSize", label: "Kit Size", type: "select", options: ["S", "M", "L", "XL"] },
+        ],
+      },
+    });
+    expect(updSettings.statusCode).toBe(200);
+
+    // 2. Multi-activity event: Race ($50 / Guest $65 / cap 5) + Volunteer (Free / cap 2)
+    const start = new Date(Date.now() + 96 * 3600_000);
+    const end = new Date(start.getTime() + 4 * 3600_000);
+    const createRes = await inject({
+      method: "POST",
+      url: "/api/v1/events",
+      headers: { cookie: admin.cookie },
+      payload: {
+        title: "Club Championship Tri",
+        category: "race",
+        location: "Shoreline Lake",
+        startsAt: start.toISOString(),
+        endsAt: end.toISOString(),
+        priceCents: 0,
+        allowMemberGuests: true,
+        membershipRequired: false,
+        allowMultipleActivities: true,
+        activities: [
+          { id: "race", name: "Race", priceCents: 5000, guestPriceCents: 6500, capacity: 5 },
+          { id: "volunteer", name: "Volunteer", description: "Aid station", priceCents: 0, guestPriceCents: 0, capacity: 2 },
+        ],
+      },
+    });
+    expect(createRes.statusCode).toBe(201);
+    const multiId = createRes.json().event.id as string;
+
+    // Maya registers for BOTH Race ($50) and Volunteer ($0) + brings a Volunteer guest ($0) in one checkout
+    const regMulti = await inject({
+      method: "POST",
+      url: `/api/v1/events/${multiId}/register`,
+      headers: { cookie: maya.cookie },
+      payload: {
+        activityIds: ["race", "volunteer"],
+        guests: [{ firstName: "Chris", lastName: "Helper", email: "chris.vol@example.com", activityId: "volunteer" }],
+      },
+    });
+    expect(regMulti.statusCode).toBe(202);
+    const payUrl = new URL(regMulti.json().checkoutUrl);
+    await inject({ method: "POST", url: `${payUrl.pathname}/complete`, payload: {} });
+
+    // Non-member guest registers for Race at guest price ($65)
+    const guestRace = await inject({
+      method: "POST",
+      url: `/api/v1/events/${multiId}/register-guest`,
+      payload: {
+        firstName: "Taylor",
+        lastName: "Racer",
+        email: "taylor.racer@example.com",
+        activityId: "race",
+        waiverAccepted: true,
+      },
+    });
+    expect(guestRace.statusCode).toBe(202);
+    const gPayUrl = new URL(guestRace.json().checkoutUrl);
+    await inject({ method: "POST", url: `${gPayUrl.pathname}/complete`, payload: {} });
+
+    // Verify per-activity counts & spotsRemaining
+    const listMulti = await inject({
+      method: "GET",
+      url: "/api/v1/events",
+      headers: { cookie: maya.cookie },
+    });
+    const evMulti = listMulti.json().events.find((e: { id: string }) => e.id === multiId);
+    expect(evMulti.myRegistrations).toHaveLength(2);
+    const raceAct = evMulti.activities.find((a: { id: string }) => a.id === "race");
+    const volAct = evMulti.activities.find((a: { id: string }) => a.id === "volunteer");
+    expect(raceAct.confirmedCount).toBe(2); // Maya + Taylor
+    expect(raceAct.spotsRemaining).toBe(3);
+    expect(volAct.confirmedCount).toBe(2); // Maya + Chris
+    expect(volAct.spotsRemaining).toBe(0);
+
+    // Email ONLY Volunteers (should reach Maya + Chris, NOT Taylor who is Race-only)
+    built.emailSender.clearMemory();
+    const volMailRes = await inject({
+      method: "POST",
+      url: "/api/v1/comms/announcements",
+      headers: { cookie: admin.cookie },
+      payload: {
+        subject: "Volunteer Check-In Instructions",
+        bodyMarkdown: "Meet at Tent A at 6:30 AM.",
+        audienceType: "event_attendees",
+        eventId: multiId,
+        eventActivityId: "volunteer",
+        sendNow: true,
+      },
+    });
+    expect(volMailRes.statusCode).toBe(201);
+    const sentVolTo = built.emailSender.getSentMemory().map((m) => m.to);
+    expect(sentVolTo).toContain("maya.chen@example.com");
+    expect(sentVolTo).toContain("chris.vol@example.com");
+    expect(sentVolTo).not.toContain("taylor.racer@example.com");
+
+    // Cancel ONLY Maya's Volunteer registration; her Race registration stays active
+    const cancelVol = await inject({
+      method: "DELETE",
+      url: `/api/v1/events/${multiId}/register?activityId=volunteer`,
+      headers: { cookie: maya.cookie },
+    });
+    expect(cancelVol.statusCode).toBe(200);
+    const afterCancelVol = await inject({
+      method: "GET",
+      url: "/api/v1/events",
+      headers: { cookie: maya.cookie },
+    });
+    const evAfterCancelVol = afterCancelVol.json().events.find((e: { id: string }) => e.id === multiId);
+    expect(evAfterCancelVol.myRegistrations).toHaveLength(1);
+    expect(evAfterCancelVol.myRegistrations[0].activityId).toBe("race");
+
+    // 3. Past events query (?onlyPast=true and ?includePast=true)
+    const pastStart = new Date(Date.now() - 10 * 86_400_000);
+    const pastEnd = new Date(pastStart.getTime() + 2 * 3600_000);
+    const pastCreate = await inject({
+      method: "POST",
+      url: "/api/v1/events",
+      headers: { cookie: admin.cookie },
+      payload: {
+        title: "Last Week Swim",
+        category: "swim",
+        location: "Civic Pool",
+        startsAt: pastStart.toISOString(),
+        endsAt: pastEnd.toISOString(),
+      },
+    });
+    expect(pastCreate.statusCode).toBe(201);
+    const pastId = pastCreate.json().event.id as string;
+
+    const upcomingOnly = await inject({ method: "GET", url: "/api/v1/events", headers: { cookie: admin.cookie } });
+    expect(upcomingOnly.json().events.some((e: { id: string }) => e.id === pastId)).toBe(false);
+
+    const pastOnly = await inject({ method: "GET", url: "/api/v1/events?onlyPast=true", headers: { cookie: admin.cookie } });
+    expect(pastOnly.json().events.some((e: { id: string }) => e.id === pastId)).toBe(true);
+
+    // Clean up test events
+    await inject({ method: "DELETE", url: `/api/v1/events/${multiId}`, headers: { cookie: admin.cookie }, payload: {} });
+    await inject({ method: "DELETE", url: `/api/v1/events/${pastId}`, headers: { cookie: admin.cookie }, payload: {} });
   });
 });

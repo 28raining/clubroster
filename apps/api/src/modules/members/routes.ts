@@ -161,6 +161,7 @@ export function registerMemberRoutes(app: Hono<AppEnv>, deps: { db: Database }) 
         firstName: parsed.data.firstName ?? existing.firstName,
         lastName: parsed.data.lastName ?? existing.lastName,
         phone: parsed.data.phone !== undefined ? parsed.data.phone : existing.phone,
+        gender: parsed.data.gender !== undefined ? parsed.data.gender : existing.gender,
         directoryOptIn: parsed.data.directoryOptIn ?? existing.directoryOptIn,
         emailUnsubscribed: parsed.data.emailUnsubscribed ?? existing.emailUnsubscribed,
         customFields: nextCustomFields,
@@ -420,6 +421,7 @@ export function registerMemberRoutes(app: Hono<AppEnv>, deps: { db: Database }) 
       body.firstName !== undefined ||
       body.lastName !== undefined ||
       body.phone !== undefined ||
+      body.gender !== undefined ||
       body.role !== undefined ||
       body.directoryOptIn !== undefined ||
       body.emailBounced !== undefined ||
@@ -435,6 +437,7 @@ export function registerMemberRoutes(app: Hono<AppEnv>, deps: { db: Database }) 
             ...(body.firstName !== undefined ? { firstName: body.firstName } : {}),
             ...(body.lastName !== undefined ? { lastName: body.lastName } : {}),
             ...(body.phone !== undefined ? { phone: body.phone } : {}),
+            ...(body.gender !== undefined ? { gender: body.gender } : {}),
             ...(body.role !== undefined ? { role: body.role } : {}),
             ...(body.directoryOptIn !== undefined ? { directoryOptIn: body.directoryOptIn } : {}),
             ...(body.emailBounced !== undefined
@@ -533,6 +536,7 @@ export function registerMemberRoutes(app: Hono<AppEnv>, deps: { db: Database }) 
           firstName: users.firstName,
           lastName: users.lastName,
           phone: users.phone,
+          gender: users.gender,
           role: users.role,
           membershipStatus: memberships.status,
           memberTypeSlug: memberTypes.slug,
@@ -541,6 +545,7 @@ export function registerMemberRoutes(app: Hono<AppEnv>, deps: { db: Database }) 
           directoryOptIn: users.directoryOptIn,
           emailBounced: users.emailBounced,
           emailUnsubscribed: users.emailUnsubscribed,
+          lastLoginAt: users.lastLoginAt,
           customFields: users.customFields,
           deletedAt: users.deletedAt,
           createdAt: users.createdAt,
@@ -585,6 +590,7 @@ export function registerMemberRoutes(app: Hono<AppEnv>, deps: { db: Database }) 
         "first_name",
         "last_name",
         "phone",
+        "gender",
         "role",
         "membership_status",
         "member_type_slug",
@@ -593,6 +599,7 @@ export function registerMemberRoutes(app: Hono<AppEnv>, deps: { db: Database }) 
         "directory_opt_in",
         "email_bounced",
         "email_unsubscribed",
+        "last_login_at",
         "club_roles",
         "custom_fields_json",
       ];
@@ -605,6 +612,7 @@ export function registerMemberRoutes(app: Hono<AppEnv>, deps: { db: Database }) 
             r.firstName,
             r.lastName,
             r.phone,
+            r.gender ?? "",
             r.role,
             r.status,
             r.memberTypeSlug ?? "",
@@ -613,6 +621,7 @@ export function registerMemberRoutes(app: Hono<AppEnv>, deps: { db: Database }) 
             r.directoryOptIn,
             r.emailBounced,
             r.emailUnsubscribed,
+            r.lastLoginAt?.toISOString() ?? "",
             r.clubRoles.join(","),
             JSON.stringify(r.customFields ?? {}),
           ]

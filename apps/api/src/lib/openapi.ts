@@ -164,12 +164,14 @@ export function buildOpenApiSpec(config: AppConfig, version = "0.3.1") {
         firstName: { type: "string" },
         lastName: { type: "string" },
         phone: { type: ["string", "null"] },
+        gender: { type: ["string", "null"], enum: ["female", "male", "non_binary", "prefer_not_to_say", null] },
         role: { type: "string", enum: ["member", "coach", "admin"] },
         status: { type: "string", enum: ["active", "pending", "expired", "canceled"] },
         membershipStatus: { type: "string", enum: ["active", "pending", "expired", "canceled"] },
         memberTypeSlug: { type: ["string", "null"] },
         startsAt: { type: ["string", "null"], format: "date-time" },
         expiresAt: { type: ["string", "null"], format: "date-time" },
+        lastLoginAt: { type: ["string", "null"], format: "date-time" },
         deletedAt: { type: ["string", "null"], format: "date-time" },
         directoryOptIn: { type: "boolean" },
         emailBounced: { type: "boolean" },
@@ -1067,16 +1069,16 @@ export function buildOpenApiSpec(config: AppConfig, version = "0.3.1") {
         },
         delete: {
           tags: ["events"],
-          summary: "Cancel a single event or entire future series (?scope=series) (admin)",
+          summary: "Permanently delete a single event or entire future series from the calendar with optional attendee email, Slack notice, and Stripe refunds (admin)",
           security: AUTH_SECURITY,
           parameters: [
             pathParam("id", "Event ID"),
-            queryParam("scope", "Set to 'series' to cancel this and all future occurrences", { type: "string", enum: ["single", "series"] }),
+            queryParam("scope", "Set to 'series' to delete this and all future occurrences", { type: "string", enum: ["single", "series"] }),
           ],
           responses: {
-            "200": jsonResponse("Event canceled", {
+            "200": jsonResponse("Event deleted", {
               type: "object",
-              properties: { ok: { type: "boolean" }, canceledCount: { type: "integer" } },
+              properties: { ok: { type: "boolean" }, deletedCount: { type: "integer" } },
             }),
             ...standardErrorResponses(true),
           },
@@ -1170,6 +1172,8 @@ export function buildOpenApiSpec(config: AppConfig, version = "0.3.1") {
               type: "object",
               properties: {
                 waiverAccepted: { type: "boolean" },
+                activityId: { type: "string" },
+                activityIds: { type: "array", items: { type: "string" } },
                 guests: {
                   type: "array",
                   items: {
@@ -1178,6 +1182,7 @@ export function buildOpenApiSpec(config: AppConfig, version = "0.3.1") {
                       firstName: { type: "string" },
                       lastName: { type: "string" },
                       email: { type: "string", format: "email" },
+                      activityId: { type: "string" },
                       notes: { type: "string" },
                     },
                     required: ["firstName", "lastName"],

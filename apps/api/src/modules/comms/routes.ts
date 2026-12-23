@@ -217,6 +217,9 @@ export async function dispatchAnnouncement(
         and(
           eq(eventRegistrations.eventId, ann.eventId),
           eq(eventRegistrations.status, "confirmed"),
+          ...(ann.eventActivityId
+            ? [eq(eventRegistrations.activityId, ann.eventActivityId)]
+            : []),
         ),
       );
     for (const r of rows) {
@@ -541,6 +544,7 @@ function sanitizeRichEmailHtml(rawHtml: string): string {
         audienceType: announcements.audienceType,
         mailingListId: announcements.mailingListId,
         eventId: announcements.eventId,
+        eventActivityId: announcements.eventActivityId,
         memberTypeSlug: announcements.memberTypeSlug,
         clubRoleSlug: announcements.clubRoleSlug,
         expiringWithinDays: announcements.expiringWithinDays,
@@ -734,6 +738,7 @@ function sanitizeRichEmailHtml(rawHtml: string): string {
         audienceType: data.audienceType,
         mailingListId,
         eventId: data.eventId ?? null,
+        eventActivityId: data.audienceType === "event_attendees" ? (data.eventActivityId ?? null) : null,
         memberTypeSlug: data.memberTypeSlug ?? null,
         clubRoleSlug: data.clubRoleSlug ?? null,
         expiringWithinDays:
@@ -830,6 +835,7 @@ function sanitizeRichEmailHtml(rawHtml: string): string {
     if (data.audienceType !== undefined) patch.audienceType = data.audienceType;
     if (data.mailingListSlug !== undefined) patch.mailingListId = mailingListId;
     if (data.eventId !== undefined) patch.eventId = data.eventId;
+    if (data.eventActivityId !== undefined) patch.eventActivityId = data.eventActivityId;
     if (data.memberTypeSlug !== undefined) patch.memberTypeSlug = data.memberTypeSlug;
     if (data.clubRoleSlug !== undefined) patch.clubRoleSlug = data.clubRoleSlug;
     if (data.expiringWithinDays !== undefined) patch.expiringWithinDays = data.expiringWithinDays;

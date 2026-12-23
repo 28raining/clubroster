@@ -26,7 +26,7 @@ import { randomToken } from "../../lib/crypto.js";
 // Cloudflare D1 enforces a maximum of 100 bound parameters per SQL statement.
 // Keep every chunked IN(...) and multi-row INSERT strictly <= 80 bound parameters.
 const MAX_IN_PARAMS = 80;
-const USERS_INSERT_CHUNK = 5; // 5 * 14 cols = 70 params
+const USERS_INSERT_CHUNK = 4; // 4 * 16 cols = 64 params
 const MEMBERSHIPS_INSERT_CHUNK = 10; // 10 * 7 cols = 70 params
 const MAILING_SUBS_INSERT_CHUNK = 12; // 12 * 6 cols = 72 params
 const ROLE_ASSIGN_INSERT_CHUNK = 18; // 18 * 4 cols = 72 params
@@ -110,11 +110,13 @@ export interface AdminMemberListItem {
   firstName: string;
   lastName: string;
   phone: string | null;
+  gender: string | null;
   role: string;
   directoryOptIn: boolean;
   emailBounced: boolean;
   emailBounceReason: string | null;
   emailUnsubscribed: boolean;
+  lastLoginAt: string | null;
   customFields: Record<string, string | number | boolean | null>;
   deletedAt: string | null;
   createdAt: string | null;
@@ -144,11 +146,13 @@ interface RawAdminMemberRow {
   first_name: string;
   last_name: string;
   phone: string | null;
+  gender: string | null;
   role: string;
   directory_opt_in: number | boolean;
   email_bounced: number | boolean;
   email_bounce_reason: string | null;
   email_unsubscribed: number | boolean;
+  last_login_at: unknown;
   custom_fields: unknown;
   deleted_at: unknown;
   created_at: unknown;
@@ -270,11 +274,13 @@ export async function listAdminMembers(
         u.first_name,
         u.last_name,
         u.phone,
+        u.gender,
         u.role,
         u.directory_opt_in,
         u.email_bounced,
         u.email_bounce_reason,
         u.email_unsubscribed,
+        u.last_login_at,
         u.custom_fields,
         u.deleted_at,
         u.created_at,
@@ -407,11 +413,13 @@ export async function listAdminMembers(
       firstName: r.first_name,
       lastName: r.last_name,
       phone: r.phone ?? null,
+      gender: r.gender ?? null,
       role: r.role,
       directoryOptIn: Boolean(r.directory_opt_in),
       emailBounced: Boolean(r.email_bounced),
       emailBounceReason: r.email_bounce_reason ?? null,
       emailUnsubscribed: Boolean(r.email_unsubscribed),
+      lastLoginAt: toIsoOrNull(r.last_login_at),
       customFields: parseCustomFields(r.custom_fields),
       deletedAt: toIsoOrNull(r.deleted_at),
       createdAt: toIsoOrNull(r.created_at),
@@ -444,9 +452,11 @@ interface RawExistingUserRow {
   id: string;
   email: string;
   phone: string | null;
+  gender: string | null;
   directory_opt_in: number | boolean;
   email_bounced: number | boolean;
   email_unsubscribed: number | boolean;
+  last_login_at: unknown;
   custom_fields: unknown;
   deleted_at: unknown;
   membership_starts_at: unknown;
@@ -456,9 +466,11 @@ interface ExistingUserState {
   id: string;
   email: string;
   phone: string | null;
+  gender: string | null;
   directoryOptIn: boolean;
   emailBounced: boolean;
   emailUnsubscribed: boolean;
+  lastLoginAt: Date | null;
   customFields: Record<string, string | number | boolean | null>;
   deletedAt: Date | null;
   membershipStartsAt: Date | null;
@@ -510,9 +522,11 @@ async function executeAtomicMemberUpserts(
           u.id,
           u.email,
           u.phone,
+          u.gender,
           u.directory_opt_in,
           u.email_bounced,
           u.email_unsubscribed,
+          u.last_login_at,
           u.custom_fields,
           u.deleted_at,
           m.starts_at AS membership_starts_at
@@ -537,9 +551,11 @@ async function executeAtomicMemberUpserts(
         id: row.id,
         email: row.email.toLowerCase(),
         phone: row.phone ?? null,
+        gender: row.gender ?? null,
         directoryOptIn: Boolean(row.directory_opt_in),
         emailBounced: Boolean(row.email_bounced),
         emailUnsubscribed: Boolean(row.email_unsubscribed),
+        lastLoginAt: toDateOrNull(row.last_login_at),
         customFields: parseCustomFields(row.custom_fields),
         deletedAt: toDateOrNull(row.deleted_at),
         membershipStartsAt: toDateOrNull(row.membership_starts_at),
@@ -558,11 +574,13 @@ async function executeAtomicMemberUpserts(
       firstName: string;
       lastName: string;
       phone: string | null;
+      gender: string | null;
       role: string;
       directoryOptIn: boolean;
       emailBounced: boolean;
       emailUnsubscribed: boolean;
       emailUnsubscribeToken: string;
+      lastLoginAt: Date | null;
       customFields: Record<string, string | number | boolean | null>;
       deletedAt: Date | null;
       createdAt: Date;
@@ -615,9 +633,11 @@ async function executeAtomicMemberUpserts(
     let isCreated = false;
     let isRestored = false;
     let phone: string | null;
+    let gender: string | null;
     let directoryOptIn: boolean;
     let emailBounced: boolean;
     let emailUnsubscribed: boolean;
+    let lastLoginAt: Date | null;
     let customFields: Record<string, string | number | boolean | null>;
     let startsAt: Date | null;
 
@@ -629,9 +649,16 @@ async function executeAtomicMemberUpserts(
         restored += 1;
       }
       phone = data.phone !== undefined ? data.phone : existing.phone;
+      gender = data.gender !== undefined ? data.gender : existing.gender;
       directoryOptIn = data.directoryOptIn ?? existing.directoryOptIn;
       emailBounced = data.emailBounced ?? existing.emailBounced;
       emailUnsubscribed = data.emailUnsubscribed ?? existing.emailUnsubscribed;
+      lastLoginAt =
+        data.lastLoginAt === undefined
+          ? existing.lastLoginAt
+          : data.lastLoginAt
+            ? new Date(data.lastLoginAt)
+            : null;
       customFields = data.customFields
         ? { ...existing.customFields, ...data.customFields }
         : existing.customFields;
@@ -646,9 +673,11 @@ async function executeAtomicMemberUpserts(
       created += 1;
       userId = crypto.randomUUID();
       phone = data.phone ?? null;
+      gender = data.gender ?? null;
       directoryOptIn = data.directoryOptIn ?? true;
       emailBounced = data.emailBounced ?? false;
       emailUnsubscribed = data.emailUnsubscribed ?? false;
+      lastLoginAt = data.lastLoginAt ? new Date(data.lastLoginAt) : null;
       customFields = data.customFields ?? {};
       startsAt = data.startsAt === undefined ? now : data.startsAt ? new Date(data.startsAt) : null;
     }
@@ -666,9 +695,11 @@ async function executeAtomicMemberUpserts(
       id: userId,
       email: data.email,
       phone,
+      gender,
       directoryOptIn,
       emailBounced,
       emailUnsubscribed,
+      lastLoginAt,
       customFields,
       deletedAt: null,
       membershipStartsAt: startsAt,
@@ -680,11 +711,13 @@ async function executeAtomicMemberUpserts(
       firstName: data.firstName,
       lastName: data.lastName,
       phone,
+      gender,
       role: data.role,
       directoryOptIn,
       emailBounced,
       emailUnsubscribed,
       emailUnsubscribeToken: randomToken(24),
+      lastLoginAt,
       customFields,
       deletedAt: null,
       createdAt: now,
@@ -745,10 +778,12 @@ async function executeAtomicMemberUpserts(
             firstName: sql`excluded.first_name`,
             lastName: sql`excluded.last_name`,
             phone: sql`excluded.phone`,
+            gender: sql`excluded.gender`,
             role: sql`excluded.role`,
             directoryOptIn: sql`excluded.directory_opt_in`,
             emailBounced: sql`excluded.email_bounced`,
             emailUnsubscribed: sql`excluded.email_unsubscribed`,
+            lastLoginAt: sql`excluded.last_login_at`,
             customFields: sql`excluded.custom_fields`,
             deletedAt: sql`NULL`,
             updatedAt: sql`excluded.updated_at`,

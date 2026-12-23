@@ -34,12 +34,17 @@ export async function createSessionForUser(
   issueBearerToken = false,
 ) {
   const rawSession = randomToken(32);
-  const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + SESSION_TTL_MS);
   await db.insert(sessions).values({
     userId,
     tokenHash: await sha256(rawSession),
     expiresAt,
   });
+  await db
+    .update(users)
+    .set({ lastLoginAt: now })
+    .where(eq(users.id, userId));
 
   const bearerToken = issueBearerToken
     ? await signBearerToken({ sub: userId, role }, config.JWT_SECRET)
@@ -80,9 +85,11 @@ export async function buildAuthUserPayload(
     firstName: user.firstName,
     lastName: user.lastName,
     phone: user.phone,
+    gender: user.gender ?? null,
     role: roleOverride ?? user.role,
     directoryOptIn: user.directoryOptIn,
     emailUnsubscribed: user.emailUnsubscribed,
+    lastLoginAt: user.lastLoginAt ?? null,
     customFields: user.customFields,
     membershipStatus: effectiveStatus,
     membershipExpiresAt: membership?.expiresAt ?? null,

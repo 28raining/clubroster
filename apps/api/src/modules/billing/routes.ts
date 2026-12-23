@@ -265,6 +265,7 @@ export function registerBillingRoutes(
           firstName: data.firstName,
           lastName: data.lastName,
           phone: data.phone ?? existingUser.phone,
+          ...(data.gender !== undefined ? { gender: data.gender } : {}),
           customFields: data.customFields
             ? { ...existingUser.customFields, ...data.customFields }
             : existingUser.customFields,
@@ -279,6 +280,7 @@ export function registerBillingRoutes(
           firstName: data.firstName,
           lastName: data.lastName,
           phone: data.phone ?? null,
+          gender: data.gender ?? null,
           role: "member",
           customFields: data.customFields ?? {},
         })

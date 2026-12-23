@@ -53,6 +53,8 @@ interface AdminMember {
   firstName: string;
   lastName: string;
   phone?: string | null;
+  gender?: string | null;
+  lastLoginAt?: string | null;
   role: "member" | "coach" | "admin";
   membershipStatus: string | null;
   memberTypeName?: string | null;
@@ -116,6 +118,7 @@ interface AnnouncementRecord {
   audienceType: string;
   mailingListId?: string | null;
   eventId?: string | null;
+  eventActivityId?: string | null;
   memberTypeSlug?: string | null;
   clubRoleSlug?: string | null;
   expiringWithinDays?: number | null;
@@ -277,7 +280,14 @@ interface FullClubSettings {
   eventCategories: Array<{ slug: string; label: string; color?: string }>;
   waiverVersion: string;
   waiverText: string;
-  customProfileFields: Array<{ key: string; label: string; placeholder?: string; required?: boolean }>;
+  customProfileFields: Array<{
+    key: string;
+    label: string;
+    type?: "text" | "select" | "tel" | "email" | "date";
+    options?: string[];
+    placeholder?: string;
+    required?: boolean;
+  }>;
   contactRecipients: Array<{ id: string; label: string; email: string }>;
   slackWebhooks: SlackWebhookSetting[];
   memberCommunityLinks: MemberCommunityLinksSetting;
@@ -573,6 +583,60 @@ interface EmailRoutingStatus {
   };
 }
 
+interface ActivityDraft {
+  id: string;
+  name: string;
+  description: string;
+  priceDollars: string;
+  guestPriceDollars: string;
+  capacity: string;
+}
+
+function slugifyActivityId(name: string, fallbackIndex: number): string {
+  const s = name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 40);
+  return s || `activity-${fallbackIndex + 1}`;
+}
+
+function serializeActivityDrafts(drafts: ActivityDraft[]) {
+  const used = new Set<string>();
+  return drafts
+    .filter((d) => d.name.trim().length > 0)
+    .map((d, idx) => {
+      let id = d.id.trim().toLowerCase() || slugifyActivityId(d.name, idx);
+      if (!/^[a-z0-9][a-z0-9_-]{0,47}$/.test(id)) {
+        id = slugifyActivityId(d.name, idx);
+      }
+      while (used.has(id)) {
+        id = `${id.slice(0, 42)}-${idx + 1}`;
+      }
+      used.add(id);
+      return {
+        id,
+        name: d.name.trim(),
+        ...(d.description.trim() ? { description: d.description.trim() } : {}),
+        priceCents: Math.max(0, Math.round(Number(d.priceDollars || 0) * 100)),
+        guestPriceCents:
+          d.guestPriceDollars.trim() !== ""
+            ? Math.max(0, Math.round(Number(d.guestPriceDollars) * 100))
+            : null,
+        capacity: d.capacity.trim() !== "" ? Math.max(1, Number(d.capacity)) : null,
+      };
+    });
+}
+
+function formatGenderLabel(g?: string | null): string {
+  if (g === "female") return "Female";
+  if (g === "male") return "Male";
+  if (g === "non_binary") return "Non-Binary";
+  if (g === "prefer_not_to_say") return "Prefer not to say";
+  return "";
+}
+
 export function AdminView() {
   const [tab, setTab] = useState<
     "members" | "events" | "comms" | "tiers" | "money" | "settings"
@@ -590,6 +654,9 @@ export function AdminView() {
   const [clubRoles, setClubRoles] = useState<ClubRoleRecord[]>([]);
   const [memberTypes, setMemberTypes] = useState<MemberTypeRecord[]>([]);
   const [events, setEvents] = useState<SessionEvent[]>([]);
+  const [pastEvents, setPastEvents] = useState<SessionEvent[]>([]);
+  const [sessionsView, setSessionsView] = useState<"upcoming" | "past">("upcoming");
+  const [loadingPastEvents, setLoadingPastEvents] = useState(false);
   const [announcements, setAnnouncements] = useState<AnnouncementRecord[]>([]);
   const [expandedAnnIds, setExpandedAnnIds] = useState<Record<string, boolean>>({});
   const [transactions, setTransactions] = useState<TransactionRecord[]>([]);
@@ -653,6 +720,7 @@ export function AdminView() {
   const [editLastName, setEditLastName] = useState("");
   const [editEmail, setEditEmail] = useState("");
   const [editPhone, setEditPhone] = useState("");
+  const [editGender, setEditGender] = useState("");
   const [editRole, setEditRole] = useState<"member" | "coach" | "admin">("member");
   const [editStatus, setEditStatus] = useState<"active" | "pending" | "expired" | "canceled">("active");
   const [editMemberTypeSlug, setEditMemberTypeSlug] = useState("");
@@ -677,6 +745,8 @@ export function AdminView() {
   const [evGuestPrice, setEvGuestPrice] = useState("");
   const [evAllowMemberGuests, setEvAllowMemberGuests] = useState(false);
   const [evMaxGuests, setEvMaxGuests] = useState("");
+  const [evActivities, setEvActivities] = useState<ActivityDraft[]>([]);
+  const [evAllowMultiActivities, setEvAllowMultiActivities] = useState(false);
   const [evDesc, setEvDesc] = useState("");
   const [evWorkout, setEvWorkout] = useState("");
   const [evAllowGuests, setEvAllowGuests] = useState(false);
@@ -701,6 +771,8 @@ export function AdminView() {
   const [editEvGuestPrice, setEditEvGuestPrice] = useState("");
   const [editEvAllowMemberGuests, setEditEvAllowMemberGuests] = useState(false);
   const [editEvMaxGuests, setEditEvMaxGuests] = useState("");
+  const [editEvActivities, setEditEvActivities] = useState<ActivityDraft[]>([]);
+  const [editEvAllowMultiActivities, setEditEvAllowMultiActivities] = useState(false);
   const [editEvMembershipRequired, setEditEvMembershipRequired] = useState(true);
   const [editEvRequireWaiver, setEditEvRequireWaiver] = useState(false);
   const [editEvWaiverText, setEditEvWaiverText] = useState("");
@@ -766,6 +838,7 @@ export function AdminView() {
   const [annAudience, setAnnAudience] = useState("all_active");
   const [annListSlug, setAnnListSlug] = useState("general");
   const [annEventId, setAnnEventId] = useState("");
+  const [annEventActivityId, setAnnEventActivityId] = useState("");
   const [annMemberTypeSlug, setAnnMemberTypeSlug] = useState("");
   const [annClubRoleSlug, setAnnClubRoleSlug] = useState("");
   const [annExpiringDays, setAnnExpiringDays] = useState("30");
@@ -785,7 +858,10 @@ export function AdminView() {
   const [newCatLabel, setNewCatLabel] = useState("");
   const [newFieldKey, setNewFieldKey] = useState("");
   const [newFieldLabel, setNewFieldLabel] = useState("");
+  const [newFieldType, setNewFieldType] = useState<"text" | "select" | "tel" | "email" | "date">("text");
+  const [newFieldOptions, setNewFieldOptions] = useState("");
   const [newFieldPlaceholder, setNewFieldPlaceholder] = useState("");
+  const [newFieldRequired, setNewFieldRequired] = useState(false);
   const [newRecipLabel, setNewRecipLabel] = useState("");
   const [newRecipEmail, setNewRecipEmail] = useState("");
   const [newSlackLabel, setNewSlackLabel] = useState("");
@@ -995,12 +1071,25 @@ export function AdminView() {
     });
   };
 
+  const loadPastEvents = async () => {
+    setLoadingPastEvents(true);
+    try {
+      const data = await apiFetch<{ events: SessionEvent[] }>("/api/v1/events?onlyPast=true");
+      setPastEvents(data.events);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setLoadingPastEvents(false);
+    }
+  };
+
   const openEditMember = (m: AdminMember) => {
     setEditingMember(m);
     setEditFirstName(m.firstName);
     setEditLastName(m.lastName);
     setEditEmail(m.email);
     setEditPhone(m.phone ?? "");
+    setEditGender(m.gender ?? "");
     setEditRole(m.role);
     const statusVal = m.membershipStatus ?? "pending";
     setEditStatus(
@@ -1049,6 +1138,7 @@ export function AdminView() {
           lastName: editLastName.trim(),
           email: editEmail.trim().toLowerCase(),
           phone: editPhone.trim() || null,
+          gender: editGender || null,
           role: editRole,
           status: editStatus,
           memberTypeSlug: editMemberTypeSlug || null,
@@ -1217,6 +1307,8 @@ export function AdminView() {
             guestPriceCents: evGuestPrice.trim() !== "" ? Math.round(Number(evGuestPrice) * 100) : null,
             allowMemberGuests: evAllowMemberGuests,
             maxGuestsPerMember: evAllowMemberGuests && evMaxGuests.trim() !== "" ? Number(evMaxGuests) : null,
+            activities: serializeActivityDrafts(evActivities),
+            allowMultipleActivities: evAllowMultiActivities,
             membershipRequired: !evAllowGuests,
             requireEventWaiver: evRequireWaiver,
             ...((evAllowGuests || evRequireWaiver) && evGuestWaiverText.trim()
@@ -1242,6 +1334,8 @@ export function AdminView() {
         setEvAllowMemberGuests(false);
         setEvGuestPrice("");
         setEvMaxGuests("");
+        setEvActivities([]);
+        setEvAllowMultiActivities(false);
         setEvRequireWaiver(false);
         setEvGuestWaiverText("");
         setEvGuestWaiverFileName(null);
@@ -1277,6 +1371,20 @@ export function AdminView() {
     );
     setEditEvAllowMemberGuests(Boolean(ev.allowMemberGuests));
     setEditEvMaxGuests(ev.maxGuestsPerMember != null ? String(ev.maxGuestsPerMember) : "");
+    setEditEvActivities(
+      (ev.activities ?? []).map((a) => ({
+        id: a.id,
+        name: a.name,
+        description: a.description ?? "",
+        priceDollars: a.priceCents ? (a.priceCents / 100).toFixed(2).replace(/\.00$/, "") : "0",
+        guestPriceDollars:
+          a.guestPriceCents != null
+            ? (a.guestPriceCents / 100).toFixed(2).replace(/\.00$/, "")
+            : "",
+        capacity: a.capacity != null ? String(a.capacity) : "",
+      })),
+    );
+    setEditEvAllowMultiActivities(Boolean(ev.allowMultipleActivities));
     setEditEvMembershipRequired(Boolean(ev.membershipRequired));
     setEditEvRequireWaiver(Boolean(ev.requireEventWaiver));
     setEditEvWaiverText(ev.guestWaiverText ?? "");
@@ -1316,6 +1424,20 @@ export function AdminView() {
         : "",
     );
     setEvMaxGuests(ev.maxGuestsPerMember != null ? String(ev.maxGuestsPerMember) : "");
+    setEvActivities(
+      (ev.activities ?? []).map((a) => ({
+        id: a.id,
+        name: a.name,
+        description: a.description ?? "",
+        priceDollars: a.priceCents ? (a.priceCents / 100).toFixed(2).replace(/\.00$/, "") : "0",
+        guestPriceDollars:
+          a.guestPriceCents != null
+            ? (a.guestPriceCents / 100).toFixed(2).replace(/\.00$/, "")
+            : "",
+        capacity: a.capacity != null ? String(a.capacity) : "",
+      })),
+    );
+    setEvAllowMultiActivities(Boolean(ev.allowMultipleActivities));
     setEvRequireWaiver(Boolean(ev.requireEventWaiver));
     setEvGuestWaiverText(ev.guestWaiverText ?? "");
     setEvGuestWaiverFileName(null);
@@ -1354,6 +1476,7 @@ export function AdminView() {
     setEditingAnnId(null);
     setAnnAudience("event_attendees");
     setAnnEventId(ev.id);
+    setAnnEventActivityId("");
     setAnnSubject(`Update: ${ev.title}`);
     setAnnBody("");
     setAnnScheduledFor("");
@@ -1411,6 +1534,8 @@ export function AdminView() {
             editEvAllowMemberGuests && editEvMaxGuests.trim() !== ""
               ? Number(editEvMaxGuests)
               : null,
+          activities: serializeActivityDrafts(editEvActivities),
+          allowMultipleActivities: editEvAllowMultiActivities,
           membershipRequired: editEvMembershipRequired,
           requireEventWaiver: editEvRequireWaiver,
           guestWaiverText: editEvWaiverText.trim() || null,
@@ -1749,6 +1874,7 @@ export function AdminView() {
       if (matched) setAnnListSlug(matched.slug);
     }
     if (a.eventId) setAnnEventId(a.eventId);
+    setAnnEventActivityId(a.eventActivityId ?? "");
     if (a.memberTypeSlug) setAnnMemberTypeSlug(a.memberTypeSlug);
     if (a.clubRoleSlug) setAnnClubRoleSlug(a.clubRoleSlug);
     if (a.expiringWithinDays) setAnnExpiringDays(String(a.expiringWithinDays));
@@ -1774,6 +1900,8 @@ export function AdminView() {
       audienceType: annAudience,
       mailingListSlug: annAudience === "mailing_list" ? annListSlug : undefined,
       eventId: annAudience === "event_attendees" ? annEventId || null : null,
+      eventActivityId:
+        annAudience === "event_attendees" && annEventActivityId ? annEventActivityId : null,
       memberTypeSlug: annAudience === "member_tier" ? annMemberTypeSlug || null : null,
       clubRoleSlug: annAudience === "club_role" ? annClubRoleSlug || null : null,
       expiringWithinDays:
@@ -2283,6 +2411,18 @@ export function AdminView() {
                                 {m.email}
                                 {m.emailBounced && <span className="badge badge-red" style={{ marginLeft: 6 }}>Bounced</span>}
                                 {m.emailUnsubscribed && <span className="badge badge-amber" style={{ marginLeft: 6 }}>Unsubscribed</span>}
+                                {(m.gender || m.lastLoginAt) && (
+                                  <div className="muted" style={{ fontSize: 11, marginTop: 2 }}>
+                                    {[
+                                      m.gender ? formatGenderLabel(m.gender) : "",
+                                      m.lastLoginAt
+                                        ? `Last login ${new Date(m.lastLoginAt).toLocaleDateString()}`
+                                        : "",
+                                    ]
+                                      .filter(Boolean)
+                                      .join(" · ")}
+                                  </div>
+                                )}
                               </td>
                               <td>
                                 {isDeleted ? (
@@ -2573,6 +2713,116 @@ export function AdminView() {
                 </div>
               )}
             </div>
+            <div style={{ padding: "12px 14px", border: "1px solid #e2e8f0", borderRadius: 10, background: "#f8fafc", display: "grid", gap: 10 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <div>
+                  <strong style={{ fontSize: 14 }}>Multi-Activity Options (optional — e.g. Race vs. Volunteer)</strong>
+                  <div className="muted" style={{ fontSize: 12 }}>
+                    Add separate options with their own price and capacity, or leave empty for a standard single-sign-up event.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  style={{ padding: "5px 10px", fontSize: 12 }}
+                  onClick={() =>
+                    setEvActivities([
+                      ...evActivities,
+                      { id: "", name: "", description: "", priceDollars: "0", guestPriceDollars: "", capacity: "" },
+                    ])
+                  }
+                >
+                  + Add Activity
+                </button>
+              </div>
+              {evActivities.length > 0 && (
+                <>
+                  <label style={{ display: "inline-flex", gap: 8, alignItems: "center", fontSize: 13, cursor: "pointer" }}>
+                    <input
+                      type="checkbox"
+                      checked={evAllowMultiActivities}
+                      onChange={(e) => setEvAllowMultiActivities(e.target.checked)}
+                    />
+                    Allow a member to sign up for multiple activities (e.g., volunteer setup + race)
+                  </label>
+                  <div className="grid" style={{ gap: 8 }}>
+                    {evActivities.map((act, idx) => (
+                      <div key={idx} style={{ padding: 10, borderRadius: 8, background: "#fff", border: "1px solid #e2e8f0", display: "grid", gap: 8 }}>
+                        <div style={{ display: "grid", gap: 8, gridTemplateColumns: "2fr 1fr 1fr 1fr auto" }}>
+                          <input
+                            className="input"
+                            placeholder="Activity name (e.g. Race or Volunteer)"
+                            value={act.name}
+                            onChange={(e) => {
+                              const next = [...evActivities];
+                              next[idx] = { ...next[idx], name: e.target.value };
+                              setEvActivities(next);
+                            }}
+                          />
+                          <input
+                            className="input"
+                            type="number"
+                            min={0}
+                            step="0.01"
+                            placeholder="Member $"
+                            value={act.priceDollars}
+                            onChange={(e) => {
+                              const next = [...evActivities];
+                              next[idx] = { ...next[idx], priceDollars: e.target.value };
+                              setEvActivities(next);
+                            }}
+                          />
+                          <input
+                            className="input"
+                            type="number"
+                            min={0}
+                            step="0.01"
+                            placeholder="Guest $"
+                            value={act.guestPriceDollars}
+                            onChange={(e) => {
+                              const next = [...evActivities];
+                              next[idx] = { ...next[idx], guestPriceDollars: e.target.value };
+                              setEvActivities(next);
+                            }}
+                          />
+                          <input
+                            className="input"
+                            type="number"
+                            min={1}
+                            placeholder="Cap"
+                            value={act.capacity}
+                            onChange={(e) => {
+                              const next = [...evActivities];
+                              next[idx] = { ...next[idx], capacity: e.target.value };
+                              setEvActivities(next);
+                            }}
+                          />
+                          <button
+                            type="button"
+                            className="btn btn-outline"
+                            style={{ padding: "4px 10px", fontSize: 12, color: "#b91c1c" }}
+                            onClick={() => setEvActivities(evActivities.filter((_, i) => i !== idx))}
+                          >
+                            &times;
+                          </button>
+                        </div>
+                        <input
+                          className="input"
+                          placeholder="Optional note / shift time (e.g. 6:30 AM – 10:00 AM Aid Station)"
+                          value={act.description}
+                          onChange={(e) => {
+                            const next = [...evActivities];
+                            next[idx] = { ...next[idx], description: e.target.value };
+                            setEvActivities(next);
+                          }}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
+
             <div style={{ display: "flex", gap: 14, alignItems: "center", flexWrap: "wrap" }}>
               <button type="submit" className="btn" disabled={isBusy("event:create")}>
                 {isBusy("event:create") ? (
@@ -2610,7 +2860,40 @@ export function AdminView() {
             </div>
           </form>
 
-          <div className="card table-wrap">
+          <div className="card">
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, marginBottom: 12, flexWrap: "wrap" }}>
+              <div className="subtabs" style={{ marginBottom: 0 }}>
+                <button
+                  type="button"
+                  className={`subtab ${sessionsView === "upcoming" ? "active" : ""}`}
+                  onClick={() => setSessionsView("upcoming")}
+                >
+                  Upcoming ({events.length})
+                </button>
+                <button
+                  type="button"
+                  className={`subtab ${sessionsView === "past" ? "active" : ""}`}
+                  onClick={() => {
+                    setSessionsView("past");
+                    if (pastEvents.length === 0) void loadPastEvents();
+                  }}
+                >
+                  Past Sessions{pastEvents.length > 0 ? ` (${pastEvents.length})` : ""}
+                </button>
+              </div>
+              {sessionsView === "past" && (
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  style={{ padding: "5px 10px", fontSize: 12 }}
+                  disabled={loadingPastEvents}
+                  onClick={() => void loadPastEvents()}
+                >
+                  {loadingPastEvents ? <><BusySpinner /> Loading...</> : "Refresh Past"}
+                </button>
+              )}
+            </div>
+            <div className="table-wrap">
             <table>
               <thead>
                 <tr>
@@ -2623,9 +2906,24 @@ export function AdminView() {
                 </tr>
               </thead>
               <tbody>
-                {events.map((ev) => {
+                {sessionsView === "past" && loadingPastEvents && pastEvents.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="muted" style={{ textAlign: "center", padding: 20 }}>
+                      <BusySpinner /> Loading past sessions...
+                    </td>
+                  </tr>
+                )}
+                {sessionsView === "past" && !loadingPastEvents && pastEvents.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="muted" style={{ textAlign: "center", padding: 20 }}>
+                      No past sessions recorded yet.
+                    </td>
+                  </tr>
+                )}
+                {(sessionsView === "upcoming" ? events : pastEvents).map((ev) => {
                   const effGuestPrice = ev.effectiveGuestPriceCents ?? ev.guestPriceCents ?? ev.priceCents;
                   const showGuestPrice = (ev.allowMemberGuests || !ev.membershipRequired) && effGuestPrice !== ev.priceCents;
+                  const actList = ev.activities ?? [];
                   return (
                   <tr key={ev.id} style={ev.canceledAt ? { opacity: 0.72, background: "#fef2f2" } : undefined}>
                     <td>
@@ -2633,6 +2931,11 @@ export function AdminView() {
                         {ev.title}
                       </strong>
                       {ev.canceledAt && <span className="badge badge-red" style={{ marginLeft: 6 }}>Canceled</span>}
+                      {actList.length > 0 && (
+                        <span className="badge badge-blue" style={{ marginLeft: 6 }}>
+                          {actList.length} Activities
+                        </span>
+                      )}
                       {ev.allowMemberGuests && <span className="badge badge-blue" style={{ marginLeft: 6 }}>+1 Guests</span>}
                       {!ev.membershipRequired && <span className="badge badge-blue" style={{ marginLeft: 6 }}>Open to Guests</span>}
                       {ev.requireEventWaiver ? (
@@ -2766,6 +3069,7 @@ export function AdminView() {
                 })}
               </tbody>
             </table>
+            </div>
           </div>
         </div>
       )}
@@ -2882,16 +3186,47 @@ export function AdminView() {
                   ))}
                 </select>
               )}
-              {annAudience === "event_attendees" && (
-                <select className="select" value={annEventId} onChange={(e) => setAnnEventId(e.target.value)}>
-                  {events.length === 0 && <option value="">No upcoming events</option>}
-                  {events.map((ev) => (
-                    <option key={ev.id} value={ev.id}>
-                      {ev.title} ({new Date(ev.startsAt).toLocaleDateString()})
-                    </option>
-                  ))}
-                </select>
-              )}
+              {annAudience === "event_attendees" && (() => {
+                const allEmailEvents = [
+                  ...events,
+                  ...pastEvents.filter((pe) => !events.some((e) => e.id === pe.id)),
+                ];
+                const selectedEv = allEmailEvents.find((e) => e.id === annEventId);
+                const acts = selectedEv?.activities ?? [];
+                return (
+                  <>
+                    <select
+                      className="select"
+                      value={annEventId}
+                      onChange={(e) => {
+                        setAnnEventId(e.target.value);
+                        setAnnEventActivityId("");
+                      }}
+                    >
+                      {allEmailEvents.length === 0 && <option value="">No events</option>}
+                      {allEmailEvents.map((ev) => (
+                        <option key={ev.id} value={ev.id}>
+                          {ev.title} ({new Date(ev.startsAt).toLocaleDateString()})
+                        </option>
+                      ))}
+                    </select>
+                    {acts.length > 0 && (
+                      <select
+                        className="select"
+                        value={annEventActivityId}
+                        onChange={(e) => setAnnEventActivityId(e.target.value)}
+                      >
+                        <option value="">All Activities ({selectedEv?.confirmedCount ?? 0})</option>
+                        {acts.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            Only: {a.name}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </>
+                );
+              })()}
             </div>
 
             {emailPreviewMode === "edit" ? (
@@ -5003,10 +5338,93 @@ export function AdminView() {
           </div>
 
           <div className="card grid">
-            <h3 style={{ margin: 0 }}>Custom Member Profile Fields</h3>
+            <div>
+              <h3 style={{ margin: 0 }}>Custom Member Profile Fields</h3>
+              <div className="muted" style={{ fontSize: 13, marginTop: 2 }}>
+                First Name, Last Name, Email, Phone, and Gender are built-in. Add any extra text or dropdown fields your club wants collected on Join &amp; Member Profile (up to 30).
+              </div>
+            </div>
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+              <span className="muted" style={{ fontSize: 12, fontWeight: 600 }}>Quick-add presets:</span>
+              {[
+                {
+                  label: "+ Mailing Address",
+                  key: "preset:address",
+                  fields: [
+                    { key: "address1", label: "Street Address", type: "text" as const, placeholder: "123 Main St" },
+                    { key: "address2", label: "Apt / Suite", type: "text" as const, placeholder: "Optional" },
+                    { key: "city", label: "City", type: "text" as const },
+                    { key: "state", label: "State / Province", type: "text" as const },
+                    { key: "zip", label: "Postal / ZIP Code", type: "text" as const },
+                    { key: "country", label: "Country", type: "text" as const, placeholder: "United States" },
+                  ],
+                },
+                {
+                  label: "+ Structured Emergency Contact",
+                  key: "preset:emergency",
+                  fields: [
+                    { key: "emergencyContactName", label: "Emergency Contact Name", type: "text" as const },
+                    { key: "emergencyContactRelationship", label: "Emergency Contact Relationship", type: "text" as const, placeholder: "Spouse, Parent, Friend..." },
+                    { key: "emergencyContactPhone", label: "Emergency Contact Phone", type: "tel" as const },
+                    { key: "emergencyContactEmail", label: "Emergency Contact Email", type: "email" as const },
+                  ],
+                },
+                {
+                  label: "+ Nickname",
+                  key: "preset:nickname",
+                  fields: [{ key: "nickname", label: "Preferred Name / Nickname", type: "text" as const, placeholder: "Optional" }],
+                },
+                {
+                  label: "+ Shirt / Kit Size",
+                  key: "preset:shirtsize",
+                  fields: [
+                    {
+                      key: "kitSize",
+                      label: "Shirt / Kit Size",
+                      type: "select" as const,
+                      options: ["XS", "S", "M", "L", "XL", "XXL"],
+                    },
+                  ],
+                },
+              ].map((preset) => (
+                <button
+                  key={preset.key}
+                  type="button"
+                  className="btn btn-outline"
+                  style={{ padding: "4px 10px", fontSize: 12 }}
+                  disabled={isBusy(`settings:${preset.key}`)}
+                  onClick={() => {
+                    const existingKeys = new Set(settings.customProfileFields.map((x) => x.key));
+                    const toAdd = preset.fields.filter((pf) => !existingKeys.has(pf.key));
+                    if (toAdd.length === 0) {
+                      setStatusMsg("All fields in that preset are already added.");
+                      return;
+                    }
+                    void saveSettingsPatch(
+                      { customProfileFields: [...settings.customProfileFields, ...toAdd].slice(0, 30) },
+                      `Added ${toAdd.length} field(s).`,
+                      `settings:${preset.key}`,
+                    );
+                  }}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
             {settings.customProfileFields.map((f) => (
-              <div key={f.key} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, padding: "8px 0", borderBottom: "1px solid #f1f5f9" }}>
-                <div><strong>{f.label}</strong> <code className="muted">({f.key})</code></div>
+              <div key={f.key} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, padding: "8px 0", borderBottom: "1px solid #f1f5f9", flexWrap: "wrap" }}>
+                <div>
+                  <strong>{f.label}</strong> <code className="muted">({f.key})</code>
+                  {f.type && f.type !== "text" && (
+                    <span className="badge badge-slate" style={{ marginLeft: 6 }}>{f.type}</span>
+                  )}
+                  {f.required && (
+                    <span className="badge badge-amber" style={{ marginLeft: 6 }}>Required</span>
+                  )}
+                  {f.type === "select" && f.options && f.options.length > 0 && (
+                    <div className="muted" style={{ fontSize: 12 }}>Options: {f.options.join(", ")}</div>
+                  )}
+                </div>
                 <button
                   type="button"
                   className="btn btn-outline"
@@ -5024,10 +5442,36 @@ export function AdminView() {
                 </button>
               </div>
             ))}
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-              <input className="input" style={{ maxWidth: 150 }} placeholder="key (e.g. shirtSize)" value={newFieldKey} onChange={(e) => setNewFieldKey(e.target.value)} />
-              <input className="input" style={{ maxWidth: 180 }} placeholder="Label (e.g. Shirt Size)" value={newFieldLabel} onChange={(e) => setNewFieldLabel(e.target.value)} />
-              <input className="input" style={{ maxWidth: 180 }} placeholder="Placeholder" value={newFieldPlaceholder} onChange={(e) => setNewFieldPlaceholder(e.target.value)} />
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+              <input className="input" style={{ maxWidth: 140 }} placeholder="key (e.g. shirtSize)" value={newFieldKey} onChange={(e) => setNewFieldKey(e.target.value)} />
+              <input className="input" style={{ maxWidth: 165 }} placeholder="Label (e.g. Shirt Size)" value={newFieldLabel} onChange={(e) => setNewFieldLabel(e.target.value)} />
+              <select
+                className="select"
+                style={{ width: "auto" }}
+                value={newFieldType}
+                onChange={(e) => setNewFieldType(e.target.value as "text" | "select" | "tel" | "email" | "date")}
+              >
+                <option value="text">Text</option>
+                <option value="select">Dropdown</option>
+                <option value="tel">Phone</option>
+                <option value="email">Email</option>
+                <option value="date">Date</option>
+              </select>
+              {newFieldType === "select" ? (
+                <input
+                  className="input"
+                  style={{ maxWidth: 220 }}
+                  placeholder="Options (comma-separated: S, M, L, XL)"
+                  value={newFieldOptions}
+                  onChange={(e) => setNewFieldOptions(e.target.value)}
+                />
+              ) : (
+                <input className="input" style={{ maxWidth: 165 }} placeholder="Placeholder" value={newFieldPlaceholder} onChange={(e) => setNewFieldPlaceholder(e.target.value)} />
+              )}
+              <label style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 13, cursor: "pointer" }}>
+                <input type="checkbox" checked={newFieldRequired} onChange={(e) => setNewFieldRequired(e.target.checked)} />
+                Required
+              </label>
               <button
                 type="button"
                 className="btn btn-outline"
@@ -5036,11 +5480,27 @@ export function AdminView() {
                   const key = newFieldKey.trim();
                   const label = newFieldLabel.trim();
                   if (!key || !label) return;
+                  const parsedOptions =
+                    newFieldType === "select"
+                      ? newFieldOptions
+                          .split(",")
+                          .map((o) => o.trim())
+                          .filter(Boolean)
+                      : undefined;
                   void saveSettingsPatch(
                     {
                       customProfileFields: [
                         ...settings.customProfileFields,
-                        { key, label, ...(newFieldPlaceholder.trim() ? { placeholder: newFieldPlaceholder.trim() } : {}) },
+                        {
+                          key,
+                          label,
+                          type: newFieldType,
+                          ...(parsedOptions && parsedOptions.length > 0 ? { options: parsedOptions } : {}),
+                          ...(newFieldType !== "select" && newFieldPlaceholder.trim()
+                            ? { placeholder: newFieldPlaceholder.trim() }
+                            : {}),
+                          ...(newFieldRequired ? { required: true } : {}),
+                        },
                       ],
                     },
                     "Profile field added.",
@@ -5048,7 +5508,10 @@ export function AdminView() {
                   );
                   setNewFieldKey("");
                   setNewFieldLabel("");
+                  setNewFieldType("text");
+                  setNewFieldOptions("");
                   setNewFieldPlaceholder("");
+                  setNewFieldRequired(false);
                 }}
               >
                 {isBusy("settings:field:add") ? (<><BusySpinner /> Adding...</>) : "Add Field"}
@@ -5462,6 +5925,31 @@ export function AdminView() {
 
               <div style={{ display: "grid", gap: 10, gridTemplateColumns: "1fr 1fr" }}>
                 <div>
+                  <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Gender</label>
+                  <select
+                    className="select"
+                    value={editGender}
+                    onChange={(e) => setEditGender(e.target.value)}
+                  >
+                    <option value="">Not specified</option>
+                    <option value="female">Female</option>
+                    <option value="male">Male</option>
+                    <option value="non_binary">Non-Binary</option>
+                    <option value="prefer_not_to_say">Prefer not to say</option>
+                  </select>
+                </div>
+                <div>
+                  <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Last Sign-In</label>
+                  <div className="muted" style={{ fontSize: 13, padding: "9px 10px", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: 8 }}>
+                    {editingMember.lastLoginAt
+                      ? new Date(editingMember.lastLoginAt).toLocaleString()
+                      : "Never signed in"}
+                  </div>
+                </div>
+              </div>
+
+              <div style={{ display: "grid", gap: 10, gridTemplateColumns: "1fr 1fr" }}>
+                <div>
                   <label style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>Access Level</label>
                   <select
                     className="select"
@@ -5569,14 +6057,30 @@ export function AdminView() {
                           <label style={{ fontSize: 12, color: "var(--muted)", display: "block", marginBottom: 2 }}>
                             {def?.label ?? key}
                           </label>
-                          <input
-                            className="input"
-                            placeholder={def?.placeholder ?? ""}
-                            value={val}
-                            onChange={(e) =>
-                              setEditCustomFields({ ...editCustomFields, [key]: e.target.value })
-                            }
-                          />
+                          {def?.type === "select" && def.options && def.options.length > 0 ? (
+                            <select
+                              className="select"
+                              value={val}
+                              onChange={(e) =>
+                                setEditCustomFields({ ...editCustomFields, [key]: e.target.value })
+                              }
+                            >
+                              <option value="">Select...</option>
+                              {def.options.map((opt) => (
+                                <option key={opt} value={opt}>{opt}</option>
+                              ))}
+                            </select>
+                          ) : (
+                            <input
+                              className="input"
+                              type={def?.type === "tel" || def?.type === "email" || def?.type === "date" ? def.type : "text"}
+                              placeholder={def?.placeholder ?? ""}
+                              value={val}
+                              onChange={(e) =>
+                                setEditCustomFields({ ...editCustomFields, [key]: e.target.value })
+                              }
+                            />
+                          )}
                         </div>
                       );
                     })}
@@ -5884,6 +6388,111 @@ export function AdminView() {
                       onChange={(e) => setEditEvWaiverText(e.target.value)}
                     />
                   </div>
+                )}
+              </div>
+
+              <div style={{ padding: "12px 14px", border: "1px solid #e2e8f0", borderRadius: 10, background: "#f8fafc", display: "grid", gap: 10 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <strong style={{ fontSize: 13 }}>Multi-Activity Options (e.g. Race vs. Volunteer)</strong>
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    style={{ padding: "4px 10px", fontSize: 12 }}
+                    onClick={() =>
+                      setEditEvActivities([
+                        ...editEvActivities,
+                        { id: "", name: "", description: "", priceDollars: "0", guestPriceDollars: "", capacity: "" },
+                      ])
+                    }
+                  >
+                    + Add Activity
+                  </button>
+                </div>
+                {editEvActivities.length > 0 && (
+                  <>
+                    <label style={{ display: "inline-flex", gap: 8, alignItems: "center", fontSize: 12, cursor: "pointer" }}>
+                      <input
+                        type="checkbox"
+                        checked={editEvAllowMultiActivities}
+                        onChange={(e) => setEditEvAllowMultiActivities(e.target.checked)}
+                      />
+                      Allow signing up for multiple activities
+                    </label>
+                    <div className="grid" style={{ gap: 8 }}>
+                      {editEvActivities.map((act, idx) => (
+                        <div key={idx} style={{ padding: 8, borderRadius: 8, background: "#fff", border: "1px solid #e2e8f0", display: "grid", gap: 6 }}>
+                          <div style={{ display: "grid", gap: 6, gridTemplateColumns: "2fr 1fr 1fr 1fr auto" }}>
+                            <input
+                              className="input"
+                              placeholder="Activity name"
+                              value={act.name}
+                              onChange={(e) => {
+                                const next = [...editEvActivities];
+                                next[idx] = { ...next[idx], name: e.target.value };
+                                setEditEvActivities(next);
+                              }}
+                            />
+                            <input
+                              className="input"
+                              type="number"
+                              min={0}
+                              step="0.01"
+                              placeholder="Member $"
+                              value={act.priceDollars}
+                              onChange={(e) => {
+                                const next = [...editEvActivities];
+                                next[idx] = { ...next[idx], priceDollars: e.target.value };
+                                setEditEvActivities(next);
+                              }}
+                            />
+                            <input
+                              className="input"
+                              type="number"
+                              min={0}
+                              step="0.01"
+                              placeholder="Guest $"
+                              value={act.guestPriceDollars}
+                              onChange={(e) => {
+                                const next = [...editEvActivities];
+                                next[idx] = { ...next[idx], guestPriceDollars: e.target.value };
+                                setEditEvActivities(next);
+                              }}
+                            />
+                            <input
+                              className="input"
+                              type="number"
+                              min={1}
+                              placeholder="Cap"
+                              value={act.capacity}
+                              onChange={(e) => {
+                                const next = [...editEvActivities];
+                                next[idx] = { ...next[idx], capacity: e.target.value };
+                                setEditEvActivities(next);
+                              }}
+                            />
+                            <button
+                              type="button"
+                              className="btn btn-outline"
+                              style={{ padding: "3px 8px", fontSize: 12, color: "#b91c1c" }}
+                              onClick={() => setEditEvActivities(editEvActivities.filter((_, i) => i !== idx))}
+                            >
+                              &times;
+                            </button>
+                          </div>
+                          <input
+                            className="input"
+                            placeholder="Optional note / shift time"
+                            value={act.description}
+                            onChange={(e) => {
+                              const next = [...editEvActivities];
+                              next[idx] = { ...next[idx], description: e.target.value };
+                              setEditEvActivities(next);
+                            }}
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  </>
                 )}
               </div>
 

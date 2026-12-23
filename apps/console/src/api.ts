@@ -24,6 +24,19 @@ export interface AuthUser {
   membershipStatus: string;
 }
 
+export interface EventActivityItem {
+  id: string;
+  name: string;
+  description?: string;
+  priceCents: number;
+  guestPriceCents?: number | null;
+  effectiveGuestPriceCents?: number;
+  capacity?: number | null;
+  confirmedCount?: number | null;
+  waitlistedCount?: number | null;
+  spotsRemaining?: number | null;
+}
+
 export interface SessionEvent {
   id: string;
   title: string;
@@ -39,6 +52,8 @@ export interface SessionEvent {
   effectiveGuestPriceCents?: number;
   allowMemberGuests?: boolean;
   maxGuestsPerMember?: number | null;
+  activities?: EventActivityItem[];
+  allowMultipleActivities?: boolean;
   membershipRequired: boolean;
   requireEventWaiver?: boolean;
   guestsAllowed?: boolean;
@@ -69,6 +84,8 @@ export interface RosterItem {
   name: string;
   email: string | null;
   isGuest: boolean;
+  activityId?: string | null;
+  activityName?: string | null;
   membershipStatus: string;
   hasWaiver: boolean;
   status: string;

@@ -10,6 +10,15 @@ const nowMs = (col: string) =>
     .notNull()
     .$defaultFn(() => new Date());
 
+export interface EventActivityRow {
+  id: string;
+  name: string;
+  description?: string;
+  priceCents: number;
+  guestPriceCents?: number | null;
+  capacity?: number | null;
+}
+
 export const memberTypes = sqliteTable("member_types", {
   id: uuidPk(),
   slug: text("slug").notNull().unique(),
@@ -33,6 +42,7 @@ export const users = sqliteTable(
     firstName: text("first_name").notNull(),
     lastName: text("last_name").notNull(),
     phone: text("phone"),
+    gender: text("gender"), // female | male | non_binary | prefer_not_to_say
     role: text("role").notNull().default("member"), // member | coach | admin
     directoryOptIn: integer("directory_opt_in", { mode: "boolean" }).notNull().default(true),
     emailBounced: integer("email_bounced", { mode: "boolean" }).notNull().default(false),
@@ -45,6 +55,7 @@ export const users = sqliteTable(
       .$defaultFn(() => ({})),
     stripeCustomerId: text("stripe_customer_id"),
     calendarToken: text("calendar_token").unique(),
+    lastLoginAt: integer("last_login_at", { mode: "timestamp_ms" }),
     deletedAt: integer("deleted_at", { mode: "timestamp_ms" }),
     createdAt: nowMs("created_at"),
     updatedAt: nowMs("updated_at"),
@@ -146,6 +157,13 @@ export const events = sqliteTable(
     guestPriceCents: integer("guest_price_cents"),
     allowMemberGuests: integer("allow_member_guests", { mode: "boolean" }).notNull().default(false),
     maxGuestsPerMember: integer("max_guests_per_member"),
+    activities: text("activities", { mode: "json" })
+      .$type<EventActivityRow[]>()
+      .notNull()
+      .$defaultFn(() => []),
+    allowMultipleActivities: integer("allow_multiple_activities", { mode: "boolean" })
+      .notNull()
+      .default(false),
     membershipRequired: integer("membership_required", { mode: "boolean" }).notNull().default(true),
     requireEventWaiver: integer("require_event_waiver", { mode: "boolean" }).notNull().default(false),
     guestWaiverText: text("guest_waiver_text"),
@@ -176,6 +194,8 @@ export const eventRegistrations = sqliteTable(
     invitedByUserId: text("invited_by_user_id").references(() => users.id, { onDelete: "set null" }),
     guestName: text("guest_name"),
     guestEmail: text("guest_email"),
+    activityId: text("activity_id"),
+    activityName: text("activity_name"),
     status: text("status").notNull().default("confirmed"), // confirmed | waitlisted | pending_payment | canceled
     checkedInAt: integer("checked_in_at", { mode: "timestamp_ms" }),
     checkedInBy: text("checked_in_by").references(() => users.id, { onDelete: "set null" }),
@@ -237,6 +257,7 @@ export const announcements = sqliteTable(
       onDelete: "set null",
     }),
     eventId: text("event_id").references(() => events.id, { onDelete: "set null" }),
+    eventActivityId: text("event_activity_id"),
     memberTypeSlug: text("member_type_slug"),
     clubRoleSlug: text("club_role_slug"),
     expiringWithinDays: integer("expiring_within_days"),
