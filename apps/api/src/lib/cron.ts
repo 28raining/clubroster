@@ -14,6 +14,8 @@ import type { SlackSender } from "./slack.js";
 import { dispatchAnnouncement } from "../modules/comms/routes.js";
 import { postEventToSlackChannels } from "../modules/events/routes.js";
 import { expireStaleWaitlistOffers } from "./waitlist.js";
+import { buildBackupStorageKey, createAndStoreBackup } from "./backup.js";
+import type { BackupStorage } from "./backup-storage.js";
 
 export interface ScheduledAutomationsResult {
   slackPosted: number;
@@ -21,6 +23,8 @@ export interface ScheduledAutomationsResult {
   renewalRemindersSent: number;
   waitlistOffersExpired: number;
   waitlistOffersSent: number;
+  backupCreated: boolean;
+  backupsPruned: number;
   errors: string[];
 }
 
@@ -29,6 +33,8 @@ export async function runScheduledAutomations(deps: {
   config: AppConfig;
   emailSender: EmailSender;
   slackSender: SlackSender;
+  backupStorage?: BackupStorage;
+  appVersion?: string;
   now?: Date;
 }): Promise<ScheduledAutomationsResult> {
   const { db, config, emailSender, slackSender } = deps;
@@ -39,6 +45,8 @@ export async function runScheduledAutomations(deps: {
   let renewalRemindersSent = 0;
   let waitlistOffersExpired = 0;
   let waitlistOffersSent = 0;
+  let backupCreated = false;
+  let backupsPruned = 0;
   const errors: string[] = [];
 
   // 1. Automated Event Slack Auto-Posting (X hours before start)
@@ -249,12 +257,36 @@ export async function runScheduledAutomations(deps: {
     errors.push(`Waitlist offer expiration failed: ${(err as Error).message}`);
   }
 
+  // 5. Daily automated portable backup (once per UTC day when R2 / S3 / local storage is configured)
+  if (deps.backupStorage?.configured) {
+    try {
+      const todayKey = buildBackupStorageKey("daily", now);
+      const existingToday = await deps.backupStorage.get(todayKey);
+      if (!existingToday) {
+        const res = await createAndStoreBackup({
+          db,
+          config,
+          appVersion: deps.appVersion ?? "0.4.0",
+          storage: deps.backupStorage,
+          kind: "daily",
+          now,
+        });
+        backupCreated = true;
+        backupsPruned = res.pruned;
+      }
+    } catch (err) {
+      errors.push(`Daily backup failed: ${(err as Error).message}`);
+    }
+  }
+
   return {
     slackPosted,
     announcementsSent,
     renewalRemindersSent,
     waitlistOffersExpired,
     waitlistOffersSent,
+    backupCreated,
+    backupsPruned,
     errors,
   };
 }

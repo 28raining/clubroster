@@ -4587,4 +4587,235 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
       await inject({ method: "DELETE", url: `/api/v1/events/${eid}`, headers: { cookie: admin.cookie }, payload: {} });
     }
   });
+
+  it("supports portable backups, date inspect/download, safe restore with auto pre-restore undo, MCP tools, cron backups, and GitHub Actions OIDC", async () => {
+    const admin = await signInAs("admin@thedemoclub.org", true);
+
+    // 1. Create a manual backup snapshot in storage
+    const createRes = await inject({
+      method: "POST",
+      url: "/api/v1/admin/backups",
+      headers: { cookie: admin.cookie },
+      payload: { kind: "manual" },
+    });
+    expect(createRes.statusCode).toBe(201);
+    const snap1Key = createRes.json().backup.key as string;
+    expect(snap1Key).toMatch(/^manual\/clubroster-manual-.*\.json\.gz$/);
+    const initialMemberCount = createRes.json().counts.users as number;
+    expect(initialMemberCount).toBeGreaterThan(0);
+
+    // 2. List & inspect stored backups + download decompressed JSON to check before restoring
+    const listRes = await inject({
+      method: "GET",
+      url: "/api/v1/admin/backups",
+      headers: { cookie: admin.cookie },
+    });
+    expect(listRes.statusCode).toBe(200);
+    expect(listRes.json().configured).toBe(true);
+    expect(listRes.json().backups.some((b: { key: string }) => b.key === snap1Key)).toBe(true);
+
+    const inspectRes = await inject({
+      method: "GET",
+      url: `/api/v1/admin/backups/inspect?key=${encodeURIComponent(snap1Key)}`,
+      headers: { cookie: admin.cookie },
+    });
+    expect(inspectRes.statusCode).toBe(200);
+    expect(inspectRes.json().counts.users).toBe(initialMemberCount);
+
+    const downloadJsonRes = await inject({
+      method: "GET",
+      url: `/api/v1/admin/backups/download?key=${encodeURIComponent(snap1Key)}&format=json`,
+      headers: { cookie: admin.cookie },
+    });
+    expect(downloadJsonRes.statusCode).toBe(200);
+    const downloadedPayload = downloadJsonRes.json();
+    expect(downloadedPayload.format).toBe("clubroster-backup");
+    expect(downloadedPayload.version).toBe(1);
+    expect(downloadedPayload.tables.users.length).toBe(initialMemberCount);
+
+    // 3. Mutate the database: add a brand-new member after snap1 was taken
+    const addMemberRes = await inject({
+      method: "POST",
+      url: "/api/v1/admin/members",
+      headers: { cookie: admin.cookie },
+      payload: {
+        email: "post.backup.athlete@example.com",
+        firstName: "PostBackup",
+        lastName: "Athlete",
+        status: "active",
+      },
+    });
+    expect(addMemberRes.statusCode).toBe(201);
+
+    // 4. Restore without confirm=true is rejected
+    const rejectNoConfirm = await inject({
+      method: "POST",
+      url: "/api/v1/admin/restore",
+      headers: { cookie: admin.cookie },
+      payload: { key: snap1Key, confirm: false },
+    });
+    expect(rejectNoConfirm.statusCode).toBe(400);
+
+    // 5. Restore snap1 -> automatically saves pre-restore snapshot, rolls back PostBackup Athlete, and preserves admin session!
+    const restoreRes = await inject({
+      method: "POST",
+      url: "/api/v1/admin/restore",
+      headers: { cookie: admin.cookie },
+      payload: { key: snap1Key, confirm: true },
+    });
+    expect(restoreRes.statusCode).toBe(200);
+    const preRestoreKey = restoreRes.json().preRestoreBackupKey as string;
+    expect(preRestoreKey).toMatch(/^pre-restore\/clubroster-pre-restore-.*\.json\.gz$/);
+
+    // Admin cookie session is still valid after restore!
+    const meAfterRestore = await inject({
+      method: "GET",
+      url: "/api/v1/auth/me",
+      headers: { cookie: admin.cookie },
+    });
+    expect(meAfterRestore.statusCode).toBe(200);
+    expect(meAfterRestore.json().authenticated).toBe(true);
+
+    // PostBackup Athlete is gone after restoring snap1
+    const membersAfterRestore = await inject({
+      method: "GET",
+      url: "/api/v1/admin/members",
+      headers: { cookie: admin.cookie },
+    });
+    expect(
+      (membersAfterRestore.json().members as Array<{ email: string }>).some(
+        (m) => m.email === "post.backup.athlete@example.com",
+      ),
+    ).toBe(false);
+
+    // 6. Restore the auto-saved pre-restore snapshot via MCP restore_backup -> brings PostBackup Athlete right back!
+    const mcpList = await inject({
+      method: "POST",
+      url: "/mcp",
+      headers: { authorization: `Bearer ${admin.bearerToken}` },
+      payload: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "list_backups", arguments: {} } },
+    });
+    expect(mcpList.statusCode).toBe(200);
+    expect(mcpList.json().result.structuredContent.backups.some((b: { key: string }) => b.key === preRestoreKey)).toBe(true);
+
+    const mcpRestore = await inject({
+      method: "POST",
+      url: "/mcp",
+      headers: { authorization: `Bearer ${admin.bearerToken}` },
+      payload: {
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name: "restore_backup", arguments: { key: preRestoreKey, confirm: true } },
+      },
+    });
+    expect(mcpRestore.statusCode).toBe(200);
+    expect(mcpRestore.json().result.isError).toBeUndefined();
+
+    const membersAfterUndo = await inject({
+      method: "GET",
+      url: "/api/v1/admin/members",
+      headers: { cookie: admin.cookie },
+    });
+    expect(
+      (membersAfterUndo.json().members as Array<{ email: string }>).some(
+        (m) => m.email === "post.backup.athlete@example.com",
+      ),
+    ).toBe(true);
+
+    // Restore snap1 once more to leave test DB clean without PostBackup Athlete
+    await inject({
+      method: "POST",
+      url: "/api/v1/admin/restore",
+      headers: { cookie: admin.cookie },
+      payload: { key: snap1Key, confirm: true },
+    });
+
+    // 7. Cron creates daily backup once per day and skips duplicate same-day run
+    const todayDailyKey = `daily/clubroster-${new Date().toISOString().slice(0, 10)}.json.gz`;
+    await built.backupStorage.delete(todayDailyKey);
+    const cron1 = await inject({
+      method: "POST",
+      url: "/api/v1/admin/cron/run",
+      headers: { cookie: admin.cookie },
+    });
+    expect(cron1.statusCode).toBe(200);
+    expect(cron1.json().backupCreated).toBe(true);
+
+    const cron2 = await inject({
+      method: "POST",
+      url: "/api/v1/admin/cron/run",
+      headers: { cookie: admin.cookie },
+    });
+    expect(cron2.statusCode).toBe(200);
+    expect(cron2.json().backupCreated).toBe(false);
+
+    // 8. GitHub Actions OIDC RS256 verification (zero-secret backup fetch)
+    const keyPair = await crypto.subtle.generateKey(
+      {
+        name: "RSASSA-PKCS1-v1_5",
+        modulusLength: 2048,
+        publicExponent: new Uint8Array([1, 0, 1]),
+        hash: "SHA-256",
+      },
+      true,
+      ["sign", "verify"],
+    );
+    const pubJwk = (await crypto.subtle.exportKey("jwk", keyPair.publicKey)) as {
+      kty: string;
+      n: string;
+      e: string;
+    };
+    const kid = "gh-test-kid-1";
+    const signOidcJwt = async (claims: Record<string, unknown>) => {
+      const h = bytesToBase64Url(new TextEncoder().encode(JSON.stringify({ alg: "RS256", kid })));
+      const p = bytesToBase64Url(new TextEncoder().encode(JSON.stringify(claims)));
+      const sigBuf = await crypto.subtle.sign(
+        "RSASSA-PKCS1-v1_5",
+        keyPair.privateKey,
+        new TextEncoder().encode(`${h}.${p}`),
+      );
+      return `${h}.${p}.${bytesToBase64Url(new Uint8Array(sigBuf))}`;
+    };
+
+    const oidcConfig = loadConfig({
+      ...testConfig,
+      APP_URL: "https://svtriclub.org",
+      GITHUB_BACKUP_REPO: "svtc/svtc-website",
+    });
+    const oidcBuilt = createClubRosterApp({
+      db: testDb,
+      config: oidcConfig,
+      githubOidcJwks: [{ ...pubJwk, kid, alg: "RS256" }],
+    });
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const validOidcJwt = await signOidcJwt({
+      iss: "https://token.actions.githubusercontent.com",
+      aud: "https://svtriclub.org",
+      exp: nowSec + 300,
+      nbf: nowSec - 10,
+      repository: "svtc/svtc-website",
+      ref: "refs/heads/main",
+    });
+    const validOidcRes = await oidcBuilt.app.request("/api/v1/admin/backup?format=json", {
+      headers: { Authorization: `Bearer ${validOidcJwt}` },
+    });
+    expect(validOidcRes.status).toBe(200);
+    const oidcJson = (await validOidcRes.json()) as { format: string; version: number };
+    expect(oidcJson.format).toBe("clubroster-backup");
+    expect(oidcJson.version).toBe(1);
+
+    const wrongRepoJwt = await signOidcJwt({
+      iss: "https://token.actions.githubusercontent.com",
+      aud: "https://svtriclub.org",
+      exp: nowSec + 300,
+      repository: "attacker/evil-repo",
+      ref: "refs/heads/main",
+    });
+    const wrongRepoRes = await oidcBuilt.app.request("/api/v1/admin/backup?format=json", {
+      headers: { Authorization: `Bearer ${wrongRepoJwt}` },
+    });
+    expect(wrongRepoRes.status).toBe(401);
+  });
 });

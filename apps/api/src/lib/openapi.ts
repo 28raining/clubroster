@@ -1557,6 +1557,71 @@ export function buildOpenApiSpec(config: AppConfig, version = "0.4.0") {
           responses: { "200": jsonResponse("Bounce recorded") },
         },
       },
+      "/api/v1/admin/backups": {
+        get: {
+          tags: ["admin"],
+          summary: "List stored portable club backups (daily, manual, and pre-restore snapshots) and storage status (admin)",
+          security: AUTH_SECURITY,
+          responses: { "200": jsonResponse("Backups list"), ...standardErrorResponses() },
+        },
+        post: {
+          tags: ["admin"],
+          summary: "Create and store a portable compressed JSON backup snapshot now (admin or GitHub Actions OIDC)",
+          security: AUTH_SECURITY,
+          requestBody: jsonBody({ type: "object", properties: { kind: { type: "string", enum: ["manual", "daily"] } } }, false),
+          responses: { "201": jsonResponse("Backup created"), ...standardErrorResponses(true) },
+        },
+      },
+      "/api/v1/admin/backup": {
+        get: {
+          tags: ["admin"],
+          summary: "Download a live portable JSON (or .json.gz) snapshot of the full club database (admin or GitHub Actions OIDC)",
+          security: AUTH_SECURITY,
+          parameters: [queryParam("format", "Output format", { type: "string", enum: ["json", "gz"], default: "json" })],
+          responses: { "200": { description: "Portable backup snapshot (.json or .json.gz)" }, ...standardErrorResponses() },
+        },
+      },
+      "/api/v1/admin/backups/inspect": {
+        get: {
+          tags: ["admin"],
+          summary: "Inspect a stored backup's creation timestamp and record counts before restoring (admin)",
+          security: AUTH_SECURITY,
+          parameters: [queryParam("key", "Stored backup key from GET /api/v1/admin/backups", { type: "string" })],
+          responses: { "200": jsonResponse("Backup summary"), ...standardErrorResponses() },
+        },
+      },
+      "/api/v1/admin/backups/download": {
+        get: {
+          tags: ["admin"],
+          summary: "Download a specific stored backup by key (.json or .json.gz) to inspect before restoring (admin)",
+          security: AUTH_SECURITY,
+          parameters: [
+            queryParam("key", "Stored backup key from GET /api/v1/admin/backups", { type: "string" }),
+            queryParam("format", "Pass 'json' to decompress .json.gz for inspection", { type: "string", enum: ["json", "gz"] }),
+          ],
+          responses: { "200": { description: "Backup file download" }, ...standardErrorResponses() },
+        },
+      },
+      "/api/v1/admin/restore": {
+        post: {
+          tags: ["admin"],
+          summary: "Restore club database from a stored backup key or uploaded JSON payload (always saves a pre-restore snapshot first; requires confirm: true) (admin)",
+          security: AUTH_SECURITY,
+          requestBody: jsonBody(
+            {
+              type: "object",
+              properties: {
+                key: { type: "string", description: "Stored backup key to restore" },
+                backup: { type: "object", description: "Uploaded ClubRosterBackupV1 JSON payload" },
+                confirm: { type: "boolean", description: "Must be true to execute restore" },
+              },
+              required: ["confirm"],
+            },
+            true,
+          ),
+          responses: { "200": jsonResponse("Restored with preRestoreBackupKey"), ...standardErrorResponses(true) },
+        },
+      },
     },
   };
 }

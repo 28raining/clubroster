@@ -11,6 +11,7 @@ import { ensureDemoSeeded, resetDemoClubOnDb } from "./seed.js";
 import { CLUBROSTER_VERSION, createClubRosterApp } from "./app.js";
 import { createEmailSender, type CloudflareSendEmailBinding } from "./lib/email.js";
 import { createSlackSender } from "./lib/slack.js";
+import { createBackupStorage, type R2BucketLike } from "./lib/backup-storage.js";
 import { runScheduledAutomations } from "./lib/cron.js";
 import { handleInboundEmail } from "./lib/inbound-email.js";
 import { buildLlmsTxt } from "./lib/llms.js";
@@ -24,6 +25,7 @@ export interface WorkerEnv {
   DB: D1Database;
   ASSETS?: AssetsBinding;
   SEND_EMAIL?: CloudflareSendEmailBinding;
+  BACKUPS_BUCKET?: R2BucketLike;
   [key: string]: unknown;
 }
 
@@ -166,6 +168,7 @@ export default {
         db,
         config,
         cfEmailBinding: env.SEND_EMAIL,
+        r2BackupBucket: env.BACKUPS_BUCKET,
       });
       return app.fetch(request);
     }
@@ -185,6 +188,7 @@ export default {
       db,
       config,
       cfEmailBinding: env.SEND_EMAIL,
+      r2BackupBucket: env.BACKUPS_BUCKET,
     });
     return app.fetch(request);
   },
@@ -204,7 +208,17 @@ export default {
           cfEmailBinding: env.SEND_EMAIL,
         });
         const slackSender = createSlackSender();
-        await runScheduledAutomations({ db, config, emailSender, slackSender });
+        const backupStorage = createBackupStorage(config, {
+          r2Bucket: env.BACKUPS_BUCKET,
+        });
+        await runScheduledAutomations({
+          db,
+          config,
+          emailSender,
+          slackSender,
+          backupStorage,
+          appVersion: CLUBROSTER_VERSION,
+        });
       })(),
     );
   },

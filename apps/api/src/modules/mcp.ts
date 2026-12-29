@@ -170,6 +170,58 @@ function buildMcpTools(): McpToolDef[] {
         properties: {},
       },
     },
+    {
+      name: "list_backups",
+      description:
+        "List stored club database backups (daily, manual, and pre-restore snapshots) with dates, keys, sizes, and storage provider status (admin only).",
+      inputSchema: {
+        type: "object",
+        properties: {},
+      },
+    },
+    {
+      name: "create_backup",
+      description:
+        "Create and store a portable compressed JSON backup snapshot of the entire club database right now (admin only).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          kind: {
+            type: "string",
+            enum: ["manual", "daily"],
+            description: "Backup kind (defaults to 'manual')",
+          },
+        },
+      },
+    },
+    {
+      name: "inspect_backup",
+      description:
+        "Inspect a stored backup's creation timestamp, club metadata, and record counts (members, events, transactions, etc.) before restoring (admin only).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          key: { type: "string", description: "Backup key returned by list_backups" },
+        },
+        required: ["key"],
+      },
+    },
+    {
+      name: "restore_backup",
+      description:
+        "Restore the club database from a stored backup key (from list_backups). Always automatically saves a pre-restore snapshot of the current database first and returns preRestoreBackupKey so you can roll back if needed. Requires confirm: true (admin only).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          key: { type: "string", description: "Stored backup key to restore (from list_backups)" },
+          confirm: {
+            type: "boolean",
+            description: "Must be true to execute the restore",
+          },
+        },
+        required: ["key", "confirm"],
+      },
+    },
   ];
 }
 
@@ -402,6 +454,35 @@ export function registerMcpRoutes(
         }
         case "get_usage": {
           result = await dispatchRest("GET", "/api/v1/admin/usage");
+          break;
+        }
+        case "list_backups": {
+          result = await dispatchRest("GET", "/api/v1/admin/backups");
+          break;
+        }
+        case "create_backup": {
+          const kind = args.kind === "daily" ? "daily" : "manual";
+          result = await dispatchRest("POST", "/api/v1/admin/backups", { kind });
+          break;
+        }
+        case "inspect_backup": {
+          const key = typeof args.key === "string" ? args.key.trim() : "";
+          if (!key) {
+            return {
+              content: [{ type: "text", text: JSON.stringify({ error: "key is required" }) }],
+              isError: true,
+            };
+          }
+          result = await dispatchRest(
+            "GET",
+            `/api/v1/admin/backups/inspect?key=${encodeURIComponent(key)}`,
+          );
+          break;
+        }
+        case "restore_backup": {
+          const key = typeof args.key === "string" ? args.key.trim() : "";
+          const confirm = args.confirm === true;
+          result = await dispatchRest("POST", "/api/v1/admin/restore", { key, confirm });
           break;
         }
         default:

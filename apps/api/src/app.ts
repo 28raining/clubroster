@@ -42,10 +42,18 @@ import { registerDevInboxRoutes } from "./modules/dev-inbox.js";
 import { registerUsageRoutes } from "./modules/usage.js";
 import { registerMcpRoutes } from "./modules/mcp.js";
 import { registerOAuthRoutes } from "./modules/oauth.js";
+import { registerBackupRoutes } from "./modules/backups.js";
+import {
+  createBackupStorage,
+  type BackupStorage,
+  type R2BucketLike,
+} from "./lib/backup-storage.js";
+import type { GitHubOidcJwk } from "./lib/github-oidc.js";
 
 export interface BuiltApp {
   app: Hono<AppEnv>;
   emailSender: EmailSender;
+  backupStorage: BackupStorage;
   queue: QueueRuntime;
   close: () => Promise<void>;
 }
@@ -57,6 +65,9 @@ export function createClubRosterApp(deps: {
   billing?: BillingProvider;
   slackSender?: SlackSender;
   cfEmailBinding?: CloudflareSendEmailBinding;
+  r2BackupBucket?: R2BucketLike;
+  backupStorage?: BackupStorage;
+  githubOidcJwks?: GitHubOidcJwk[];
   smtpSend?: SmtpSendFn;
   onClose?: () => Promise<void> | void;
 }): BuiltApp {
@@ -70,6 +81,8 @@ export function createClubRosterApp(deps: {
     });
   const billing = deps.billing ?? createBillingProvider(config);
   const slackSender = deps.slackSender ?? createSlackSender();
+  const backupStorage =
+    deps.backupStorage ?? createBackupStorage(config, { r2Bucket: deps.r2BackupBucket });
   const queue = createQueueRuntime({ db, config, emailSender });
 
   const app = new Hono<AppEnv>();
@@ -224,6 +237,8 @@ export function createClubRosterApp(deps: {
       config,
       emailSender,
       slackSender,
+      backupStorage,
+      appVersion: CLUBROSTER_VERSION,
     });
 
     await logAudit(db, {
@@ -235,6 +250,8 @@ export function createClubRosterApp(deps: {
         slackPosted: result.slackPosted,
         announcementsSent: result.announcementsSent,
         renewalRemindersSent: result.renewalRemindersSent,
+        backupCreated: result.backupCreated,
+        backupsPruned: result.backupsPruned,
         errorCount: result.errors.length,
       },
     });
@@ -257,12 +274,20 @@ export function createClubRosterApp(deps: {
   registerCommsRoutes(app, { db, config, emailSender, queue });
   registerDevInboxRoutes(app, { db, config, emailSender });
   registerUsageRoutes(app, { db, config });
+  registerBackupRoutes(app, {
+    db,
+    config,
+    appVersion: CLUBROSTER_VERSION,
+    storage: backupStorage,
+    githubOidcJwks: deps.githubOidcJwks,
+  });
   registerOAuthRoutes(app, { db, config });
   registerMcpRoutes(app, { db, config, version: CLUBROSTER_VERSION });
 
   return {
     app,
     emailSender,
+    backupStorage,
     queue,
     async close() {
       await queue.stop();

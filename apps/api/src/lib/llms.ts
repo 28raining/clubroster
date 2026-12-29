@@ -46,6 +46,10 @@ Available MCP tools (automatically scoped to the signed-in user's role):
 - \`post_event_to_slack\` — Post or re-post a session & workout to configured Slack channel(s) (coach/admin)
 - \`send_announcement\` — Send a club email announcement to active members, expired members, a mailing list, or event attendees (coach/admin)
 - \`get_usage\` — Inspect monthly email quota, delivery health, and database counts (admin)
+- \`list_backups\` — List stored portable club backups (daily, manual, and pre-restore snapshots) with dates, keys, and sizes (admin)
+- \`create_backup\` — Save a fresh compressed portable JSON backup of the entire club database right now (admin)
+- \`inspect_backup\` — Preview a stored backup's creation date and record counts before restoring (admin)
+- \`restore_backup\` — Restore a stored backup by \`key\` with \`confirm: true\`; always saves a \`pre-restore\` snapshot of the current database first and returns \`preRestoreBackupKey\` so you can undo anytime (admin)
 
 ## Option B: Key REST API Workflows
 Inspect \`${baseUrl}/api/openapi.json\` for exact field types, enums, and required flags.

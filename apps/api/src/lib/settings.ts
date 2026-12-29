@@ -253,6 +253,10 @@ export function toPublicClubSettings(
 
 const SETTINGS_CACHE = new Map<string, { settings: ClubSettings; expiresAt: number }>();
 
+export function clearClubSettingsCache(): void {
+  SETTINGS_CACHE.clear();
+}
+
 export async function getClubSettings(
   db: Database,
   opts?: { cacheKey?: string; ttlMs?: number },

@@ -355,6 +355,65 @@ const DEFAULT_ADMIN_SETTINGS: FullClubSettings = {
   monthlyEmailLimit: 3000,
 };
 
+interface BackupObjectMeta {
+  key: string;
+  kind: "daily" | "manual" | "pre-restore";
+  createdAt: string;
+  sizeBytes: number;
+  label: string;
+}
+
+interface BackupsListResponse {
+  storageProvider: "r2" | "s3" | "local" | "memory" | "none";
+  configured: boolean;
+  retentionDays: number;
+  githubBackupRepo: string | null;
+  backups: BackupObjectMeta[];
+  error?: string;
+}
+
+interface BackupInspectResponse {
+  ok: boolean;
+  key: string;
+  sizeBytes: number;
+  createdAt: string;
+  clubName: string;
+  clubDomain: string;
+  appVersion: string;
+  counts: Record<string, number>;
+}
+
+function formatByteSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function formatBackupOptionLabel(b: BackupObjectMeta): string {
+  const dt = new Date(b.createdAt).toLocaleString(undefined, {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+  const kindLabel =
+    b.kind === "pre-restore"
+      ? "Pre-Restore Snapshot"
+      : b.kind === "daily"
+        ? "Daily Backup"
+        : "Manual Backup";
+  return `${dt} — ${kindLabel} (${formatByteSize(b.sizeBytes)})`;
+}
+
+function formatBackupProviderName(p: BackupsListResponse["storageProvider"]): string {
+  if (p === "r2") return "Cloudflare R2";
+  if (p === "s3") return "S3-Compatible Storage";
+  if (p === "local") return "Server Local Disk";
+  if (p === "memory") return "Demo In-Memory Storage";
+  return "Manual Download Only";
+}
+
 function BusySpinner() {
   return <span className="spinner" aria-hidden="true" />;
 }
@@ -642,7 +701,21 @@ export function AdminView() {
     "members" | "events" | "comms" | "tiers" | "money" | "settings"
   >("members");
   const [commsSection, setCommsSection] = useState<"compose" | "aliases">("compose");
-  const [settingsSection, setSettingsSection] = useState<"general" | "mcp" | "usage">("general");
+  const [settingsSection, setSettingsSection] = useState<"general" | "backups" | "mcp" | "usage">("general");
+  const [backupsInfo, setBackupsInfo] = useState<BackupsListResponse | null>(null);
+  const [loadingBackups, setLoadingBackups] = useState(false);
+  const [selectedBackupKey, setSelectedBackupKey] = useState("");
+  const [inspectedBackup, setInspectedBackup] = useState<BackupInspectResponse | null>(null);
+  const [inspectingBackup, setInspectingBackup] = useState(false);
+  const [restoreConfirmChecked, setRestoreConfirmChecked] = useState(false);
+  const [uploadedBackupObj, setUploadedBackupObj] = useState<{
+    fileName: string;
+    clubName: string;
+    createdAt: string;
+    counts: Record<string, number>;
+    raw: unknown;
+  } | null>(null);
+  const [uploadRestoreConfirmChecked, setUploadRestoreConfirmChecked] = useState(false);
   const [memberStatusFilter, setMemberStatusFilter] = useState<
     "all" | "active" | "pending" | "expired" | "canceled" | "deleted"
   >("all");
@@ -891,6 +964,190 @@ export function AdminView() {
     );
     setTransactions(tData.transactions);
     if (tData.summary) setTxSummary(tData.summary);
+  };
+
+  const inspectSelectedBackup = async (key: string) => {
+    if (!key) {
+      setInspectedBackup(null);
+      return;
+    }
+    setInspectingBackup(true);
+    try {
+      const data = await apiFetch<BackupInspectResponse>(
+        `/api/v1/admin/backups/inspect?key=${encodeURIComponent(key)}`,
+      );
+      setInspectedBackup(data);
+    } catch {
+      setInspectedBackup(null);
+    } finally {
+      setInspectingBackup(false);
+    }
+  };
+
+  const loadBackups = async (preferKey?: string) => {
+    setLoadingBackups(true);
+    try {
+      const data = await apiFetch<BackupsListResponse>("/api/v1/admin/backups");
+      setBackupsInfo(data);
+      const nextKey =
+        preferKey && data.backups.some((b) => b.key === preferKey)
+          ? preferKey
+          : selectedBackupKey && data.backups.some((b) => b.key === selectedBackupKey)
+            ? selectedBackupKey
+            : (data.backups[0]?.key ?? "");
+      setSelectedBackupKey(nextKey);
+      if (nextKey) {
+        void inspectSelectedBackup(nextKey);
+      } else {
+        setInspectedBackup(null);
+      }
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setLoadingBackups(false);
+    }
+  };
+
+  const handleCreateBackupNow = async () => {
+    await runAction("backup:create", async () => {
+      try {
+        const res = await apiFetch<{
+          ok: boolean;
+          storageProvider: string;
+          backup: BackupObjectMeta;
+          counts: Record<string, number>;
+        }>("/api/v1/admin/backups", {
+          method: "POST",
+          body: JSON.stringify({ kind: "manual" }),
+        });
+        setStatusMsg(
+          `Backup saved (${res.counts.users ?? 0} members, ${res.counts.events ?? 0} events, ${formatByteSize(res.backup.sizeBytes)}).`,
+        );
+        setError("");
+        await loadBackups(res.backup.key);
+      } catch (err) {
+        setError((err as Error).message);
+      }
+    });
+  };
+
+  const handleRestoreSelectedBackup = async () => {
+    if (!selectedBackupKey || !restoreConfirmChecked) return;
+    await runAction("backup:restore:stored", async () => {
+      try {
+        const res = await apiFetch<{
+          ok: boolean;
+          restoredFrom: string;
+          restoredCounts: Record<string, number>;
+          preRestoreBackupKey: string | null;
+        }>("/api/v1/admin/restore", {
+          method: "POST",
+          body: JSON.stringify({ key: selectedBackupKey, confirm: true }),
+        });
+        setRestoreConfirmChecked(false);
+        setStatusMsg(
+          `Restored ${res.restoredCounts.users ?? 0} members and ${res.restoredCounts.events ?? 0} events.${
+            res.preRestoreBackupKey
+              ? ` Your previous state was automatically saved as a Pre-Restore Snapshot (${res.preRestoreBackupKey}).`
+              : ""
+          }`,
+        );
+        setError("");
+        await Promise.all([loadAll(), loadBackups(res.preRestoreBackupKey ?? undefined)]);
+      } catch (err) {
+        setError((err as Error).message);
+      }
+    });
+  };
+
+  const handleSelectUploadedBackupFile = async (file: File) => {
+    try {
+      let jsonText: string;
+      const buf = await file.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      if (bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b) {
+        if (typeof DecompressionStream === "undefined") {
+          throw new Error("Your browser cannot decompress .json.gz files. Please decompress to .json first.");
+        }
+        const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+        jsonText = await new Response(stream).text();
+      } else {
+        jsonText = new TextDecoder().decode(bytes);
+      }
+      const parsed = JSON.parse(jsonText) as {
+        format?: string;
+        version?: number;
+        createdAt?: string;
+        clubName?: string;
+        tables?: Record<string, unknown[]>;
+      };
+      if (parsed.format !== "clubroster-backup" || parsed.version !== 1 || !parsed.tables) {
+        throw new Error("This file is not a valid ClubRoster backup (.json or .json.gz).");
+      }
+      const counts: Record<string, number> = {};
+      for (const [k, v] of Object.entries(parsed.tables)) {
+        counts[k] = Array.isArray(v) ? v.length : 0;
+      }
+      setUploadedBackupObj({
+        fileName: file.name,
+        clubName: parsed.clubName || "ClubRoster Backup",
+        createdAt: parsed.createdAt || "",
+        counts,
+        raw: parsed,
+      });
+      setUploadRestoreConfirmChecked(false);
+      setError("");
+    } catch (err) {
+      setUploadedBackupObj(null);
+      setError((err as Error).message);
+    }
+  };
+
+  const handleRestoreUploadedBackup = async () => {
+    if (!uploadedBackupObj || !uploadRestoreConfirmChecked) return;
+    await runAction("backup:restore:upload", async () => {
+      try {
+        // If no cloud/local storage is configured, trigger an automatic local browser safety download first
+        if (!backupsInfo?.configured) {
+          const preRes = await fetch("/api/v1/admin/backup?format=json", {
+            credentials: "include",
+            cache: "no-store",
+          });
+          if (preRes.ok) {
+            const blob = await preRes.blob();
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement("a");
+            a.href = url;
+            a.download = `clubroster-pre-restore-${new Date().toISOString().slice(0, 19).replace(/:/g, "-")}.json`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            URL.revokeObjectURL(url);
+          }
+        }
+        const res = await apiFetch<{
+          ok: boolean;
+          restoredCounts: Record<string, number>;
+          preRestoreBackupKey: string | null;
+        }>("/api/v1/admin/restore", {
+          method: "POST",
+          body: JSON.stringify({ backup: uploadedBackupObj.raw, confirm: true }),
+        });
+        setUploadedBackupObj(null);
+        setUploadRestoreConfirmChecked(false);
+        setStatusMsg(
+          `Restored backup file (${res.restoredCounts.users ?? 0} members, ${res.restoredCounts.events ?? 0} events).${
+            res.preRestoreBackupKey
+              ? ` Previous state auto-saved to storage (${res.preRestoreBackupKey}).`
+              : " A pre-restore snapshot of your previous database was downloaded to your computer."
+          }`,
+        );
+        setError("");
+        await Promise.all([loadAll(), loadBackups(res.preRestoreBackupKey ?? undefined)]);
+      } catch (err) {
+        setError((err as Error).message);
+      }
+    });
   };
 
   const loadBackgroundStatuses = () => {
@@ -4361,6 +4618,7 @@ export function AdminView() {
             {(
               [
                 ["general", "General"],
+                ["backups", "Backups"],
                 ["mcp", "AI & MCP"],
                 ["usage", "Usage & Quotas"],
               ] as const
@@ -4369,7 +4627,12 @@ export function AdminView() {
                 key={secId}
                 type="button"
                 className={`subtab ${settingsSection === secId ? "active" : ""}`}
-                onClick={() => setSettingsSection(secId)}
+                onClick={() => {
+                  setSettingsSection(secId);
+                  if (secId === "backups" && !backupsInfo && !loadingBackups) {
+                    void loadBackups();
+                  }
+                }}
               >
                 {label}
                 {secId === "usage" && (usage?.email.warning || usage?.emailHealth.hasRecentFallback) && (
@@ -4378,6 +4641,243 @@ export function AdminView() {
               </button>
             ))}
           </div>
+
+          {settingsSection === "backups" && (
+            <div className="grid">
+              <div className="card grid">
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, flexWrap: "wrap" }}>
+                  <div>
+                    <h3 style={{ margin: 0 }}>Portable Club Backups</h3>
+                    <div className="muted" style={{ fontSize: 13, marginTop: 4 }}>
+                      Every backup is a portable JSON snapshot of your members, memberships, waivers, events, registrations, email aliases, announcements, transactions, and settings — restorable on Cloudflare or any self-hosted VM.
+                    </div>
+                  </div>
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                    <span className={`badge ${backupsInfo?.configured ? "badge-green" : "badge-slate"}`}>
+                      {backupsInfo ? formatBackupProviderName(backupsInfo.storageProvider) : "Checking..."}
+                    </span>
+                    {backupsInfo?.configured && (
+                      <span className="badge badge-blue">{backupsInfo.retentionDays}-day daily retention</span>
+                    )}
+                    {backupsInfo?.githubBackupRepo && (
+                      <span className="badge badge-slate">GitHub OIDC: {backupsInfo.githubBackupRepo}</span>
+                    )}
+                  </div>
+                </div>
+
+                <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
+                  {backupsInfo?.configured && (
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={isBusy("backup:create")}
+                      onClick={() => void handleCreateBackupNow()}
+                    >
+                      {isBusy("backup:create") ? <><BusySpinner /> Saving Backup...</> : "Back Up Now"}
+                    </button>
+                  )}
+                  <a
+                    href="/api/v1/admin/backup?format=json"
+                    className={backupsInfo?.configured ? "btn btn-outline" : "btn"}
+                    download
+                  >
+                    Download Current Snapshot (.json)
+                  </a>
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    disabled={loadingBackups}
+                    onClick={() => void loadBackups()}
+                  >
+                    {loadingBackups ? <><BusySpinner /> Refreshing...</> : "Refresh List"}
+                  </button>
+                </div>
+
+                {backupsInfo && !backupsInfo.configured && (
+                  <div style={{ padding: "10px 12px", borderRadius: 8, background: "#f8fafc", border: "1px solid #e2e8f0", fontSize: 13, color: "#475569" }}>
+                    <strong>Want automatic daily cloud backups?</strong> Bind a free Cloudflare R2 bucket (<code>BACKUPS_BUCKET</code>, 10 GB free, zero secrets) in <code>wrangler.jsonc</code>, or configure <code>BACKUP_S3_BUCKET</code> (AWS S3 / Backblaze B2). You can still download and restore snapshots manually below anytime.
+                  </div>
+                )}
+              </div>
+
+              {backupsInfo?.configured && (
+                <div className="card grid">
+                  <div>
+                    <h3 style={{ margin: 0 }}>Browse &amp; Restore Saved Backups</h3>
+                    <div className="muted" style={{ fontSize: 13, marginTop: 4 }}>
+                      Choose a backup date from the dropdown to preview its contents, download it to inspect locally, or restore it. Restoring <strong>always saves a Pre-Restore Snapshot</strong> of your current database first.
+                    </div>
+                  </div>
+
+                  {loadingBackups && !backupsInfo.backups.length ? (
+                    <div className="muted" style={{ fontSize: 13 }}>
+                      <BusySpinner /> Loading saved backups...
+                    </div>
+                  ) : backupsInfo.backups.length === 0 ? (
+                    <div className="muted" style={{ fontSize: 13 }}>
+                      No saved backups yet. Click <strong>Back Up Now</strong> above to create your first snapshot (or wait for the daily automated backup).
+                    </div>
+                  ) : (
+                    <>
+                      <div>
+                        <label htmlFor="backup-date-select" style={{ fontWeight: 700, fontSize: 13, display: "block", marginBottom: 4 }}>
+                          Select Backup Date ({backupsInfo.backups.length} saved)
+                        </label>
+                        <select
+                          id="backup-date-select"
+                          className="select"
+                          value={selectedBackupKey}
+                          onChange={(e) => {
+                            const k = e.target.value;
+                            setSelectedBackupKey(k);
+                            setRestoreConfirmChecked(false);
+                            void inspectSelectedBackup(k);
+                          }}
+                        >
+                          {backupsInfo.backups.map((b) => (
+                            <option key={b.key} value={b.key}>
+                              {formatBackupOptionLabel(b)}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      {inspectingBackup ? (
+                        <div className="muted" style={{ fontSize: 13 }}>
+                          <BusySpinner /> Inspecting selected backup...
+                        </div>
+                      ) : inspectedBackup && inspectedBackup.key === selectedBackupKey ? (
+                        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", padding: "10px 12px", borderRadius: 8, background: "#f8fafc", border: "1px solid #e2e8f0", fontSize: 13 }}>
+                          <span className="badge badge-blue">{inspectedBackup.counts.users ?? 0} Members</span>
+                          <span className="badge badge-slate">{inspectedBackup.counts.events ?? 0} Events</span>
+                          <span className="badge badge-slate">{inspectedBackup.counts.eventRegistrations ?? 0} Registrations</span>
+                          <span className="badge badge-slate">{inspectedBackup.counts.transactions ?? 0} Transactions</span>
+                          <span className="badge badge-slate">{inspectedBackup.counts.announcements ?? 0} Announcements</span>
+                          <span className="badge badge-slate">{inspectedBackup.counts.clubRoles ?? 0} Email Aliases</span>
+                        </div>
+                      ) : null}
+
+                      <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
+                        <a
+                          href={`/api/v1/admin/backups/download?key=${encodeURIComponent(selectedBackupKey)}&format=json`}
+                          className="btn btn-outline"
+                          download
+                        >
+                          Download Selected Date (.json)
+                        </a>
+                        <a
+                          href={`/api/v1/admin/backups/download?key=${encodeURIComponent(selectedBackupKey)}`}
+                          className="btn btn-outline"
+                          style={{ fontSize: 13 }}
+                          download
+                        >
+                          Download Compressed (.json.gz)
+                        </a>
+                      </div>
+
+                      <div style={{ padding: "12px 14px", borderRadius: 10, background: "#fffbeb", border: "1px solid #fcd34d", display: "grid", gap: 10 }}>
+                        <div style={{ fontSize: 13, color: "#92400e" }}>
+                          <strong>Safe Restore:</strong> Before replacing your database with this backup, ClubRoster automatically saves a <strong>Pre-Restore Snapshot</strong> of your current data so you can undo immediately if needed.
+                        </div>
+                        <label style={{ display: "inline-flex", gap: 8, alignItems: "center", fontSize: 13, fontWeight: 600, cursor: "pointer", color: "#78350f" }}>
+                          <input
+                            type="checkbox"
+                            checked={restoreConfirmChecked}
+                            onChange={(e) => setRestoreConfirmChecked(e.target.checked)}
+                          />
+                          I have checked this backup and want to restore it now
+                        </label>
+                        <div>
+                          <button
+                            type="button"
+                            className="btn"
+                            style={{ background: "#b91c1c" }}
+                            disabled={!restoreConfirmChecked || isBusy("backup:restore:stored")}
+                            onClick={() => void handleRestoreSelectedBackup()}
+                          >
+                            {isBusy("backup:restore:stored") ? (
+                              <><BusySpinner /> Saving Pre-Restore &amp; Restoring...</>
+                            ) : (
+                              "Restore Selected Backup"
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+
+              <div className="card grid">
+                <div>
+                  <h3 style={{ margin: 0 }}>Restore from Local Backup File</h3>
+                  <div className="muted" style={{ fontSize: 13, marginTop: 4 }}>
+                    Upload any <code>.json</code> or <code>.json.gz</code> backup downloaded from ClubRoster (including when migrating between Cloudflare and a self-hosted VM).
+                  </div>
+                </div>
+                <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+                  <label className="btn btn-outline" style={{ cursor: "pointer" }}>
+                    Choose Backup File (.json / .json.gz)
+                    <input
+                      type="file"
+                      accept=".json,.gz,application/json,application/gzip"
+                      style={{ display: "none" }}
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        e.target.value = "";
+                        if (f) void handleSelectUploadedBackupFile(f);
+                      }}
+                    />
+                  </label>
+                  {uploadedBackupObj && (
+                    <span className="badge badge-blue">Loaded: {uploadedBackupObj.fileName}</span>
+                  )}
+                </div>
+
+                {uploadedBackupObj && (
+                  <div style={{ padding: "12px 14px", borderRadius: 10, background: "#fffbeb", border: "1px solid #fcd34d", display: "grid", gap: 10 }}>
+                    <div style={{ fontSize: 13, color: "#0f172a" }}>
+                      <strong>{uploadedBackupObj.clubName}</strong>
+                      {uploadedBackupObj.createdAt ? ` · Created ${new Date(uploadedBackupObj.createdAt).toLocaleString()}` : ""}
+                    </div>
+                    <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                      <span className="badge badge-blue">{uploadedBackupObj.counts.users ?? 0} Members</span>
+                      <span className="badge badge-slate">{uploadedBackupObj.counts.events ?? 0} Events</span>
+                      <span className="badge badge-slate">{uploadedBackupObj.counts.eventRegistrations ?? 0} Registrations</span>
+                      <span className="badge badge-slate">{uploadedBackupObj.counts.transactions ?? 0} Transactions</span>
+                    </div>
+                    <label style={{ display: "inline-flex", gap: 8, alignItems: "center", fontSize: 13, fontWeight: 600, cursor: "pointer", color: "#78350f" }}>
+                      <input
+                        type="checkbox"
+                        checked={uploadRestoreConfirmChecked}
+                        onChange={(e) => setUploadRestoreConfirmChecked(e.target.checked)}
+                      />
+                      Save a pre-restore snapshot of my current database and restore this uploaded file
+                    </label>
+                    <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                      <button
+                        type="button"
+                        className="btn"
+                        style={{ background: "#b91c1c" }}
+                        disabled={!uploadRestoreConfirmChecked || isBusy("backup:restore:upload")}
+                        onClick={() => void handleRestoreUploadedBackup()}
+                      >
+                        {isBusy("backup:restore:upload") ? <><BusySpinner /> Restoring...</> : "Restore Uploaded File"}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-outline"
+                        disabled={isBusy("backup:restore:upload")}
+                        onClick={() => setUploadedBackupObj(null)}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
 
           {settingsSection === "usage" && (
             <div className="grid">

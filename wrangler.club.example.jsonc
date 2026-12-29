@@ -31,6 +31,9 @@
     "DEMO_MODE": "false",
     "ENABLE_DEV_INBOX": "false",
     "AUTO_SEED": "false"
+    // Optional: set to "your-org/your-club-repo" to allow zero-secret GitHub Actions OIDC backups
+    // "GITHUB_BACKUP_REPO": "your-org/myclub-website",
+    // "BACKUP_RETENTION_DAYS": "90"
   },
   "d1_databases": [
     {
@@ -42,10 +45,21 @@
       "migrations_dir": "node_modules/clubroster/migrations"
     }
   ]
+  // Recommended ($0/mo up to 10 GB, zero secrets, $0 egress): uncomment to enable automatic daily
+  // portable JSON backups in Cloudflare R2 + 1-click date dropdown restore in /admin & /mcp:
+  //   npx wrangler r2 bucket create myclub-backups
+  // "r2_buckets": [
+  //   {
+  //     "binding": "BACKUPS_BUCKET",
+  //     "bucket_name": "myclub-backups"
+  //   }
+  // ],
   // Optional: uncomment to enable Cloudflare Workers Cron Triggers for:
+  //   - Daily Automated Backups (when BACKUPS_BUCKET or BACKUP_S3_BUCKET is configured)
   //   - Scheduled Club Emails
   //   - Automated Event Slack Auto-Posting (X hours before start)
   //   - Automated Membership Renewal Reminder Emails
+  //   - 24-Hour Waitlist Offer Expiration Cascade
   // (Works on Cloudflare Workers Free tier — up to 5 cron triggers free!)
   // "triggers": {
   //   "crons": ["*/15 * * * *"]

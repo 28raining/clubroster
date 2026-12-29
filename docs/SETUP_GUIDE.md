@@ -189,8 +189,17 @@ curl -fsSL https://get.docker.com | sh
    ```
    Upgrading on Docker is simply `docker compose pull && docker compose up -d` — SQLite migrations run automatically on startup.
 
-### B3. Automated Encrypted SQLite Backups (Cloudflare R2)
-`deploy/docker-compose.yml` includes a nightly backup container (`deploy/scripts/backup.sh`) that runs `sqlite3 .backup`, encrypts the archive with **AES-256-CBC (PBKDF2)**, and uploads it to **Cloudflare R2** (10 GB/mo free). Test it immediately:
+### B3. Automated Portable Backups & Encrypted SQLite Backups
+- **Portable Backups in `/admin → Settings → Backups` & `/mcp` (Works on Both Cloudflare & Docker):**
+  - **Cloudflare Workers + R2 ($0/mo up to 10 GB, zero secrets, $0 egress):**
+    1. Run `npx wrangler r2 bucket create <short>-backups`
+    2. Uncomment `"r2_buckets": [{ "binding": "BACKUPS_BUCKET", "bucket_name": "<short>-backups" }]` and `"triggers": { "crons": ["*/15 * * * *"] }` in `wrangler.jsonc`, then deploy.
+    3. ClubRoster automatically writes daily compressed `.json.gz` backups (default `BACKUP_RETENTION_DAYS=90`), exposes a date picker in `/admin → Settings → Backups` (with inspect, `.json` download, and safe restore that always saves a `Pre-Restore Snapshot` first), and exposes `list_backups`, `create_backup`, `inspect_backup`, and `restore_backup` over `/mcp`.
+  - **Optional Zero-Secret Off-Cloudflare Mirror (GitHub Actions OIDC):**
+    - Set `"GITHUB_BACKUP_REPO": "your-org/your-club-repo"` in `wrangler.jsonc` — the scaffolded `.github/workflows/backup.yml` uses GitHub Actions OIDC (`id-token: write`, no API keys!) to pull `GET /api/v1/admin/backup?format=gz` nightly and archive it for 90 days in GitHub Actions Artifacts (or AWS S3 via AWS OIDC if you set `AWS_BACKUP_ROLE_ARN`).
+  - **S3-Compatible Storage (AWS S3 / Backblaze B2 / MinIO):** Alternatively set `BACKUP_S3_BUCKET`, `BACKUP_S3_REGION`, `BACKUP_S3_ACCESS_KEY_ID`, `BACKUP_S3_SECRET_ACCESS_KEY` (and `BACKUP_S3_ENDPOINT` for B2/MinIO).
+  - **Migrating to a Vendor-Free VM:** Download any `.json` or `.json.gz` backup from `/admin` (or R2 at $0 egress) and upload it in `/admin → Settings → Backups → Restore from Local Backup File` on your Docker/VM server.
+- **Docker Nightly Encrypted SQLite Backups:** `deploy/docker-compose.yml` also includes a nightly backup container (`deploy/scripts/backup.sh`) that runs `sqlite3 .backup`, encrypts the archive with **AES-256-CBC (PBKDF2)**, and uploads it to S3/R2 (and `deploy/scripts/restore.sh` automatically saves a `.pre-restore-*.sqlite` copy before restoring). Test it immediately:
 ```bash
 docker compose -f deploy/docker-compose.yml exec backup /usr/local/bin/backup.sh
 ```

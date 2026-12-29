@@ -160,6 +160,7 @@ function initClubRepo(flags) {
     content = content
       .replace(/myclub-clubroster/g, `${slug}-clubroster`)
       .replace(/myclub-db/g, `${slug}-db`)
+      .replace(/myclub-backups/g, `${slug}-backups`)
       .replace(/Your Club Name/g, clubName)
       .replace(/"YCN"/g, `"${shortName}"`);
     fs.writeFileSync(wranglerPath, content);
@@ -241,9 +242,14 @@ jobs:
           POSTMARK_SERVER_TOKEN: \${{ secrets.POSTMARK_SERVER_TOKEN }}
           STRIPE_SECRET_KEY: \${{ secrets.STRIPE_SECRET_KEY }}
           STRIPE_WEBHOOK_SECRET: \${{ secrets.STRIPE_WEBHOOK_SECRET }}
+          BACKUP_S3_BUCKET: \${{ secrets.BACKUP_S3_BUCKET }}
+          BACKUP_S3_REGION: \${{ secrets.BACKUP_S3_REGION }}
+          BACKUP_S3_ENDPOINT: \${{ secrets.BACKUP_S3_ENDPOINT }}
+          BACKUP_S3_ACCESS_KEY_ID: \${{ secrets.BACKUP_S3_ACCESS_KEY_ID }}
+          BACKUP_S3_SECRET_ACCESS_KEY: \${{ secrets.BACKUP_S3_SECRET_ACCESS_KEY }}
         run: |
           node -e '
-            const keys = ["CF_ACCOUNT_ID","CF_API_TOKEN","SESSION_SECRET","JWT_SECRET","RESEND_API_KEY","POSTMARK_SERVER_TOKEN","STRIPE_SECRET_KEY","STRIPE_WEBHOOK_SECRET"];
+            const keys = ["CF_ACCOUNT_ID","CF_API_TOKEN","SESSION_SECRET","JWT_SECRET","RESEND_API_KEY","POSTMARK_SERVER_TOKEN","STRIPE_SECRET_KEY","STRIPE_WEBHOOK_SECRET","BACKUP_S3_BUCKET","BACKUP_S3_REGION","BACKUP_S3_ENDPOINT","BACKUP_S3_ACCESS_KEY_ID","BACKUP_S3_SECRET_ACCESS_KEY"];
             const out = {};
             for (const k of keys) if (process.env[k]) out[k] = process.env[k];
             if (Object.keys(out).length > 0) require("fs").writeFileSync(".cf-secrets.json", JSON.stringify(out));
@@ -257,6 +263,68 @@ jobs:
           CLOUDFLARE_API_TOKEN: \${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: \${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: npx clubroster deploy
+`,
+    );
+  }
+
+  const backupWorkflowPath = path.join(targetDir, ".github", "workflows", "backup.yml");
+  if (!fs.existsSync(backupWorkflowPath)) {
+    fs.writeFileSync(
+      backupWorkflowPath,
+      `name: Nightly Portable Club Backup (OIDC)
+
+on:
+  schedule:
+    - cron: "0 4 * * *" # 04:00 UTC daily
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve club URL from wrangler.jsonc
+        id: cfg
+        run: |
+          DOMAIN=\$(node -e 'const fs=require("fs");const m=fs.readFileSync("wrangler.jsonc","utf8").match(/"CLUB_DOMAIN"\\s*:\\s*"([^"]+)"/);console.log(m?m[1]:"");')
+          REPO_SET=\$(node -e 'const fs=require("fs");console.log(/"GITHUB_BACKUP_REPO"\\s*:\\s*"[^"]+"/.test(fs.readFileSync("wrangler.jsonc","utf8"))?"true":"false");')
+          echo "app_url=\${BACKUP_APP_URL:-https://\${DOMAIN}}" >> "\$GITHUB_OUTPUT"
+          echo "enabled=\${REPO_SET}" >> "\$GITHUB_OUTPUT"
+        env:
+          BACKUP_APP_URL: \${{ vars.BACKUP_APP_URL }}
+
+      - name: Download portable backup via GitHub OIDC (zero secrets)
+        if: steps.cfg.outputs.enabled == 'true'
+        id: fetch
+        run: |
+          OIDC_TOKEN=\$(curl -fsSL -H "Authorization: bearer \$ACTIONS_ID_TOKEN_REQUEST_TOKEN" "\${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=\${{ steps.cfg.outputs.app_url }}" | node -e 'const d=JSON.parse(require("fs").readFileSync(0,"utf8"));console.log(d.value);')
+          FILE="clubroster-backup-\$(date -u +%Y-%m-%d).json.gz"
+          curl -fsSL -H "Authorization: Bearer \${OIDC_TOKEN}" "\${{ steps.cfg.outputs.app_url }}/api/v1/admin/backup?format=gz" -o "\${FILE}"
+          echo "file=\${FILE}" >> "\$GITHUB_OUTPUT"
+
+      - name: Archive backup as GitHub Actions Artifact (90 days, off-Cloudflare)
+        if: steps.cfg.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: clubroster-backup-\${{ github.run_id }}
+          path: \${{ steps.fetch.outputs.file }}
+          retention-days: 90
+
+      # Optional: uncomment to also mirror nightly backups to AWS S3 via AWS OIDC (zero static AWS keys!)
+      # - name: Configure AWS Credentials via OIDC
+      #   if: steps.cfg.outputs.enabled == 'true' && vars.AWS_BACKUP_ROLE_ARN != ''
+      #   uses: aws-actions/configure-aws-credentials@v4
+      #   with:
+      #     role-to-assume: \${{ vars.AWS_BACKUP_ROLE_ARN }}
+      #     aws-region: \${{ vars.AWS_BACKUP_REGION || 'us-west-2' }}
+      # - name: Upload backup to AWS S3
+      #   if: steps.cfg.outputs.enabled == 'true' && vars.AWS_BACKUP_ROLE_ARN != ''
+      #   run: aws s3 cp "\${{ steps.fetch.outputs.file }}" "s3://\${{ vars.AWS_BACKUP_BUCKET }}/clubroster/daily/\${{ steps.fetch.outputs.file }}"
 `,
     );
   }

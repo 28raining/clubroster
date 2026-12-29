@@ -34,6 +34,15 @@ case "$INPUT_FILE" in
 esac
 
 mkdir -p "$(dirname "$TARGET_DB")"
+if [ -f "$TARGET_DB" ]; then
+  PRE_RESTORE_FILE="${TARGET_DB}.pre-restore-$(date -u +%Y%m%dT%H%M%SZ).sqlite"
+  echo "[restore] Saving current database snapshot to $PRE_RESTORE_FILE before restoring..."
+  if command -v sqlite3 >/dev/null 2>&1; then
+    sqlite3 "$TARGET_DB" ".backup '${PRE_RESTORE_FILE}'"
+  else
+    cp "$TARGET_DB" "$PRE_RESTORE_FILE"
+  fi
+fi
 echo "[restore] Restoring SQLite database into $TARGET_DB..."
 cp "$TMP_DB" "$TARGET_DB"
 
