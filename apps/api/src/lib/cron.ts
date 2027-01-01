@@ -266,7 +266,7 @@ export async function runScheduledAutomations(deps: {
         const res = await createAndStoreBackup({
           db,
           config,
-          appVersion: deps.appVersion ?? "0.4.0",
+          appVersion: deps.appVersion ?? "0.5.0",
           storage: deps.backupStorage,
           kind: "daily",
           now,
