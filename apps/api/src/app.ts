@@ -43,6 +43,7 @@ import { registerUsageRoutes } from "./modules/usage.js";
 import { registerMcpRoutes } from "./modules/mcp.js";
 import { registerOAuthRoutes } from "./modules/oauth.js";
 import { registerBackupRoutes } from "./modules/backups.js";
+import { registerAnalyticsRoutes } from "./modules/analytics.js";
 import {
   createBackupStorage,
   type BackupStorage,
@@ -274,6 +275,7 @@ export function createClubRosterApp(deps: {
   registerCommsRoutes(app, { db, config, emailSender, queue });
   registerDevInboxRoutes(app, { db, config, emailSender });
   registerUsageRoutes(app, { db, config });
+  registerAnalyticsRoutes(app, { db });
   registerBackupRoutes(app, {
     db,
     config,

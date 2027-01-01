@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { apiFetch, type SessionEvent } from "../api";
+import { AdminChartsTab } from "../components/AdminChartsTab";
 
 function renderSimpleEmailPreviewHtml(md: string, accentColor = "#0284c7"): string {
   const esc = (s: string) =>
@@ -698,7 +699,7 @@ function formatGenderLabel(g?: string | null): string {
 
 export function AdminView() {
   const [tab, setTab] = useState<
-    "members" | "events" | "comms" | "tiers" | "money" | "settings"
+    "members" | "events" | "comms" | "tiers" | "money" | "charts" | "settings"
   >("members");
   const [commsSection, setCommsSection] = useState<"compose" | "aliases">("compose");
   const [settingsSection, setSettingsSection] = useState<"general" | "backups" | "mcp" | "usage">("general");
@@ -2445,6 +2446,7 @@ export function AdminView() {
             ["comms", "Club Emails"],
             ["tiers", "Tiers & Lists"],
             ["money", "Money"],
+            ["charts", "Charts"],
             ["settings", "Settings"],
           ] as const
         ).map(([id, label]) => (
@@ -4610,6 +4612,16 @@ export function AdminView() {
             </table>
           </div>
         </div>
+      )}
+
+      {tab === "charts" && (
+        <AdminChartsTab
+          categoryColors={Object.fromEntries(
+            settings.eventCategories
+              .filter((c) => Boolean(c.color))
+              .map((c) => [c.slug, c.color!]),
+          )}
+        />
       )}
 
       {tab === "settings" && (

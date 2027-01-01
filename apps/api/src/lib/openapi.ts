@@ -1557,6 +1557,15 @@ export function buildOpenApiSpec(config: AppConfig, version = "0.4.0") {
           responses: { "200": jsonResponse("Bounce recorded") },
         },
       },
+      "/api/v1/admin/analytics": {
+        get: {
+          tags: ["admin"],
+          summary: "Club analytics series for /admin Charts tab: active membership over time, renewal forecast, stacked revenue, session attendance by month/sport, and roster breakdown (admin)",
+          security: AUTH_SECURITY,
+          parameters: [queryParam("range", "Time range window", { type: "string", enum: ["6m", "12m", "all"], default: "12m" })],
+          responses: { "200": jsonResponse("Club analytics payload"), ...standardErrorResponses() },
+        },
+      },
       "/api/v1/admin/backups": {
         get: {
           tags: ["admin"],

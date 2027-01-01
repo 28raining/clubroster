@@ -4818,4 +4818,44 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
     });
     expect(wrongRepoRes.status).toBe(401);
   });
+
+  it("returns club analytics series for the Admin Charts tab (membership history, renewals, revenue, attendance, breakdown)", async () => {
+    const admin = await signInAs("admin@thedemoclub.org");
+    const member = await signInAs("maya.chen@example.com");
+
+    // Non-admin blocked
+    const forbidden = await inject({
+      method: "GET",
+      url: "/api/v1/admin/analytics",
+      headers: { cookie: member.cookie },
+    });
+    expect(forbidden.statusCode).toBe(403);
+
+    // 12-month default
+    const res12 = await inject({
+      method: "GET",
+      url: "/api/v1/admin/analytics?range=12m",
+      headers: { cookie: admin.cookie },
+    });
+    expect(res12.statusCode).toBe(200);
+    const body12 = res12.json();
+    expect(body12.range).toBe("12m");
+    expect(body12.membershipHistory).toHaveLength(12);
+    expect(body12.renewalForecast).toHaveLength(6);
+    expect(body12.revenueHistory).toHaveLength(12);
+    expect(body12.attendanceHistory).toHaveLength(12);
+    expect(body12.rosterBreakdown.activeCount).toBeGreaterThan(0);
+    expect(body12.rosterBreakdown.byTier.length).toBeGreaterThan(0);
+    expect(body12.rosterBreakdown.byGender.length).toBeGreaterThan(0);
+    expect(body12.membershipHistory[11].activeCount).toBe(body12.rosterBreakdown.activeCount);
+
+    // 6-month range
+    const res6 = await inject({
+      method: "GET",
+      url: "/api/v1/admin/analytics?range=6m",
+      headers: { cookie: admin.cookie },
+    });
+    expect(res6.statusCode).toBe(200);
+    expect(res6.json().membershipHistory).toHaveLength(6);
+  });
 });

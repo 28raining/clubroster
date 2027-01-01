@@ -106,9 +106,12 @@ export async function seedDemoClubOnDb(db: Database): Promise<void> {
       email: "admin@thedemoclub.org",
       firstName: "Jordan",
       lastName: "Rivera",
+      gender: "non_binary",
       role: "admin",
       status: "active",
       tier: "individual",
+      startDaysAgo: 310,
+      expireDaysAhead: 210,
       usat: "100421",
       ice: "Alex Rivera (555-0101)",
     },
@@ -116,9 +119,12 @@ export async function seedDemoClubOnDb(db: Database): Promise<void> {
       email: "coach@thedemoclub.org",
       firstName: "Elena",
       lastName: "Vasquez",
+      gender: "female",
       role: "coach",
       status: "active",
       tier: "individual",
+      startDaysAgo: 260,
+      expireDaysAhead: 145,
       usat: "100889",
       ice: "Marco Vasquez (555-0102)",
     },
@@ -126,9 +132,12 @@ export async function seedDemoClubOnDb(db: Database): Promise<void> {
       email: "maya.chen@example.com",
       firstName: "Maya",
       lastName: "Chen",
+      gender: "female",
       role: "member",
       status: "active",
       tier: "individual",
+      startDaysAgo: 195,
+      expireDaysAhead: 50,
       usat: "204112",
       ice: "David Chen (555-0110)",
     },
@@ -136,9 +145,12 @@ export async function seedDemoClubOnDb(db: Database): Promise<void> {
       email: "liam.patel@example.com",
       firstName: "Liam",
       lastName: "Patel",
+      gender: "male",
       role: "member",
       status: "active",
       tier: "individual",
+      startDaysAgo: 150,
+      expireDaysAhead: 85,
       usat: "204118",
       ice: "Priya Patel (555-0111)",
     },
@@ -146,9 +158,12 @@ export async function seedDemoClubOnDb(db: Database): Promise<void> {
       email: "hannah.brooks@example.com",
       firstName: "Hannah",
       lastName: "Brooks",
+      gender: "female",
       role: "member",
       status: "active",
       tier: "student",
+      startDaysAgo: 105,
+      expireDaysAhead: 115,
       usat: "204390",
       ice: "Sam Brooks (555-0112)",
     },
@@ -156,9 +171,12 @@ export async function seedDemoClubOnDb(db: Database): Promise<void> {
       email: "carlos.mendez@example.com",
       firstName: "Carlos",
       lastName: "Mendez",
+      gender: "male",
       role: "member",
       status: "active",
       tier: "family",
+      startDaysAgo: 65,
+      expireDaysAhead: 170,
       usat: "204551",
       ice: "Sofia Mendez (555-0113)",
     },
@@ -166,9 +184,12 @@ export async function seedDemoClubOnDb(db: Database): Promise<void> {
       email: "priya.nair@example.com",
       firstName: "Priya",
       lastName: "Nair",
+      gender: "female",
       role: "member",
       status: "active",
       tier: "individual",
+      startDaysAgo: 20,
+      expireDaysAhead: 345,
       usat: "204610",
       ice: "Rohan Nair (555-0114)",
     },
@@ -176,16 +197,18 @@ export async function seedDemoClubOnDb(db: Database): Promise<void> {
       email: "owen.kim@example.com",
       firstName: "Owen",
       lastName: "Kim",
+      gender: "male",
       role: "member",
       status: "expired",
       tier: "individual",
+      startDaysAgo: 220,
+      expireDaysAhead: -30,
       usat: "198223",
       ice: "Grace Kim (555-0115)",
     },
   ];
 
   const userByEmail = new Map<string, string>();
-  const nextYear = offsetFromToday(365, 23, 59);
   const lastMonth = offsetFromToday(-30, 23, 59);
 
   for (const p of demoPeople) {
@@ -195,6 +218,7 @@ export async function seedDemoClubOnDb(db: Database): Promise<void> {
         email: p.email,
         firstName: p.firstName,
         lastName: p.lastName,
+        gender: p.gender,
         role: p.role,
         directoryOptIn: true,
         customFields: {
@@ -204,26 +228,27 @@ export async function seedDemoClubOnDb(db: Database): Promise<void> {
       })
       .onConflictDoUpdate({
         target: users.email,
-        set: { firstName: p.firstName, lastName: p.lastName, role: p.role },
+        set: { firstName: p.firstName, lastName: p.lastName, role: p.role, gender: p.gender },
       })
       .returning();
 
     userByEmail.set(u.email, u.id);
 
+    const expDate = p.status === "active" ? offsetFromToday(p.expireDaysAhead, 23, 59) : lastMonth;
     await db
       .insert(memberships)
       .values({
         userId: u.id,
         memberTypeId: tierBySlug.get(p.tier) ?? null,
         status: p.status,
-        startsAt: offsetFromToday(-60, 0, 0),
-        expiresAt: p.status === "active" ? nextYear : lastMonth,
+        startsAt: offsetFromToday(-p.startDaysAgo, 0, 0),
+        expiresAt: expDate,
       })
       .onConflictDoUpdate({
         target: memberships.userId,
         set: {
           status: p.status,
-          expiresAt: p.status === "active" ? nextYear : lastMonth,
+          expiresAt: expDate,
         },
       });
 
