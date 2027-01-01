@@ -65,9 +65,8 @@ export function classifyBackupKey(key: string, fallbackDate?: Date): BackupObjec
       if (!Number.isNaN(d.getTime())) parsedDate = d;
     }
   }
-  const effectiveDate = fallbackDate && !Number.isNaN(fallbackDate.getTime())
-    ? fallbackDate
-    : (parsedDate ?? new Date());
+  const effectiveDate = parsedDate
+    ?? (fallbackDate && !Number.isNaN(fallbackDate.getTime()) ? fallbackDate : new Date());
 
   const kindLabel =
     kind === "pre-restore" ? "Pre-restore snapshot" : kind === "daily" ? "Daily backup" : "Manual backup";

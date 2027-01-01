@@ -12,6 +12,7 @@ import {
 import { logAudit } from "../lib/audit.js";
 import { sha256 } from "../lib/crypto.js";
 import {
+  buildBackupStorageKey,
   createAndStoreBackup,
   decodeBackupBytes,
   encodeBackupGzip,
@@ -69,12 +70,75 @@ export function registerBackupRoutes(
 ) {
   const { db, config, appVersion, storage, githubOidcJwks } = deps;
 
+  async function ensureDemoBackupsSeeded(): Promise<void> {
+    if (!config.DEMO_MODE || storage.provider !== "memory") return;
+    const existing = await storage.list();
+    if (existing.length > 0) return;
+
+    const live = await exportClubBackup(db, config, appVersion);
+    const now = Date.now();
+    const dayMs = 86_400_000;
+
+    // Seed 3 realistic historical daily backups (-1d, -2d, -3d) so visitors can
+    // test the date dropdown, inspect/download differences, and test safe restore.
+    const removableUserIds = live.tables.users
+      .filter((u) => u.role === "member")
+      .slice(-2)
+      .map((u) => String(u.id));
+
+    for (const daysAgo of [1, 2, 3]) {
+      const snapDate = new Date(now - daysAgo * dayMs);
+      snapDate.setUTCHours(8, 0, 0, 0);
+      const dropIds = new Set(
+        daysAgo === 1 ? [] : daysAgo === 2 ? removableUserIds.slice(0, 1) : removableUserIds,
+      );
+      const usersSlice =
+        dropIds.size > 0
+          ? live.tables.users.filter((u) => !dropIds.has(String(u.id)))
+          : live.tables.users;
+      const keepUserIds = new Set(usersSlice.map((u) => String(u.id)));
+      const filterByUser = (rows: Array<Record<string, unknown>>, col = "userId") =>
+        dropIds.size > 0
+          ? rows.filter((r) => r[col] == null || keepUserIds.has(String(r[col])))
+          : rows;
+
+      const tables = {
+        ...live.tables,
+        users: usersSlice,
+        memberships: filterByUser(live.tables.memberships),
+        waiverAcceptances: filterByUser(live.tables.waiverAcceptances),
+        passkeyCredentials: filterByUser(live.tables.passkeyCredentials),
+        clubRoleAssignments: filterByUser(live.tables.clubRoleAssignments),
+        mailingListSubscriptions: filterByUser(live.tables.mailingListSubscriptions),
+        eventRegistrations: filterByUser(live.tables.eventRegistrations),
+        emailDeliveries: filterByUser(live.tables.emailDeliveries),
+        transactions: filterByUser(live.tables.transactions),
+        renewalReminderLogs: filterByUser(live.tables.renewalReminderLogs),
+      };
+      const counts = { ...live.counts };
+      for (const k of Object.keys(tables) as Array<keyof typeof tables>) {
+        counts[k] = tables[k].length;
+      }
+
+      const snap: ClubRosterBackupV1 = {
+        ...live,
+        createdAt: snapDate.toISOString(),
+        counts,
+        tables,
+      };
+      const gz = await encodeBackupGzip(snap);
+      const key = buildBackupStorageKey("daily", snapDate);
+      await storage.put(key, gz, "application/gzip");
+    }
+  }
+
   // List stored backups (newest first) + storage configuration status
   app.get("/api/v1/admin/backups", async (c) => {
     const auth = requireRole(c, ["admin"]);
     if ("error" in auth) return auth.error;
 
     try {
+      await ensureDemoBackupsSeeded();
       const backups = storage.configured ? await storage.list() : [];
       return c.json({
         storageProvider: storage.provider,
@@ -213,6 +277,7 @@ export function registerBackupRoutes(
     if (!storage.configured) {
       return c.json({ error: "Backup storage is not configured." }, 400);
     }
+    await ensureDemoBackupsSeeded();
 
     const bytes = await storage.get(key);
     if (!bytes) {
@@ -248,6 +313,7 @@ export function registerBackupRoutes(
     if (!storage.configured) {
       return c.json({ error: "Backup storage is not configured." }, 400);
     }
+    await ensureDemoBackupsSeeded();
 
     const bytes = await storage.get(key);
     if (!bytes) {
@@ -319,6 +385,7 @@ export function registerBackupRoutes(
       if (!storage.configured) {
         return c.json({ error: "Backup storage is not configured." }, 400);
       }
+      await ensureDemoBackupsSeeded();
       const bytes = await storage.get(key);
       if (!bytes) {
         return c.json({ error: `Backup not found: ${key}` }, 404);
