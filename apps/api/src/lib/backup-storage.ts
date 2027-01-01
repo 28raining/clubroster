@@ -108,8 +108,12 @@ export function createNoopBackupStorage(): BackupStorage {
   };
 }
 
-export function createMemoryBackupStorage(): BackupStorage {
-  const store = new Map<string, { data: Uint8Array; uploaded: Date }>();
+const DEMO_ISOLATE_BACKUP_STORE = new Map<string, { data: Uint8Array; uploaded: Date }>();
+
+export function createMemoryBackupStorage(
+  backingStore?: Map<string, { data: Uint8Array; uploaded: Date }>,
+): BackupStorage {
+  const store = backingStore ?? new Map<string, { data: Uint8Array; uploaded: Date }>();
 
   return {
     provider: "memory",
@@ -482,8 +486,11 @@ export function createBackupStorage(
   if (opts?.localStorage) {
     return opts.localStorage;
   }
-  if (opts?.memoryFallback || config.DEMO_MODE) {
+  if (opts?.memoryFallback) {
     return createMemoryBackupStorage();
+  }
+  if (config.DEMO_MODE) {
+    return createMemoryBackupStorage(DEMO_ISOLATE_BACKUP_STORE);
   }
   return createNoopBackupStorage();
 }
