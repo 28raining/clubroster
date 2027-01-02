@@ -72,6 +72,39 @@ export const CustomProfileFieldSchema = z.object({
 });
 export type CustomProfileField = z.infer<typeof CustomProfileFieldSchema>;
 
+export const MediaTagSchema = z.enum(["events", "emails", "general"]);
+export type MediaTag = z.infer<typeof MediaTagSchema>;
+
+export const EventImageSchema = z.object({
+  mediaId: z.string().trim().min(1).max(120).nullable().optional(),
+  url: z
+    .string()
+    .trim()
+    .min(1)
+    .max(500)
+    .refine(
+      (u) => u.startsWith("/api/v1/media/") || u.startsWith("https://") || u.startsWith("http://"),
+      "Image URL must be a ClubRoster media URL (/api/v1/media/...) or valid http(s) URL",
+    ),
+  alt: z.string().trim().max(240).optional(),
+});
+export type EventImage = z.infer<typeof EventImageSchema>;
+
+export const UploadMediaSchema = z.object({
+  fileName: z.string().trim().min(1).max(180),
+  mimeType: z.enum(["image/jpeg", "image/png", "image/webp", "image/gif"]),
+  dataBase64: z.string().min(1).max(4_500_000),
+  alt: z.string().trim().max(240).default(""),
+  tag: MediaTagSchema.default("general"),
+  width: z.number().int().min(1).max(12000).nullable().optional(),
+  height: z.number().int().min(1).max(12000).nullable().optional(),
+});
+
+export const UpdateMediaSchema = z.object({
+  alt: z.string().trim().max(240).optional(),
+  tag: MediaTagSchema.optional(),
+});
+
 export const EventActivitySchema = z.object({
   id: z
     .string()
@@ -84,6 +117,9 @@ export const EventActivitySchema = z.object({
   guestPriceCents: z.number().int().min(0).max(500000).nullable().optional(),
   capacity: z.number().int().min(1).max(2000).nullable().optional(),
   maxWaitlist: z.number().int().min(0).max(500).nullable().optional(),
+  startsAt: z.string().datetime().nullable().optional(),
+  endsAt: z.string().datetime().nullable().optional(),
+  membershipRequired: z.boolean().nullable().optional(),
 });
 export type EventActivity = z.infer<typeof EventActivitySchema>;
 
@@ -460,6 +496,7 @@ export const CreateEventSchema = z.object({
   maxGuestsPerMember: z.number().int().min(1).max(20).nullable().optional(),
   activities: z.array(EventActivitySchema).max(20).default([]),
   allowMultipleActivities: z.boolean().default(false),
+  images: z.array(EventImageSchema).max(10).default([]),
   membershipRequired: z.boolean().default(true),
   requireEventWaiver: z.boolean().default(false),
   guestWaiverText: z.string().max(20000).nullable().optional(),
@@ -489,6 +526,7 @@ export const UpdateEventSchema = z.object({
   maxGuestsPerMember: z.number().int().min(1).max(20).nullable().optional(),
   activities: z.array(EventActivitySchema).max(20).optional(),
   allowMultipleActivities: z.boolean().optional(),
+  images: z.array(EventImageSchema).max(10).optional(),
   membershipRequired: z.boolean().optional(),
   requireEventWaiver: z.boolean().optional(),
   guestWaiverText: z.string().max(20000).nullable().optional(),

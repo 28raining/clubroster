@@ -129,7 +129,36 @@ const BASE_STYLES = `
   .cr-cal-pill {
     font-size: 11px; font-weight: 600; padding: 2px 6px; border-radius: 5px;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block;
-    text-decoration: none;
+    text-decoration: none; cursor: pointer;
+  }
+  .cr-cal-pill.cr-cal-pill-past { opacity: 0.62; }
+  .cr-cal-pill.cr-cal-pill-past:hover { opacity: 0.92; }
+  .cr-card[id^="event-"] {
+    scroll-margin-top: var(--cr-scroll-offset, 84px);
+    transition: box-shadow 0.25s ease, border-color 0.25s ease;
+  }
+  .cr-card[id^="event-"].cr-card-highlight,
+  .cr-card[id^="event-"]:target {
+    border-color: var(--cr-accent, #0284c7);
+    box-shadow: 0 0 0 3px rgba(2, 132, 199, 0.22);
+  }
+  .cr-event-gallery {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+    gap: 10px;
+  }
+  .cr-event-gallery.cr-event-gallery-single {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .cr-event-gallery img {
+    width: 100%;
+    max-height: 280px;
+    object-fit: cover;
+    border-radius: 10px;
+    border: 1px solid var(--cr-border, #e2e8f0);
+    cursor: zoom-in;
+    display: block;
+    background: #f8fafc;
   }
   @keyframes cr-shimmer {
     0% { background-position: 200% 0; }
@@ -251,6 +280,263 @@ function formatDateTime(iso: string): string {
     hour: "numeric",
     minute: "2-digit",
   });
+}
+
+function formatActivityTimeWindow(startsAt?: string | null, endsAt?: string | null): string {
+  if (!startsAt && !endsAt) return "";
+  const fmtTime = (iso: string) =>
+    new Date(iso).toLocaleTimeString(undefined, {
+      hour: "numeric",
+      minute: "2-digit",
+    });
+  if (startsAt && endsAt) return `${fmtTime(startsAt)} – ${fmtTime(endsAt)}`;
+  if (startsAt) return `Starts ${fmtTime(startsAt)}`;
+  return `Ends ${fmtTime(endsAt!)}`;
+}
+
+/**
+ * Measures any visible fixed/sticky site navigation bar pinned to the top of the viewport,
+ * returning an appropriate scroll offset in pixels (header bottom + 16px breathing room, or
+ * 16px if there is no sticky header). Honors an explicit `--cr-scroll-offset` CSS variable
+ * on `:root` if the club has configured one.
+ */
+function detectStickyHeaderOffset(): number {
+  try {
+    const rootCustom = getComputedStyle(document.documentElement)
+      .getPropertyValue("--cr-scroll-offset")
+      .trim();
+    if (rootCustom) {
+      const parsed = parseFloat(rootCustom);
+      if (Number.isFinite(parsed) && parsed >= 0) return Math.round(parsed);
+    }
+
+    const vw = window.innerWidth || document.documentElement.clientWidth || 1024;
+    let maxBottom = 0;
+    const candidates = document.querySelectorAll<HTMLElement>(
+      "header, nav, [role='banner'], [class*='header'], [class*='nav'], [id*='header'], [id*='nav'], body > div, body > section",
+    );
+    const seen = new Set<HTMLElement>();
+    candidates.forEach((el) => {
+      if (seen.has(el)) return;
+      seen.add(el);
+      const style = getComputedStyle(el);
+      if (style.position !== "fixed" && style.position !== "sticky") return;
+      if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") return;
+      const rect = el.getBoundingClientRect();
+      if (rect.height <= 0 || rect.height >= 240) return;
+      if (rect.top > 4 || rect.bottom <= 0) return;
+      if (rect.width < vw * 0.5) return;
+      if (rect.bottom > maxBottom) maxBottom = rect.bottom;
+    });
+    return Math.round(maxBottom + 16);
+  } catch {
+    return 16;
+  }
+}
+
+function scrollToEventCard(card: HTMLElement): void {
+  const offset = detectStickyHeaderOffset();
+  const targetTop = Math.max(0, card.getBoundingClientRect().top + window.scrollY - offset);
+  window.scrollTo({ top: targetTop, behavior: "smooth" });
+  if (card.id) {
+    try {
+      history.replaceState(null, "", `#${card.id}`);
+    } catch {
+      // Ignore history API restrictions
+    }
+  }
+  card.classList.remove("cr-card-highlight");
+  // Force reflow so rapid repeated clicks retrigger highlight
+  void card.offsetWidth;
+  card.classList.add("cr-card-highlight");
+  window.setTimeout(() => {
+    card.classList.remove("cr-card-highlight");
+  }, 2000);
+}
+
+function openImageLightbox(url: string, alt: string): void {
+  injectGlobalStylesOnce();
+  const existing = document.getElementById("cr-image-lightbox");
+  if (existing) existing.remove();
+
+  const backdrop = document.createElement("div");
+  backdrop.id = "cr-image-lightbox";
+  backdrop.className = "cr-modal-backdrop";
+  backdrop.style.padding = "20px";
+
+  const close = () => {
+    document.removeEventListener("keydown", onKey);
+    backdrop.remove();
+  };
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === "Escape") close();
+  };
+  document.addEventListener("keydown", onKey);
+  backdrop.addEventListener("click", (e) => {
+    if (e.target === backdrop) close();
+  });
+
+  backdrop.innerHTML = `
+    <div style="position:relative;max-width:min(960px,95vw);max-height:90vh;display:flex;flex-direction:column;align-items:center;gap:10px;">
+      <button type="button" data-close aria-label="Close image" style="position:absolute;top:-12px;right:-12px;width:36px;height:36px;border-radius:999px;border:1px solid #cbd5e1;background:#fff;color:#0f172a;font-size:20px;line-height:1;cursor:pointer;box-shadow:0 4px 12px rgba(15,23,42,0.2);">&times;</button>
+      <img src="${escapeHtml(url)}" alt="${escapeHtml(alt)}" style="max-width:100%;max-height:82vh;object-fit:contain;border-radius:12px;background:#fff;box-shadow:0 20px 50px rgba(15,23,42,0.35);" />
+      ${alt ? `<div style="color:#f8fafc;font-size:13px;text-align:center;max-width:680px;background:rgba(15,23,42,0.72);padding:6px 12px;border-radius:8px;">${escapeHtml(alt)}</div>` : ""}
+    </div>
+  `;
+  backdrop.querySelector("[data-close]")?.addEventListener("click", close);
+  document.body.appendChild(backdrop);
+}
+
+function openEventDetailModal(
+  ev: ClubEvent,
+  user: ClubUser | null,
+  opts: { isPast: boolean; onJumpToList?: () => void },
+): void {
+  injectGlobalStylesOnce();
+  const existing = document.getElementById("cr-event-detail-modal");
+  if (existing) existing.remove();
+
+  const backdrop = document.createElement("div");
+  backdrop.id = "cr-event-detail-modal";
+  backdrop.className = "cr-modal-backdrop";
+
+  const close = () => {
+    document.removeEventListener("keydown", onKey);
+    backdrop.remove();
+  };
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === "Escape") close();
+  };
+  document.addEventListener("keydown", onKey);
+  backdrop.addEventListener("click", (e) => {
+    if (e.target === backdrop) close();
+  });
+
+  const isCanceled = Boolean(ev.canceledAt);
+  const detailsHidden = Boolean(ev.detailsHidden);
+  const evImages = Array.isArray(ev.images) ? ev.images : [];
+  const evActivities = Array.isArray(ev.activities) ? ev.activities : [];
+
+  backdrop.innerHTML = `
+    <div class="cr-modal" style="max-width:560px;max-height:88vh;overflow-y:auto;display:flex;flex-direction:column;gap:12px;">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;">
+        <div>
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:6px;">
+            ${isCanceled ? `<span class="cr-badge" style="background:#fee2e2;color:#b91c1c;font-weight:700;">CANCELED</span>` : ""}
+            ${opts.isPast && !isCanceled ? `<span class="cr-badge" style="background:#e2e8f0;color:#475569;">Past Event</span>` : ""}
+            <span class="cr-badge ${categoryClass(ev.category)}">${escapeHtml(ev.category)}</span>
+            ${
+              ev.membershipRequired && !ev.guestsAllowed
+                ? `<span class="cr-badge cr-badge-member">Members Only</span>`
+                : `<span class="cr-badge cr-badge-open">Open to Guests</span>`
+            }
+          </div>
+          <h3 style="margin:0;font-size:20px;${isCanceled ? "text-decoration:line-through;color:#64748b;" : ""}">${escapeHtml(ev.title)}</h3>
+        </div>
+        <button type="button" data-close aria-label="Close" style="background:none;border:none;font-size:22px;cursor:pointer;color:#64748b;line-height:1;">&times;</button>
+      </div>
+
+      ${
+        opts.isPast
+          ? `<div style="padding:10px 12px;border-radius:10px;background:#f1f5f9;border:1px solid #e2e8f0;color:#475569;font-size:13px;">
+              This event has already taken place.
+            </div>`
+          : ""
+      }
+
+      ${
+        isCanceled && ev.cancelReason
+          ? `<div style="padding:10px 12px;border-radius:10px;background:#fef2f2;border:1px solid #fecaca;color:#991b1b;font-size:13px;">
+              <strong>Canceled:</strong> ${escapeHtml(ev.cancelReason)}
+            </div>`
+          : ""
+      }
+
+      <div class="cr-muted" style="font-size:14px;display:flex;flex-direction:column;gap:4px;">
+        ${ev.startsAt ? `<div><strong>When:</strong> ${escapeHtml(formatDateTime(ev.startsAt))}${ev.endsAt ? ` &ndash; ${escapeHtml(new Date(ev.endsAt).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }))}` : ""}</div>` : ""}
+        ${ev.location && !detailsHidden ? `<div><strong>Where:</strong> ${escapeHtml(ev.location)}</div>` : ""}
+      </div>
+
+      ${
+        !detailsHidden && evImages.length > 0
+          ? `<div class="cr-event-gallery ${evImages.length === 1 ? "cr-event-gallery-single" : ""}">
+              ${evImages
+                .map(
+                  (img) =>
+                    `<img src="${escapeHtml(img.url)}" alt="${escapeHtml(img.alt || ev.title)}" loading="lazy" data-modal-zoom-img="${escapeHtml(img.url)}" />`,
+                )
+                .join("")}
+            </div>`
+          : ""
+      }
+
+      ${
+        detailsHidden
+          ? `<div style="padding:12px;border-radius:10px;background:#f8fafc;border:1px solid #e2e8f0;font-size:13px;color:#475569;">
+              Event details and location are visible to signed-in members.
+              <div style="margin-top:8px;">
+                <button type="button" class="cr-btn" style="padding:6px 12px;font-size:13px;" data-modal-signin>Sign in to view details</button>
+              </div>
+            </div>`
+          : `
+            ${ev.description ? `<div style="font-size:14px;line-height:1.6;color:#334155;">${renderSafeRichText(ev.description)}</div>` : ""}
+            ${
+              evActivities.length > 0
+                ? `<div style="display:flex;flex-direction:column;gap:6px;">
+                    <div style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.04em;color:#64748b;">Activities</div>
+                    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                      ${evActivities
+                        .map((a) => {
+                          const tw = formatActivityTimeWindow(a.startsAt, a.endsAt);
+                          const memBadge =
+                            ev.guestsAllowed && a.effectiveMembershipRequired === true
+                              ? " · Members Only"
+                              : "";
+                          return `<span class="cr-badge" style="background:#f1f5f9;color:#0f172a;border:1px solid #e2e8f0;font-weight:600;">${escapeHtml(a.name)} · ${formatPrice(a.priceCents)}${tw ? ` · ${escapeHtml(tw)}` : ""}${escapeHtml(memBadge)}</span>`;
+                        })
+                        .join("")}
+                    </div>
+                  </div>`
+                : ""
+            }
+            ${
+              user && ev.workoutNotes
+                ? `<div style="padding:10px 12px;border-radius:10px;background:#f8fafc;border:1px solid #e2e8f0;">
+                    <div style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.04em;color:#475569;margin-bottom:4px;">Workout Notes</div>
+                    <div style="font-size:13px;line-height:1.5;color:#334155;white-space:pre-line;">${escapeHtml(ev.workoutNotes)}</div>
+                  </div>`
+                : ""
+            }
+          `
+      }
+
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;flex-wrap:wrap;">
+        ${
+          !opts.isPast && opts.onJumpToList
+            ? `<button type="button" class="cr-btn" data-jump-list>Show on Calendar &amp; Register</button>`
+            : ""
+        }
+        <button type="button" class="cr-btn cr-btn-outline" data-close>Close</button>
+      </div>
+    </div>
+  `;
+
+  backdrop.querySelectorAll("[data-close]").forEach((el) => el.addEventListener("click", close));
+  backdrop.querySelectorAll<HTMLImageElement>("[data-modal-zoom-img]").forEach((img) => {
+    img.addEventListener("click", () => {
+      openImageLightbox(img.getAttribute("data-modal-zoom-img")!, img.getAttribute("alt") ?? "");
+    });
+  });
+  backdrop.querySelector("[data-modal-signin]")?.addEventListener("click", () => {
+    close();
+    openLoginModal();
+  });
+  backdrop.querySelector("[data-jump-list]")?.addEventListener("click", () => {
+    close();
+    opts.onJumpToList?.();
+  });
+
+  document.body.appendChild(backdrop);
 }
 
 function toSafeCheckoutTarget(url: string): string {
@@ -577,7 +863,7 @@ function openGuestRegisterModal(
     ev.guestWaiverText?.trim() ||
     (!ev.guestWaiverFileUrl ? defaultWaiverText : "");
 
-  const evActivities = ev.activities ?? [];
+  const evActivities = (ev.activities ?? []).filter((a) => a.effectiveMembershipRequired !== true);
   let selectedActivityId = evActivities[0]?.id ?? "";
 
   const render = () => {
@@ -652,7 +938,9 @@ function openGuestRegisterModal(
                     .map((a) => {
                       const ap = a.effectiveGuestPriceCents ?? a.guestPriceCents ?? a.priceCents;
                       const spots = a.spotsRemaining != null ? ` · ${a.spotsRemaining} spots left` : "";
-                      return `<option value="${escapeHtml(a.id)}" ${a.id === selectedActivityId ? "selected" : ""}>${escapeHtml(a.name)} (${formatPrice(ap)}${spots})</option>`;
+                      const timeWindow = formatActivityTimeWindow(a.startsAt, a.endsAt);
+                      const timeStr = timeWindow ? ` · ${timeWindow}` : "";
+                      return `<option value="${escapeHtml(a.id)}" ${a.id === selectedActivityId ? "selected" : ""}>${escapeHtml(a.name)} (${formatPrice(ap)}${timeStr}${spots})</option>`;
                     })
                     .join("")}
                 </select>
@@ -1104,7 +1392,11 @@ function openMemberGuestsModal(
                           style="margin-top:3px;"
                         />
                         <div>
-                          <div style="font-weight:600;font-size:14px;">${escapeHtml(act.name)}</div>
+                          <div style="font-weight:600;font-size:14px;">
+                            ${escapeHtml(act.name)}
+                            ${act.effectiveMembershipRequired === true ? `<span class="cr-badge" style="margin-left:6px;background:#f1f5f9;color:#475569;font-size:10px;">Members Only</span>` : ""}
+                          </div>
+                          ${formatActivityTimeWindow(act.startsAt, act.endsAt) ? `<div class="cr-muted" style="font-size:12px;">${escapeHtml(formatActivityTimeWindow(act.startsAt, act.endsAt))}</div>` : ""}
                           ${act.description ? `<div class="cr-muted" style="font-size:12px;">${escapeHtml(act.description)}</div>` : ""}
                           ${spotsText ? `<div class="cr-muted" style="font-size:12px;">${escapeHtml(spotsText)}</div>` : ""}
                         </div>
@@ -2111,6 +2403,12 @@ class CrCalendarElement extends HTMLElement {
         });
       });
 
+      listEl.querySelectorAll<HTMLImageElement>("[data-zoom-img]").forEach((img) => {
+        img.addEventListener("click", () => {
+          openImageLightbox(img.getAttribute("data-zoom-img")!, img.getAttribute("alt") ?? "");
+        });
+      });
+
       listEl.querySelectorAll("[data-cancel]").forEach((btn) => {
         btn.addEventListener("click", async () => {
           const eventId = btn.getAttribute("data-cancel")!;
@@ -2156,6 +2454,45 @@ class CrCalendarElement extends HTMLElement {
 
       gridWrapEl.querySelectorAll("[data-open-signin]").forEach((btn) => {
         btn.addEventListener("click", () => openLoginModal());
+      });
+
+      // Apply auto-detected sticky header offset to CSS variable if the club didn't override it
+      const detectedOffset = detectStickyHeaderOffset();
+      const rootCustom = getComputedStyle(document.documentElement)
+        .getPropertyValue("--cr-scroll-offset")
+        .trim();
+      if (!rootCustom) {
+        this.style.setProperty("--cr-scroll-offset", `${detectedOffset}px`);
+      }
+
+      gridWrapEl.querySelectorAll<HTMLAnchorElement>("[data-pill-event-id]").forEach((pill) => {
+        pill.addEventListener("click", (e) => {
+          e.preventDefault();
+          const evId = pill.getAttribute("data-pill-event-id");
+          if (!evId) return;
+          const card = document.getElementById(`event-${evId}`);
+          if (card) {
+            scrollToEventCard(card);
+            return;
+          }
+          const targetEv = this.allEvents.find((ev) => ev.id === evId);
+          if (!targetEv) return;
+          const isPast = isPastEvent(targetEv);
+          openEventDetailModal(targetEv, this.auth.user, {
+            isPast,
+            onJumpToList: isPast
+              ? undefined
+              : () => {
+                  this.viewScope = "upcoming";
+                  this.selectedCategories.add(targetEv.category);
+                  this.renderView();
+                  requestAnimationFrame(() => {
+                    const nextCard = document.getElementById(`event-${evId}`);
+                    if (nextCard) scrollToEventCard(nextCard);
+                  });
+                },
+          });
+        });
       });
     }
   }
@@ -2317,11 +2654,11 @@ class CrCalendarElement extends HTMLElement {
           </div>
         `;
       }
-    } else if (user && ev.membershipRequired && user.membershipStatus !== "active" && user.role === "member") {
+    } else if (user && ev.membershipRequired && !ev.guestsAllowed && user.membershipStatus !== "active" && user.role === "member") {
       actionHtml = `<a href="/join.html" class="cr-btn cr-btn-outline">Renew Membership to Register</a>`;
     } else if (!hasActivities && isHardFull) {
       actionHtml = `<button type="button" class="cr-btn cr-btn-outline" disabled>${isWaitlistFull ? "Waitlist Full" : "Event Full"}</button>`;
-    } else if (!user && !ev.membershipRequired) {
+    } else if (!user && (ev.guestsAllowed || !ev.membershipRequired)) {
       const label = hasActivities
         ? "Choose Activity & Register as Guest"
         : canJoinWaitlist
@@ -2381,7 +2718,11 @@ class CrCalendarElement extends HTMLElement {
                   : a.confirmedCount != null
                     ? ` · ${a.confirmedCount} going`
                     : "";
-              return `<span class="cr-badge" style="background:#f1f5f9;color:#0f172a;border:1px solid #e2e8f0;font-weight:600;">${escapeHtml(a.name)} · ${formatPrice(a.priceCents)}${escapeHtml(spots)}</span>`;
+              const timeWindow = formatActivityTimeWindow(a.startsAt, a.endsAt);
+              const timePart = timeWindow ? ` · ${timeWindow}` : "";
+              const memBadge =
+                ev.guestsAllowed && a.effectiveMembershipRequired === true ? " · Members Only" : "";
+              return `<span class="cr-badge" style="background:#f1f5f9;color:#0f172a;border:1px solid #e2e8f0;font-weight:600;">${escapeHtml(a.name)} · ${formatPrice(a.priceCents)}${escapeHtml(timePart)}${escapeHtml(spots)}${escapeHtml(memBadge)}</span>`;
             })
             .join("")}
         </div>
@@ -2447,6 +2788,26 @@ class CrCalendarElement extends HTMLElement {
           <span><strong>Where:</strong> ${whereHtml}</span>
           <span><strong>Roster:</strong> ${rosterHtml}</span>
         </div>
+        ${
+          ev.images && ev.images.length > 0
+            ? `
+          <div class="cr-event-gallery ${ev.images.length === 1 ? "cr-event-gallery-single" : ""}">
+            ${ev.images
+              .map(
+                (img) => `
+              <img
+                src="${escapeHtml(img.url)}"
+                alt="${escapeHtml(img.alt || ev.title)}"
+                loading="lazy"
+                data-zoom-img="${escapeHtml(img.url)}"
+              />
+            `,
+              )
+              .join("")}
+          </div>
+        `
+            : ""
+        }
         ${ev.description ? `<p style="margin:0;font-size:14px;line-height:1.55;color:#334155;white-space:pre-line;">${renderSafeRichText(ev.description)}</p>` : ""}
         ${myGuestsHtml}
         ${
@@ -2501,9 +2862,11 @@ class CrCalendarElement extends HTMLElement {
       const isToday = key === todayKey;
       const dayEvents = eventsByDayKey.get(key) ?? [];
 
+      const startOfTodayMs = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
       const pills = dayEvents
         .map((ev) => {
           const isCanceled = Boolean(ev.canceledAt);
+          const isPastPill = Boolean(ev.endsAt && new Date(ev.endsAt).getTime() < startOfTodayMs);
           const check = !isCanceled && ev.myRegistration?.status === "confirmed" ? "&#10003; " : "";
           const timeStr = ev.startsAt
             ? new Date(ev.startsAt).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
@@ -2511,7 +2874,7 @@ class CrCalendarElement extends HTMLElement {
           const pillStyle = isCanceled
             ? `style="background:#fee2e2;color:#b91c1c;text-decoration:line-through;"`
             : this.getCategoryBadgeStyle(ev.category);
-          return `<a href="#event-${ev.id}" class="cr-cal-pill ${categoryClass(ev.category)}" ${pillStyle} title="${escapeHtml(`${isCanceled ? "[CANCELED] " : ""}${ev.title} (${timeStr})`)}">${check}${escapeHtml(ev.title)}</a>`;
+          return `<a href="#event-${ev.id}" data-pill-event-id="${ev.id}" class="cr-cal-pill ${categoryClass(ev.category)}${isPastPill ? " cr-cal-pill-past" : ""}" ${pillStyle} title="${escapeHtml(`${isCanceled ? "[CANCELED] " : ""}${ev.title}${timeStr ? ` (${timeStr})` : ""}${isPastPill ? " — Past Event" : ""}`)}">${check}${escapeHtml(ev.title)}</a>`;
         })
         .join("");
 

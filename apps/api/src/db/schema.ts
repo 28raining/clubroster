@@ -18,6 +18,15 @@ export interface EventActivityRow {
   guestPriceCents?: number | null;
   capacity?: number | null;
   maxWaitlist?: number | null;
+  startsAt?: string | null;
+  endsAt?: string | null;
+  membershipRequired?: boolean | null;
+}
+
+export interface EventImageRow {
+  mediaId?: string | null;
+  url: string;
+  alt?: string;
 }
 
 export const memberTypes = sqliteTable("member_types", {
@@ -167,6 +176,10 @@ export const events = sqliteTable(
     allowMultipleActivities: integer("allow_multiple_activities", { mode: "boolean" })
       .notNull()
       .default(false),
+    images: text("images", { mode: "json" })
+      .$type<EventImageRow[]>()
+      .notNull()
+      .$defaultFn(() => []),
     membershipRequired: integer("membership_required", { mode: "boolean" }).notNull().default(true),
     requireEventWaiver: integer("require_event_waiver", { mode: "boolean" }).notNull().default(false),
     guestWaiverText: text("guest_waiver_text"),
@@ -498,4 +511,25 @@ export const renewalReminderLogs = sqliteTable(
     sentAt: nowMs("sent_at"),
   },
   (t) => [uniqueIndex("renewal_reminder_uidx").on(t.userId, t.expiresAt, t.milestone)],
+);
+
+export const mediaAssets = sqliteTable(
+  "media_assets",
+  {
+    id: uuidPk(),
+    storageKey: text("storage_key").notNull().unique(),
+    fileName: text("file_name").notNull(),
+    mimeType: text("mime_type").notNull(),
+    sizeBytes: integer("size_bytes").notNull(),
+    width: integer("width"),
+    height: integer("height"),
+    alt: text("alt").notNull().default(""),
+    tag: text("tag").notNull().default("general"), // events | emails | general
+    uploadedBy: text("uploaded_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: nowMs("created_at"),
+  },
+  (t) => [
+    index("media_assets_tag_idx").on(t.tag),
+    index("media_assets_created_idx").on(t.createdAt),
+  ],
 );

@@ -34,6 +34,10 @@ export interface ClubEventActivity {
   effectiveGuestPriceCents?: number;
   capacity?: number | null;
   maxWaitlist?: number | null;
+  startsAt?: string | null;
+  endsAt?: string | null;
+  membershipRequired?: boolean | null;
+  effectiveMembershipRequired?: boolean;
   confirmedCount?: number | null;
   offeredCount?: number | null;
   waitlistedCount?: number | null;
@@ -60,6 +64,7 @@ export interface ClubEvent {
   maxGuestsPerMember?: number | null;
   activities?: ClubEventActivity[];
   allowMultipleActivities?: boolean;
+  images?: Array<{ mediaId?: string | null; url: string; alt?: string }>;
   membershipRequired: boolean;
   requireEventWaiver?: boolean;
   guestsAllowed?: boolean;

@@ -13,6 +13,7 @@ import {
   events,
   mailingLists,
   mailingListSubscriptions,
+  mediaAssets,
   memberships,
   memberTypes,
   passkeyCredentials,
@@ -45,6 +46,7 @@ export const BACKUP_TABLE_NAMES = [
   "emailDeliveries",
   "transactions",
   "renewalReminderLogs",
+  "mediaAssets",
 ] as const;
 
 export type BackupTableName = (typeof BACKUP_TABLE_NAMES)[number];
@@ -85,6 +87,7 @@ export const ClubRosterBackupSchema = z.object({
     emailDeliveries: z.array(z.record(z.string(), z.unknown())).default([]),
     transactions: z.array(z.record(z.string(), z.unknown())).default([]),
     renewalReminderLogs: z.array(z.record(z.string(), z.unknown())).default([]),
+    mediaAssets: z.array(z.record(z.string(), z.unknown())).default([]),
   }),
 });
 
@@ -159,6 +162,7 @@ export async function exportClubBackup(
     rEmailDeliveries,
     rTransactions,
     rRenewalLogs,
+    rMediaAssets,
   ] = await Promise.all([
     db.select().from(clubSettings),
     db.select().from(memberTypes),
@@ -176,6 +180,7 @@ export async function exportClubBackup(
     db.select().from(emailDeliveries),
     db.select().from(transactions),
     db.select().from(renewalReminderLogs),
+    db.select().from(mediaAssets),
   ]);
 
   const tables: Record<BackupTableName, Array<Record<string, unknown>>> = {
@@ -195,6 +200,7 @@ export async function exportClubBackup(
     emailDeliveries: rEmailDeliveries as unknown as Array<Record<string, unknown>>,
     transactions: rTransactions as unknown as Array<Record<string, unknown>>,
     renewalReminderLogs: rRenewalLogs as unknown as Array<Record<string, unknown>>,
+    mediaAssets: rMediaAssets as unknown as Array<Record<string, unknown>>,
   };
 
   const counts = {} as Record<BackupTableName, number>;
@@ -358,6 +364,7 @@ export async function restoreClubBackup(deps: {
 
   // 2. Delete durable tables in strict child -> parent foreign-key order
   await db.batch([
+    db.delete(mediaAssets),
     db.delete(renewalReminderLogs),
     db.delete(transactions),
     db.delete(emailDeliveries),
@@ -488,6 +495,12 @@ export async function restoreClubBackup(deps: {
     renewalReminderLogs,
     t.renewalReminderLogs.map((r) => reviveRowDates(r, ["expiresAt", "sentAt"], [])),
     5,
+  );
+  await batchInsertRows(
+    db,
+    mediaAssets,
+    t.mediaAssets.map((r) => reviveRowDates(r, ["createdAt"], [])),
+    11,
   );
 
   // Re-insert preserved active sessions whose user still exists in the restored users table

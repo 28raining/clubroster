@@ -24,6 +24,28 @@ export interface AuthUser {
   membershipStatus: string;
 }
 
+export interface EventImageItem {
+  mediaId?: string;
+  url: string;
+  alt?: string;
+}
+
+export interface MediaAssetItem {
+  id: string;
+  url: string;
+  fullUrl?: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  width: number | null;
+  height: number | null;
+  alt: string;
+  tag: "events" | "emails" | "general";
+  createdAt: string;
+  usedByEventCount: number;
+  usedByEventTitles: string[];
+}
+
 export interface EventActivityItem {
   id: string;
   name: string;
@@ -33,6 +55,10 @@ export interface EventActivityItem {
   effectiveGuestPriceCents?: number;
   capacity?: number | null;
   maxWaitlist?: number | null;
+  startsAt?: string | null;
+  endsAt?: string | null;
+  membershipRequired?: boolean | null;
+  effectiveMembershipRequired?: boolean;
   confirmedCount?: number | null;
   offeredCount?: number | null;
   waitlistedCount?: number | null;
@@ -59,6 +85,7 @@ export interface SessionEvent {
   maxGuestsPerMember?: number | null;
   activities?: EventActivityItem[];
   allowMultipleActivities?: boolean;
+  images?: EventImageItem[];
   membershipRequired: boolean;
   requireEventWaiver?: boolean;
   guestsAllowed?: boolean;

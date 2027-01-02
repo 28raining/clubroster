@@ -4858,4 +4858,263 @@ describe("ClubRoster API End-to-End Integration (SQLite / Hono)", () => {
     expect(res6.statusCode).toBe(200);
     expect(res6.json().membershipHistory).toHaveLength(6);
   });
+
+  it("supports Media Library upload/serve/usage/force-delete, event images, and MCP event & media tools", async () => {
+    const admin = await signInAs("admin@thedemoclub.org");
+    // Obtain a Bearer JWT for MCP tool calls
+    built.emailSender.clearMemory();
+    await inject({
+      method: "POST",
+      url: "/api/v1/auth/magic-link",
+      payload: { email: "admin@thedemoclub.org" },
+    });
+    const code = built.emailSender
+      .getSentMemory()
+      .find((m) => m.to === "admin@thedemoclub.org")
+      ?.text.match(/6-digit code:\s*(\d{6})/)?.[1];
+    expect(code).toBeTruthy();
+    const tokenRes = await inject({
+      method: "POST",
+      url: "/api/v1/auth/verify-code",
+      payload: { email: "admin@thedemoclub.org", code, issueBearerToken: true },
+    });
+    const bearer = tokenRes.json().bearerToken as string;
+    expect(bearer).toBeTruthy();
+
+    const callMcp = async (name: string, args: Record<string, unknown>) => {
+      const res = await inject({
+        method: "POST",
+        url: "/mcp",
+        headers: { authorization: `Bearer ${bearer}` },
+        payload: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } },
+      });
+      expect(res.statusCode).toBe(200);
+      const result = res.json().result;
+      const text = result.content?.[0]?.text ?? "{}";
+      return { isError: Boolean(result.isError), data: JSON.parse(text) };
+    };
+
+    // Valid 1x1 PNG (68 bytes)
+    const pngBase64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==";
+
+    // 1. Rejects non-image payload disguised as PNG (magic-byte check)
+    const badRes = await inject({
+      method: "POST",
+      url: "/api/v1/admin/media",
+      headers: { cookie: admin.cookie },
+      payload: {
+        fileName: "evil.png",
+        mimeType: "image/png",
+        dataBase64: Buffer.from("not actually a png file").toString("base64"),
+      },
+    });
+    expect(badRes.statusCode).toBe(400);
+
+    // 2. Upload via MCP upload_media
+    const up = await callMcp("upload_media", {
+      fileName: "route-map.png",
+      mimeType: "image/png",
+      dataBase64: pngBase64,
+      alt: "Bay Trail 10K Route Map",
+      tag: "events",
+      width: 1,
+      height: 1,
+    });
+    expect(up.isError).toBe(false);
+    const mediaId = up.data.media.id as string;
+    const mediaUrl = up.data.media.url as string;
+    expect(mediaUrl).toBe(`/api/v1/media/${mediaId}`);
+
+    // 3. Publicly served with immutable caching (no auth required)
+    const pubImg = await inject({ method: "GET", url: mediaUrl });
+    expect(pubImg.statusCode).toBe(200);
+    expect(pubImg.headers.get("content-type")).toBe("image/png");
+    expect(pubImg.headers.get("cache-control")).toContain("immutable");
+
+    // 4. Create event via MCP attaching the image
+    const futureStart = new Date(Date.now() + 1000 * 60 * 60 * 24 * 12).toISOString();
+    const futureEnd = new Date(Date.now() + 1000 * 60 * 60 * 24 * 12 + 7200_000).toISOString();
+    const evCreate = await callMcp("create_event", {
+      title: "Bay Trail Long Run",
+      category: "run",
+      location: "Shoreline Park",
+      startsAt: futureStart,
+      endsAt: futureEnd,
+      visibility: "public",
+      membershipRequired: false,
+      images: [{ mediaId, url: mediaUrl, alt: "Bay Trail 10K Route Map" }],
+    });
+    expect(evCreate.isError).toBe(false);
+    const createdEventId = evCreate.data.event.id as string;
+    expect(evCreate.data.event.images).toHaveLength(1);
+
+    // 5. list_media reports usedByEventCount === 1
+    const listed = await callMcp("list_media", { tag: "events" });
+    expect(listed.isError).toBe(false);
+    const matched = (listed.data.items as Array<{ id: string; usedByEventCount: number; usedByEventTitles: string[] }>).find(
+      (m) => m.id === mediaId,
+    );
+    expect(matched?.usedByEventCount).toBe(1);
+    expect(matched?.usedByEventTitles).toContain("Bay Trail Long Run");
+
+    // 6. DELETE without force=true returns 409 MEDIA_IN_USE
+    const blockedDel = await inject({
+      method: "DELETE",
+      url: `/api/v1/admin/media/${mediaId}`,
+      headers: { cookie: admin.cookie },
+    });
+    expect(blockedDel.statusCode).toBe(409);
+    expect(blockedDel.json().code).toBe("MEDIA_IN_USE");
+
+    // 7. MCP update_event, cancel_event, restore_event
+    const upd = await callMcp("update_event", {
+      eventId: createdEventId,
+      title: "Bay Trail Long Run (Updated)",
+      location: "Shoreline Boathouse",
+    });
+    expect(upd.isError).toBe(false);
+    expect(upd.data.event.title).toBe("Bay Trail Long Run (Updated)");
+
+    const canc = await callMcp("cancel_event", {
+      eventId: createdEventId,
+      reason: "Heavy rain",
+      notifyAttendeesEmail: false,
+    });
+    expect(canc.isError).toBe(false);
+    expect(canc.data.canceledCount).toBe(1);
+
+    const rest = await callMcp("restore_event", { eventId: createdEventId });
+    expect(rest.isError).toBe(false);
+    expect(rest.data.ok).toBe(true);
+
+    // 8. MCP delete_media with force=true detaches from event and removes binary
+    const forceDel = await callMcp("delete_media", { id: mediaId, force: true });
+    expect(forceDel.isError).toBe(false);
+    expect(forceDel.data.detachedFromEvents).toBe(1);
+
+    const gone = await inject({ method: "GET", url: mediaUrl });
+    expect(gone.statusCode).toBe(404);
+
+    // Cleanup created event
+    await inject({
+      method: "DELETE",
+      url: `/api/v1/events/${createdEventId}`,
+      headers: { cookie: admin.cookie },
+    });
+  });
+
+  it("enforces per-activity startsAt/endsAt time windows and membershipRequired overrides", async () => {
+    const admin = await signInAs("admin@thedemoclub.org");
+    const activeMember = await signInAs("maya.chen@example.com");
+
+    const baseStart = new Date(Date.now() + 1000 * 60 * 60 * 24 * 15);
+    const baseEnd = new Date(baseStart.getTime() + 4 * 3600_000);
+    const act1Start = new Date(baseStart.getTime()).toISOString();
+    const act1End = new Date(baseStart.getTime() + 2 * 3600_000).toISOString();
+    const act2Start = new Date(baseStart.getTime() + 2 * 3600_000).toISOString();
+    const act2End = baseEnd.toISOString();
+
+    const createRes = await inject({
+      method: "POST",
+      url: "/api/v1/events",
+      headers: { cookie: admin.cookie },
+      payload: {
+        title: "Season Kickoff Party & Volunteer Setup",
+        category: "social",
+        location: "Clubhouse Pavilion",
+        startsAt: baseStart.toISOString(),
+        endsAt: baseEnd.toISOString(),
+        visibility: "public",
+        membershipRequired: false,
+        activities: [
+          {
+            id: "setup-crew",
+            name: "Volunteer Setup Crew",
+            priceCents: 0,
+            startsAt: act1Start,
+            endsAt: act1End,
+            membershipRequired: true,
+          },
+          {
+            id: "open-social",
+            name: "Open House Social",
+            priceCents: 0,
+            startsAt: act2Start,
+            endsAt: act2End,
+            membershipRequired: false,
+          },
+        ],
+      },
+    });
+    expect(createRes.statusCode).toBe(201);
+    const eventId = createRes.json().event.id as string;
+
+    // Public list returns per-activity time windows & effectiveMembershipRequired
+    const listRes = await inject({ method: "GET", url: "/api/v1/events" });
+    const ev = (listRes.json().events as Array<{
+      id: string;
+      guestsAllowed: boolean;
+      activities: Array<{
+        id: string;
+        startsAt: string | null;
+        endsAt: string | null;
+        membershipRequired: boolean | null;
+        effectiveMembershipRequired: boolean;
+      }>;
+    }>).find((e) => e.id === eventId);
+    expect(ev).toBeTruthy();
+    expect(ev!.guestsAllowed).toBe(true);
+    const setupAct = ev!.activities.find((a) => a.id === "setup-crew");
+    const socialAct = ev!.activities.find((a) => a.id === "open-social");
+    expect(setupAct?.startsAt).toBe(act1Start);
+    expect(setupAct?.effectiveMembershipRequired).toBe(true);
+    expect(socialAct?.startsAt).toBe(act2Start);
+    expect(socialAct?.effectiveMembershipRequired).toBe(false);
+
+    // Non-member guest blocked from member-only activity
+    const guestBlocked = await inject({
+      method: "POST",
+      url: `/api/v1/events/${eventId}/register-guest`,
+      payload: {
+        firstName: "Sam",
+        lastName: "Visitor",
+        email: "sam.visitor.act@example.com",
+        activityId: "setup-crew",
+        waiverAccepted: true,
+      },
+    });
+    expect(guestBlocked.statusCode).toBe(403);
+    expect(guestBlocked.json().code).toBe("MEMBERSHIP_REQUIRED");
+
+    // Non-member guest allowed on public activity
+    const guestOk = await inject({
+      method: "POST",
+      url: `/api/v1/events/${eventId}/register-guest`,
+      payload: {
+        firstName: "Sam",
+        lastName: "Visitor",
+        email: "sam.visitor.act@example.com",
+        activityId: "open-social",
+        waiverAccepted: true,
+      },
+    });
+    expect(guestOk.statusCode).toBe(201);
+
+    // Active member allowed on member-only activity
+    const memberOk = await inject({
+      method: "POST",
+      url: `/api/v1/events/${eventId}/register`,
+      headers: { cookie: activeMember.cookie },
+      payload: { activityId: "setup-crew" },
+    });
+    expect(memberOk.statusCode).toBe(201);
+
+    // Cleanup
+    await inject({
+      method: "DELETE",
+      url: `/api/v1/events/${eventId}`,
+      headers: { cookie: admin.cookie },
+    });
+  });
 });

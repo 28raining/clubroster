@@ -11,6 +11,8 @@ import { createClubRosterApp } from "./app.js";
 import { createNodeSmtpSender } from "./lib/email-smtp.js";
 import { createBackupStorage } from "./lib/backup-storage.js";
 import { createNodeLocalBackupStorage } from "./lib/backup-storage-node.js";
+import { createMediaStorage } from "./lib/media-storage.js";
+import { createNodeLocalMediaStorage } from "./lib/media-storage-node.js";
 import type { AppEnv } from "./lib/auth-context.js";
 import type { Database } from "./db/index.js";
 import { checkPageVisibility } from "./lib/page-visibility.js";
@@ -95,11 +97,14 @@ async function main() {
   const smtpSend = createNodeSmtpSender(config);
   const localBackupStorage = createNodeLocalBackupStorage(config.BACKUP_LOCAL_DIR || "./backups");
   const backupStorage = createBackupStorage(config, { localStorage: localBackupStorage });
+  const localMediaStorage = createNodeLocalMediaStorage(config.MEDIA_LOCAL_DIR || "./media");
+  const mediaStorage = createMediaStorage(config, { localStorage: localMediaStorage });
   const built = createClubRosterApp({
     db,
     config,
     smtpSend,
     backupStorage,
+    mediaStorage,
     onClose: () => {
       client.close();
     },

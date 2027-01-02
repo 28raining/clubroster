@@ -26,6 +26,7 @@ export interface WorkerEnv {
   ASSETS?: AssetsBinding;
   SEND_EMAIL?: CloudflareSendEmailBinding;
   BACKUPS_BUCKET?: R2BucketLike;
+  MEDIA_BUCKET?: R2BucketLike;
   [key: string]: unknown;
 }
 
@@ -42,10 +43,11 @@ async function probeSchemaReady(d1: D1Database, requireSeededUser: boolean): Pro
       d1.prepare("SELECT available_from FROM member_types LIMIT 1"),
       d1.prepare("SELECT id FROM club_roles LIMIT 1"),
       d1.prepare("SELECT client_id FROM oauth_clients LIMIT 1"),
-      d1.prepare("SELECT guest_waiver_file_name, require_event_waiver, slack_auto_post_hours_before FROM events LIMIT 1"),
-      d1.prepare("SELECT guest_waiver_accepted_at FROM event_registrations LIMIT 1"),
+      d1.prepare("SELECT guest_waiver_file_name, require_event_waiver, slack_auto_post_hours_before, visibility, max_waitlist, images FROM events LIMIT 1"),
+      d1.prepare("SELECT guest_waiver_accepted_at, waitlist_offer_token FROM event_registrations LIMIT 1"),
       d1.prepare("SELECT status, scheduled_for, member_type_slug FROM announcements LIMIT 1"),
       d1.prepare("SELECT id FROM renewal_reminder_logs LIMIT 1"),
+      d1.prepare("SELECT id FROM media_assets LIMIT 1"),
     ]);
     if (requireSeededUser) {
       return Array.isArray(uRes?.results) && uRes.results.length > 0;
@@ -169,6 +171,7 @@ export default {
         config,
         cfEmailBinding: env.SEND_EMAIL,
         r2BackupBucket: env.BACKUPS_BUCKET,
+        r2MediaBucket: env.MEDIA_BUCKET,
       });
       return app.fetch(request);
     }
@@ -189,6 +192,7 @@ export default {
       config,
       cfEmailBinding: env.SEND_EMAIL,
       r2BackupBucket: env.BACKUPS_BUCKET,
+      r2MediaBucket: env.MEDIA_BUCKET,
     });
     return app.fetch(request);
   },

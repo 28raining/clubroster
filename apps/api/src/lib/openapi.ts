@@ -262,6 +262,33 @@ export function buildOpenApiSpec(config: AppConfig, version = "0.5.0") {
       },
       required: ["ok", "restored", "failed", "restoredUserIds", "errors"],
     },
+    EventImage: {
+      type: "object",
+      properties: {
+        mediaId: { type: "string" },
+        url: { type: "string" },
+        alt: { type: "string" },
+      },
+      required: ["url"],
+    },
+    MediaAsset: {
+      type: "object",
+      properties: {
+        id: { type: "string" },
+        url: { type: "string", description: "Public immutable URL (/api/v1/media/{id})" },
+        fileName: { type: "string" },
+        mimeType: { type: "string", enum: ["image/jpeg", "image/png", "image/webp", "image/gif"] },
+        sizeBytes: { type: "integer" },
+        width: { type: ["integer", "null"] },
+        height: { type: ["integer", "null"] },
+        alt: { type: "string" },
+        tag: { type: "string", enum: ["events", "emails", "general"] },
+        createdAt: { type: "string", format: "date-time" },
+        usedByEventCount: { type: "integer" },
+        usedByEventTitles: { type: "array", items: { type: "string" } },
+      },
+      required: ["id", "url", "fileName", "mimeType", "sizeBytes", "alt", "tag", "createdAt"],
+    },
     EventItem: {
       type: "object",
       properties: {
@@ -284,6 +311,7 @@ export function buildOpenApiSpec(config: AppConfig, version = "0.5.0") {
         guestWaiverText: { type: ["string", "null"] },
         guestWaiverFileName: { type: ["string", "null"] },
         guestWaiverFileUrl: { type: ["string", "null"] },
+        images: { type: "array", items: ref("EventImage") },
         seriesId: { type: ["string", "null"] },
         slackPostedAt: { type: ["string", "null"], format: "date-time" },
         slackAutoPostHoursBefore: { type: ["integer", "null"] },
@@ -1629,6 +1657,90 @@ export function buildOpenApiSpec(config: AppConfig, version = "0.5.0") {
             true,
           ),
           responses: { "200": jsonResponse("Restored with preRestoreBackupKey"), ...standardErrorResponses(true) },
+        },
+      },
+      "/api/v1/media/{id}": {
+        get: {
+          tags: ["media"],
+          summary: "Publicly serve an uploaded media image with immutable cache headers",
+          parameters: [pathParam("id", "Media asset ID")],
+          responses: { "200": { description: "Binary image response (JPEG, PNG, WebP, or GIF)" }, "404": { description: "Media not found" } },
+        },
+      },
+      "/api/v1/admin/media": {
+        get: {
+          tags: ["media", "admin"],
+          summary: "List media library images with event usage counts (coach/admin)",
+          security: AUTH_SECURITY,
+          parameters: [
+            queryParam("tag", "Optional tag filter", { type: "string", enum: ["events", "emails", "general"] }),
+            queryParam("q", "Optional search substring matching fileName or alt text", { type: "string" }),
+          ],
+          responses: {
+            "200": jsonResponse("Media library list", {
+              type: "object",
+              properties: {
+                storageProvider: { type: "string" },
+                configured: { type: "boolean" },
+                items: { type: "array", items: ref("MediaAsset") },
+              },
+            }),
+            ...standardErrorResponses(),
+          },
+        },
+        post: {
+          tags: ["media", "admin"],
+          summary: "Upload a JPEG, PNG, WebP, or GIF image (<= 3 MB) via multipart/form-data or JSON base64 (coach/admin)",
+          security: AUTH_SECURITY,
+          requestBody: jsonBody(
+            {
+              type: "object",
+              properties: {
+                fileName: { type: "string" },
+                mimeType: { type: "string", enum: ["image/jpeg", "image/png", "image/webp", "image/gif"] },
+                dataBase64: { type: "string", description: "Base64 or data-URI encoded image payload" },
+                alt: { type: "string" },
+                tag: { type: "string", enum: ["events", "emails", "general"] },
+                width: { type: "integer" },
+                height: { type: "integer" },
+              },
+              required: ["fileName", "dataBase64"],
+            },
+            false,
+          ),
+          responses: {
+            "201": jsonResponse("Uploaded media asset", {
+              type: "object",
+              properties: { media: ref("MediaAsset") },
+            }),
+            ...standardErrorResponses(true),
+          },
+        },
+      },
+      "/api/v1/admin/media/{id}": {
+        patch: {
+          tags: ["media", "admin"],
+          summary: "Update alt text or tag on a media library image (coach/admin)",
+          security: AUTH_SECURITY,
+          parameters: [pathParam("id", "Media asset ID")],
+          requestBody: jsonBody({
+            type: "object",
+            properties: {
+              alt: { type: "string" },
+              tag: { type: "string", enum: ["events", "emails", "general"] },
+            },
+          }),
+          responses: { "200": jsonResponse("Updated media asset"), ...standardErrorResponses(true) },
+        },
+        delete: {
+          tags: ["media", "admin"],
+          summary: "Delete a media asset (returns 409 MEDIA_IN_USE if attached to events unless force=true) (admin)",
+          security: AUTH_SECURITY,
+          parameters: [
+            pathParam("id", "Media asset ID"),
+            queryParam("force", "Pass 'true' to delete and detach from events using it", { type: "string", enum: ["true", "false"] }),
+          ],
+          responses: { "200": jsonResponse("Deleted"), "409": { description: "Image is attached to one or more events" }, ...standardErrorResponses() },
         },
       },
     },

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { apiFetch, type SessionEvent } from "../api";
+import { apiFetch, type EventImageItem, type MediaAssetItem, type SessionEvent } from "../api";
 import { AdminChartsTab } from "../components/AdminChartsTab";
+import { AdminMediaTab, MediaPickerModal } from "../components/AdminMediaTab";
 
 function renderSimpleEmailPreviewHtml(md: string, accentColor = "#0284c7"): string {
   const esc = (s: string) =>
@@ -650,6 +651,9 @@ interface ActivityDraft {
   priceDollars: string;
   guestPriceDollars: string;
   capacity: string;
+  startsAt: string;
+  endsAt: string;
+  membershipMode: "inherit" | "members_only" | "guests_allowed";
 }
 
 function slugifyActivityId(name: string, fallbackIndex: number): string {
@@ -675,6 +679,14 @@ function serializeActivityDrafts(drafts: ActivityDraft[]) {
         id = `${id.slice(0, 42)}-${idx + 1}`;
       }
       used.add(id);
+      const startIso =
+        d.startsAt.trim() && !Number.isNaN(new Date(d.startsAt).getTime())
+          ? new Date(d.startsAt).toISOString()
+          : null;
+      const endIso =
+        d.endsAt.trim() && !Number.isNaN(new Date(d.endsAt).getTime())
+          ? new Date(d.endsAt).toISOString()
+          : null;
       return {
         id,
         name: d.name.trim(),
@@ -685,6 +697,14 @@ function serializeActivityDrafts(drafts: ActivityDraft[]) {
             ? Math.max(0, Math.round(Number(d.guestPriceDollars) * 100))
             : null,
         capacity: d.capacity.trim() !== "" ? Math.max(1, Number(d.capacity)) : null,
+        startsAt: startIso,
+        endsAt: endIso,
+        membershipRequired:
+          d.membershipMode === "members_only"
+            ? true
+            : d.membershipMode === "guests_allowed"
+              ? false
+              : null,
       };
     });
 }
@@ -699,9 +719,13 @@ function formatGenderLabel(g?: string | null): string {
 
 export function AdminView() {
   const [tab, setTab] = useState<
-    "members" | "events" | "comms" | "tiers" | "money" | "charts" | "settings"
+    "members" | "events" | "comms" | "money" | "media" | "charts" | "settings"
   >("members");
-  const [commsSection, setCommsSection] = useState<"compose" | "aliases">("compose");
+  const [commsSection, setCommsSection] = useState<"compose" | "lists" | "aliases">("compose");
+  const [moneySection, setMoneySection] = useState<"transactions" | "tiers">("transactions");
+  const [mediaPickerTarget, setMediaPickerTarget] = useState<
+    null | "create_event" | "edit_event" | "email"
+  >(null);
   const [settingsSection, setSettingsSection] = useState<"general" | "backups" | "mcp" | "usage">("general");
   const [backupsInfo, setBackupsInfo] = useState<BackupsListResponse | null>(null);
   const [loadingBackups, setLoadingBackups] = useState(false);
@@ -825,6 +849,7 @@ export function AdminView() {
   const [evMaxGuests, setEvMaxGuests] = useState("");
   const [evActivities, setEvActivities] = useState<ActivityDraft[]>([]);
   const [evAllowMultiActivities, setEvAllowMultiActivities] = useState(false);
+  const [evImages, setEvImages] = useState<EventImageItem[]>([]);
   const [evDesc, setEvDesc] = useState("");
   const [evWorkout, setEvWorkout] = useState("");
   const [evAllowGuests, setEvAllowGuests] = useState(false);
@@ -855,6 +880,7 @@ export function AdminView() {
   const [editEvMaxGuests, setEditEvMaxGuests] = useState("");
   const [editEvActivities, setEditEvActivities] = useState<ActivityDraft[]>([]);
   const [editEvAllowMultiActivities, setEditEvAllowMultiActivities] = useState(false);
+  const [editEvImages, setEditEvImages] = useState<EventImageItem[]>([]);
   const [editEvMembershipRequired, setEditEvMembershipRequired] = useState(true);
   const [editEvRequireWaiver, setEditEvRequireWaiver] = useState(false);
   const [editEvWaiverText, setEditEvWaiverText] = useState("");
@@ -1577,6 +1603,7 @@ export function AdminView() {
             maxGuestsPerMember: evAllowMemberGuests && evMaxGuests.trim() !== "" ? Number(evMaxGuests) : null,
             activities: serializeActivityDrafts(evActivities),
             allowMultipleActivities: evAllowMultiActivities,
+            images: evImages,
             membershipRequired: !evAllowGuests,
             requireEventWaiver: evRequireWaiver,
             ...((evAllowGuests || evRequireWaiver) && evGuestWaiverText.trim()
@@ -1606,6 +1633,7 @@ export function AdminView() {
         setEvMaxGuests("");
         setEvActivities([]);
         setEvAllowMultiActivities(false);
+        setEvImages([]);
         setEvRequireWaiver(false);
         setEvGuestWaiverText("");
         setEvGuestWaiverFileName(null);
@@ -1656,9 +1684,18 @@ export function AdminView() {
             ? (a.guestPriceCents / 100).toFixed(2).replace(/\.00$/, "")
             : "",
         capacity: a.capacity != null ? String(a.capacity) : "",
+        startsAt: a.startsAt ? toLocalDateTimeInput(a.startsAt) : "",
+        endsAt: a.endsAt ? toLocalDateTimeInput(a.endsAt) : "",
+        membershipMode:
+          a.membershipRequired === true
+            ? "members_only"
+            : a.membershipRequired === false
+              ? "guests_allowed"
+              : "inherit",
       })),
     );
     setEditEvAllowMultiActivities(Boolean(ev.allowMultipleActivities));
+    setEditEvImages(ev.images ?? []);
     setEditEvMembershipRequired(Boolean(ev.membershipRequired));
     setEditEvRequireWaiver(Boolean(ev.requireEventWaiver));
     setEditEvWaiverText(ev.guestWaiverText ?? "");
@@ -1713,9 +1750,22 @@ export function AdminView() {
             ? (a.guestPriceCents / 100).toFixed(2).replace(/\.00$/, "")
             : "",
         capacity: a.capacity != null ? String(a.capacity) : "",
+        startsAt: a.startsAt
+          ? toLocalDateTimeInput(new Date(new Date(a.startsAt).getTime() + weekMs).toISOString())
+          : "",
+        endsAt: a.endsAt
+          ? toLocalDateTimeInput(new Date(new Date(a.endsAt).getTime() + weekMs).toISOString())
+          : "",
+        membershipMode:
+          a.membershipRequired === true
+            ? "members_only"
+            : a.membershipRequired === false
+              ? "guests_allowed"
+              : "inherit",
       })),
     );
     setEvAllowMultiActivities(Boolean(ev.allowMultipleActivities));
+    setEvImages(ev.images ?? []);
     setEvRequireWaiver(Boolean(ev.requireEventWaiver));
     setEvGuestWaiverText(ev.guestWaiverText ?? "");
     setEvGuestWaiverFileName(null);
@@ -1816,6 +1866,7 @@ export function AdminView() {
               : null,
           activities: serializeActivityDrafts(editEvActivities),
           allowMultipleActivities: editEvAllowMultiActivities,
+          images: editEvImages,
           membershipRequired: editEvMembershipRequired,
           requireEventWaiver: editEvRequireWaiver,
           guestWaiverText: editEvWaiverText.trim() || null,
@@ -2442,10 +2493,10 @@ export function AdminView() {
         {(
           [
             ["members", "People"],
-            ["events", "Sessions & Calendar"],
-            ["comms", "Club Emails"],
-            ["tiers", "Tiers & Lists"],
+            ["events", "Calendar"],
+            ["comms", "Emails"],
             ["money", "Money"],
+            ["media", "Media"],
             ["charts", "Charts"],
             ["settings", "Settings"],
           ] as const
@@ -3024,7 +3075,17 @@ export function AdminView() {
                   onClick={() =>
                     setEvActivities([
                       ...evActivities,
-                      { id: "", name: "", description: "", priceDollars: "0", guestPriceDollars: "", capacity: "" },
+                      {
+                        id: "",
+                        name: "",
+                        description: "",
+                        priceDollars: "0",
+                        guestPriceDollars: "",
+                        capacity: "",
+                        startsAt: "",
+                        endsAt: "",
+                        membershipMode: "inherit",
+                      },
                     ])
                   }
                 >
@@ -3102,9 +3163,52 @@ export function AdminView() {
                             &times;
                           </button>
                         </div>
+                        <div style={{ display: "grid", gap: 8, gridTemplateColumns: "repeat(auto-fit,minmax(160px,1fr))" }}>
+                          <input
+                            className="input"
+                            type="datetime-local"
+                            aria-label="Activity start time (optional)"
+                            title="Optional activity start time (defaults to event start)"
+                            value={act.startsAt}
+                            onChange={(e) => {
+                              const next = [...evActivities];
+                              next[idx] = { ...next[idx], startsAt: e.target.value };
+                              setEvActivities(next);
+                            }}
+                          />
+                          <input
+                            className="input"
+                            type="datetime-local"
+                            aria-label="Activity end time (optional)"
+                            title="Optional activity end time (defaults to event end)"
+                            value={act.endsAt}
+                            onChange={(e) => {
+                              const next = [...evActivities];
+                              next[idx] = { ...next[idx], endsAt: e.target.value };
+                              setEvActivities(next);
+                            }}
+                          />
+                          <select
+                            className="select"
+                            aria-label="Activity access requirement"
+                            value={act.membershipMode}
+                            onChange={(e) => {
+                              const next = [...evActivities];
+                              next[idx] = {
+                                ...next[idx],
+                                membershipMode: e.target.value as ActivityDraft["membershipMode"],
+                              };
+                              setEvActivities(next);
+                            }}
+                          >
+                            <option value="inherit">Access: Inherit event</option>
+                            <option value="members_only">Members only</option>
+                            <option value="guests_allowed">Open to guests</option>
+                          </select>
+                        </div>
                         <input
                           className="input"
-                          placeholder="Optional note / shift time (e.g. 6:30 AM – 10:00 AM Aid Station)"
+                          placeholder="Optional note / shift details (e.g. Aid Station setup)"
                           value={act.description}
                           onChange={(e) => {
                             const next = [...evActivities];
@@ -3116,6 +3220,88 @@ export function AdminView() {
                     ))}
                   </div>
                 </>
+              )}
+            </div>
+
+            <div style={{ padding: "12px 14px", border: "1px solid #e2e8f0", borderRadius: 10, background: "#f8fafc", display: "grid", gap: 10 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                <div>
+                  <strong style={{ fontSize: 14 }}>Event Photos &amp; Maps (optional)</strong>
+                  <div className="muted" style={{ fontSize: 12 }}>
+                    Attach route maps, venue photos, or flyers from your Media Library (shown on the event card).
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  style={{ padding: "5px 10px", fontSize: 12 }}
+                  onClick={() => setMediaPickerTarget("create_event")}
+                >
+                  + Add / Upload Image
+                </button>
+              </div>
+              {evImages.length > 0 && (
+                <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                  {evImages.map((img, idx) => (
+                    <div
+                      key={`${img.url}-${idx}`}
+                      style={{
+                        width: 140,
+                        border: "1px solid #e2e8f0",
+                        borderRadius: 8,
+                        overflow: "hidden",
+                        background: "#fff",
+                      }}
+                    >
+                      <img
+                        src={img.url}
+                        alt={img.alt || "Event image"}
+                        style={{ width: "100%", height: 84, objectFit: "cover", display: "block" }}
+                      />
+                      <div style={{ padding: 6, display: "flex", justifyContent: "space-between", gap: 4 }}>
+                        <div style={{ display: "flex", gap: 4 }}>
+                          <button
+                            type="button"
+                            className="btn btn-outline"
+                            style={{ padding: "2px 6px", fontSize: 11 }}
+                            disabled={idx === 0}
+                            title="Move left"
+                            onClick={() => {
+                              const next = [...evImages];
+                              [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
+                              setEvImages(next);
+                            }}
+                          >
+                            &larr;
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-outline"
+                            style={{ padding: "2px 6px", fontSize: 11 }}
+                            disabled={idx === evImages.length - 1}
+                            title="Move right"
+                            onClick={() => {
+                              const next = [...evImages];
+                              [next[idx], next[idx + 1]] = [next[idx + 1], next[idx]];
+                              setEvImages(next);
+                            }}
+                          >
+                            &rarr;
+                          </button>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-outline"
+                          style={{ padding: "2px 6px", fontSize: 11, color: "#b91c1c" }}
+                          title="Remove image"
+                          onClick={() => setEvImages(evImages.filter((_, i) => i !== idx))}
+                        >
+                          &times;
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
               )}
             </div>
 
@@ -3397,6 +3583,13 @@ export function AdminView() {
             </button>
             <button
               type="button"
+              className={`subtab ${commsSection === "lists" ? "active" : ""}`}
+              onClick={() => setCommsSection("lists")}
+            >
+              Mailing Lists
+            </button>
+            <button
+              type="button"
               className={`subtab ${commsSection === "aliases" ? "active" : ""}`}
               onClick={() => setCommsSection("aliases")}
             >
@@ -3568,12 +3761,19 @@ export function AdminView() {
                   <button
                     type="button"
                     className="toolbar-btn"
+                    onClick={() => setMediaPickerTarget("email")}
+                  >
+                    Insert Image
+                  </button>
+                  <button
+                    type="button"
+                    className="toolbar-btn"
                     onClick={() => {
-                      const url = window.prompt("Image URL (https://...):", "https://");
+                      const url = window.prompt("External Image URL (https://...):", "https://");
                       if (url) insertEmailSnippet("\n![", `](${url})\n`, "Club photo");
                     }}
                   >
-                    Insert Image
+                    Image URL
                   </button>
                 </div>
                 <textarea
@@ -4309,159 +4509,182 @@ export function AdminView() {
               </div>
             </div>
           )}
-        </div>
-      )}
 
-      {tab === "tiers" && (
-        <div className="grid">
-          <form className="card grid" onSubmit={(e) => void handleCreateMemberType(e)}>
-            <h3 style={{ margin: 0 }}>Membership Tiers &amp; Pricing</h3>
-            <div style={{ display: "grid", gap: 10, gridTemplateColumns: "repeat(auto-fit,minmax(160px,1fr))" }}>
-              <input className="input" placeholder="Slug (e.g. early-bird-2027)" value={mtSlug} onChange={(e) => setMtSlug(e.target.value)} required />
-              <input className="input" placeholder="Tier Name" value={mtName} onChange={(e) => setMtName(e.target.value)} required />
-              <input className="input" type="number" step="0.01" placeholder="Price USD (0 = free)" value={mtPrice} onChange={(e) => setMtPrice(e.target.value)} required />
-              <select className="select" value={mtInterval} onChange={(e) => setMtInterval(e.target.value as "year" | "month" | "one_time")}>
-                <option value="year">Per Year</option>
-                <option value="month">Per Month</option>
-                <option value="one_time">One-Time</option>
-              </select>
-              <input className="input" placeholder="Stripe Price ID (optional)" value={mtStripePriceId} onChange={(e) => setMtStripePriceId(e.target.value)} />
-            </div>
-            <div style={{ display: "grid", gap: 10, gridTemplateColumns: "repeat(auto-fit,minmax(180px,1fr))" }}>
-              <div>
-                <label className="muted" style={{ fontSize: 12, display: "block", marginBottom: 4 }}>Sale Starts (optional Early Bird open)</label>
-                <input className="input" type="date" value={mtAvailFrom} onChange={(e) => setMtAvailFrom(e.target.value)} />
+          {commsSection === "lists" && (
+            <>
+              <form className="card grid" onSubmit={(e) => void handleCreateMailingList(e)}>
+                <h3 style={{ margin: 0 }}>Mailing Lists</h3>
+                <div style={{ display: "grid", gap: 10, gridTemplateColumns: "repeat(auto-fit,minmax(180px,1fr))" }}>
+                  <input className="input" placeholder="Slug (e.g. open-water)" value={mlSlug} onChange={(e) => setMlSlug(e.target.value)} required />
+                  <input className="input" placeholder="List Name" value={mlName} onChange={(e) => setMlName(e.target.value)} required />
+                  <input className="input" placeholder="Description" value={mlDesc} onChange={(e) => setMlDesc(e.target.value)} />
+                </div>
+                <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 14 }}>
+                  <input type="checkbox" checked={mlDefaultSub} onChange={(e) => setMlDefaultSub(e.target.checked)} />
+                  Auto-subscribe new members to this list
+                </label>
+                <div>
+                  <button type="submit" className="btn" disabled={isBusy("list:create")}>
+                    {isBusy("list:create") ? (<><BusySpinner /> Adding...</>) : "Add Mailing List"}
+                  </button>
+                </div>
+              </form>
+
+              <div className="card table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Name</th>
+                      <th>Slug</th>
+                      <th>Default Subscribe</th>
+                      <th>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {lists.map((l) => (
+                      <tr key={l.id}>
+                        <td><strong>{l.name}</strong><div className="muted" style={{ fontSize: 12 }}>{l.description}</div></td>
+                        <td><code>{l.slug}</code></td>
+                        <td>{l.defaultSubscribed ? "Yes" : "Opt-in"}</td>
+                        <td>
+                          <button
+                            type="button"
+                            className="btn btn-outline"
+                            style={{ padding: "5px 10px", fontSize: 12 }}
+                            disabled={isBusy(`list:delete:${l.id}`)}
+                            onClick={() => void handleDeleteMailingList(l.id)}
+                          >
+                            {isBusy(`list:delete:${l.id}`) ? (<><BusySpinner /> Removing...</>) : "Remove"}
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
-              <div>
-                <label className="muted" style={{ fontSize: 12, display: "block", marginBottom: 4 }}>Sale Ends (optional Early Bird close)</label>
-                <input className="input" type="date" value={mtAvailUntil} onChange={(e) => setMtAvailUntil(e.target.value)} />
-              </div>
-              <div>
-                <label className="muted" style={{ fontSize: 12, display: "block", marginBottom: 4 }}>Fixed Expiry (optional seasonal end date)</label>
-                <input className="input" type="date" value={mtFixedExp} onChange={(e) => setMtFixedExp(e.target.value)} />
-              </div>
-            </div>
-            <input className="input" placeholder="Short description shown on the Join page" value={mtDesc} onChange={(e) => setMtDesc(e.target.value)} />
-            <div>
-              <button type="submit" className="btn" disabled={isBusy("tier:create")}>
-                {isBusy("tier:create") ? (<><BusySpinner /> Adding...</>) : "Add Membership Tier"}
-              </button>
-            </div>
-          </form>
-
-          <div className="card table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Tier</th>
-                  <th>Price / Interval</th>
-                  <th>Sale Window</th>
-                  <th>Fixed Expiry</th>
-                  <th>Status</th>
-                  <th>Action</th>
-                </tr>
-              </thead>
-              <tbody>
-                {memberTypes.map((mt) => (
-                  <tr key={mt.id}>
-                    <td>
-                      <strong>{mt.name}</strong> <code className="muted" style={{ fontSize: 11 }}>{mt.slug}</code>
-                      <div className="muted" style={{ fontSize: 12 }}>{mt.description}</div>
-                    </td>
-                    <td>{mt.priceCents === 0 ? "Free" : `$${(mt.priceCents / 100).toFixed(2)}`} / {mt.billingInterval}</td>
-                    <td className="muted" style={{ fontSize: 12 }}>
-                      {mt.availableFrom || mt.availableUntil
-                        ? `${mt.availableFrom ? new Date(mt.availableFrom).toLocaleDateString() : "Now"} – ${mt.availableUntil ? new Date(mt.availableUntil).toLocaleDateString() : "Open"}`
-                        : "Always open"}
-                    </td>
-                    <td>{mt.fixedExpiresAt ? new Date(mt.fixedExpiresAt).toLocaleDateString() : "Rolling"}</td>
-                    <td><span className={`badge ${mt.active ? "badge-green" : "badge-slate"}`}>{mt.active ? "Active" : "Hidden"}</span></td>
-                    <td style={{ whiteSpace: "nowrap" }}>
-                      <div style={{ display: "inline-flex", gap: 6, alignItems: "center" }}>
-                        <button
-                          type="button"
-                          className="btn btn-outline btn-icon"
-                          title={`Edit ${mt.name}`}
-                          aria-label={`Edit ${mt.name}`}
-                          onClick={() => openEditTier(mt)}
-                        >
-                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                            <path d="M12 20h9" />
-                            <path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4Z" />
-                          </svg>
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-outline"
-                          style={{ padding: "5px 10px", fontSize: 12 }}
-                          disabled={isBusy(`tier:toggle:${mt.id}`)}
-                          onClick={() => void toggleMemberTypeActive(mt)}
-                        >
-                          {isBusy(`tier:toggle:${mt.id}`) ? (<><BusySpinner /> Updating...</>) : mt.active ? "Hide" : "Activate"}
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-
-          <form className="card grid" onSubmit={(e) => void handleCreateMailingList(e)}>
-            <h3 style={{ margin: 0 }}>Mailing Lists</h3>
-            <div style={{ display: "grid", gap: 10, gridTemplateColumns: "repeat(auto-fit,minmax(180px,1fr))" }}>
-              <input className="input" placeholder="Slug (e.g. open-water)" value={mlSlug} onChange={(e) => setMlSlug(e.target.value)} required />
-              <input className="input" placeholder="List Name" value={mlName} onChange={(e) => setMlName(e.target.value)} required />
-              <input className="input" placeholder="Description" value={mlDesc} onChange={(e) => setMlDesc(e.target.value)} />
-            </div>
-            <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 14 }}>
-              <input type="checkbox" checked={mlDefaultSub} onChange={(e) => setMlDefaultSub(e.target.checked)} />
-              Auto-subscribe new members to this list
-            </label>
-            <div>
-              <button type="submit" className="btn" disabled={isBusy("list:create")}>
-                {isBusy("list:create") ? (<><BusySpinner /> Adding...</>) : "Add Mailing List"}
-              </button>
-            </div>
-          </form>
-
-          <div className="card table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Name</th>
-                  <th>Slug</th>
-                  <th>Default Subscribe</th>
-                  <th>Action</th>
-                </tr>
-              </thead>
-              <tbody>
-                {lists.map((l) => (
-                  <tr key={l.id}>
-                    <td><strong>{l.name}</strong><div className="muted" style={{ fontSize: 12 }}>{l.description}</div></td>
-                    <td><code>{l.slug}</code></td>
-                    <td>{l.defaultSubscribed ? "Yes" : "Opt-in"}</td>
-                    <td>
-                      <button
-                        type="button"
-                        className="btn btn-outline"
-                        style={{ padding: "5px 10px", fontSize: 12 }}
-                        disabled={isBusy(`list:delete:${l.id}`)}
-                        onClick={() => void handleDeleteMailingList(l.id)}
-                      >
-                        {isBusy(`list:delete:${l.id}`) ? (<><BusySpinner /> Removing...</>) : "Remove"}
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+            </>
+          )}
         </div>
       )}
 
       {tab === "money" && (
         <div className="grid">
+          <div className="subtabs">
+            <button
+              type="button"
+              className={`subtab ${moneySection === "transactions" ? "active" : ""}`}
+              onClick={() => setMoneySection("transactions")}
+            >
+              Transactions
+            </button>
+            <button
+              type="button"
+              className={`subtab ${moneySection === "tiers" ? "active" : ""}`}
+              onClick={() => setMoneySection("tiers")}
+            >
+              Membership Tiers
+            </button>
+          </div>
+
+          {moneySection === "tiers" && (
+            <>
+              <form className="card grid" onSubmit={(e) => void handleCreateMemberType(e)}>
+                <h3 style={{ margin: 0 }}>Membership Tiers &amp; Pricing</h3>
+                <div style={{ display: "grid", gap: 10, gridTemplateColumns: "repeat(auto-fit,minmax(160px,1fr))" }}>
+                  <input className="input" placeholder="Slug (e.g. early-bird-2027)" value={mtSlug} onChange={(e) => setMtSlug(e.target.value)} required />
+                  <input className="input" placeholder="Tier Name" value={mtName} onChange={(e) => setMtName(e.target.value)} required />
+                  <input className="input" type="number" step="0.01" placeholder="Price USD (0 = free)" value={mtPrice} onChange={(e) => setMtPrice(e.target.value)} required />
+                  <select className="select" value={mtInterval} onChange={(e) => setMtInterval(e.target.value as "year" | "month" | "one_time")}>
+                    <option value="year">Per Year</option>
+                    <option value="month">Per Month</option>
+                    <option value="one_time">One-Time</option>
+                  </select>
+                  <input className="input" placeholder="Stripe Price ID (optional)" value={mtStripePriceId} onChange={(e) => setMtStripePriceId(e.target.value)} />
+                </div>
+                <div style={{ display: "grid", gap: 10, gridTemplateColumns: "repeat(auto-fit,minmax(180px,1fr))" }}>
+                  <div>
+                    <label className="muted" style={{ fontSize: 12, display: "block", marginBottom: 4 }}>Sale Starts (optional Early Bird open)</label>
+                    <input className="input" type="date" value={mtAvailFrom} onChange={(e) => setMtAvailFrom(e.target.value)} />
+                  </div>
+                  <div>
+                    <label className="muted" style={{ fontSize: 12, display: "block", marginBottom: 4 }}>Sale Ends (optional Early Bird close)</label>
+                    <input className="input" type="date" value={mtAvailUntil} onChange={(e) => setMtAvailUntil(e.target.value)} />
+                  </div>
+                  <div>
+                    <label className="muted" style={{ fontSize: 12, display: "block", marginBottom: 4 }}>Fixed Expiry (optional seasonal end date)</label>
+                    <input className="input" type="date" value={mtFixedExp} onChange={(e) => setMtFixedExp(e.target.value)} />
+                  </div>
+                </div>
+                <input className="input" placeholder="Short description shown on the Join page" value={mtDesc} onChange={(e) => setMtDesc(e.target.value)} />
+                <div>
+                  <button type="submit" className="btn" disabled={isBusy("tier:create")}>
+                    {isBusy("tier:create") ? (<><BusySpinner /> Adding...</>) : "Add Membership Tier"}
+                  </button>
+                </div>
+              </form>
+
+              <div className="card table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Tier</th>
+                      <th>Price / Interval</th>
+                      <th>Sale Window</th>
+                      <th>Fixed Expiry</th>
+                      <th>Status</th>
+                      <th>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {memberTypes.map((mt) => (
+                      <tr key={mt.id}>
+                        <td>
+                          <strong>{mt.name}</strong> <code className="muted" style={{ fontSize: 11 }}>{mt.slug}</code>
+                          <div className="muted" style={{ fontSize: 12 }}>{mt.description}</div>
+                        </td>
+                        <td>{mt.priceCents === 0 ? "Free" : `$${(mt.priceCents / 100).toFixed(2)}`} / {mt.billingInterval}</td>
+                        <td className="muted" style={{ fontSize: 12 }}>
+                          {mt.availableFrom || mt.availableUntil
+                            ? `${mt.availableFrom ? new Date(mt.availableFrom).toLocaleDateString() : "Now"} – ${mt.availableUntil ? new Date(mt.availableUntil).toLocaleDateString() : "Open"}`
+                            : "Always open"}
+                        </td>
+                        <td>{mt.fixedExpiresAt ? new Date(mt.fixedExpiresAt).toLocaleDateString() : "Rolling"}</td>
+                        <td><span className={`badge ${mt.active ? "badge-green" : "badge-slate"}`}>{mt.active ? "Active" : "Hidden"}</span></td>
+                        <td style={{ whiteSpace: "nowrap" }}>
+                          <div style={{ display: "inline-flex", gap: 6, alignItems: "center" }}>
+                            <button
+                              type="button"
+                              className="btn btn-outline btn-icon"
+                              title={`Edit ${mt.name}`}
+                              aria-label={`Edit ${mt.name}`}
+                              onClick={() => openEditTier(mt)}
+                            >
+                              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                <path d="M12 20h9" />
+                                <path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4Z" />
+                              </svg>
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-outline"
+                              style={{ padding: "5px 10px", fontSize: 12 }}
+                              disabled={isBusy(`tier:toggle:${mt.id}`)}
+                              onClick={() => void toggleMemberTypeActive(mt)}
+                            >
+                              {isBusy(`tier:toggle:${mt.id}`) ? (<><BusySpinner /> Updating...</>) : mt.active ? "Hide" : "Activate"}
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+
+          {moneySection === "transactions" && (
+            <>
           <div className="card grid" style={{ gap: 14 }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
               <div>
@@ -4611,8 +4834,12 @@ export function AdminView() {
               </tbody>
             </table>
           </div>
+            </>
+          )}
         </div>
       )}
+
+      {tab === "media" && <AdminMediaTab onNotify={(msg) => setStatusMsg(msg)} />}
 
       {tab === "charts" && (
         <AdminChartsTab
@@ -6988,7 +7215,17 @@ export function AdminView() {
                     onClick={() =>
                       setEditEvActivities([
                         ...editEvActivities,
-                        { id: "", name: "", description: "", priceDollars: "0", guestPriceDollars: "", capacity: "" },
+                        {
+                          id: "",
+                          name: "",
+                          description: "",
+                          priceDollars: "0",
+                          guestPriceDollars: "",
+                          capacity: "",
+                          startsAt: "",
+                          endsAt: "",
+                          membershipMode: "inherit",
+                        },
                       ])
                     }
                   >
@@ -7066,9 +7303,52 @@ export function AdminView() {
                               &times;
                             </button>
                           </div>
+                          <div style={{ display: "grid", gap: 6, gridTemplateColumns: "repeat(auto-fit,minmax(145px,1fr))" }}>
+                            <input
+                              className="input"
+                              type="datetime-local"
+                              aria-label="Activity start time"
+                              title="Optional activity start time"
+                              value={act.startsAt}
+                              onChange={(e) => {
+                                const next = [...editEvActivities];
+                                next[idx] = { ...next[idx], startsAt: e.target.value };
+                                setEditEvActivities(next);
+                              }}
+                            />
+                            <input
+                              className="input"
+                              type="datetime-local"
+                              aria-label="Activity end time"
+                              title="Optional activity end time"
+                              value={act.endsAt}
+                              onChange={(e) => {
+                                const next = [...editEvActivities];
+                                next[idx] = { ...next[idx], endsAt: e.target.value };
+                                setEditEvActivities(next);
+                              }}
+                            />
+                            <select
+                              className="select"
+                              aria-label="Activity access requirement"
+                              value={act.membershipMode}
+                              onChange={(e) => {
+                                const next = [...editEvActivities];
+                                next[idx] = {
+                                  ...next[idx],
+                                  membershipMode: e.target.value as ActivityDraft["membershipMode"],
+                                };
+                                setEditEvActivities(next);
+                              }}
+                            >
+                              <option value="inherit">Access: Inherit</option>
+                              <option value="members_only">Members only</option>
+                              <option value="guests_allowed">Open to guests</option>
+                            </select>
+                          </div>
                           <input
                             className="input"
-                            placeholder="Optional note / shift time"
+                            placeholder="Optional note / shift details"
                             value={act.description}
                             onChange={(e) => {
                               const next = [...editEvActivities];
@@ -7080,6 +7360,80 @@ export function AdminView() {
                       ))}
                     </div>
                   </>
+                )}
+              </div>
+
+              <div style={{ padding: "12px 14px", border: "1px solid #e2e8f0", borderRadius: 10, background: "#f8fafc", display: "grid", gap: 10 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <strong style={{ fontSize: 13 }}>Event Photos &amp; Maps</strong>
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    style={{ padding: "4px 10px", fontSize: 12 }}
+                    onClick={() => setMediaPickerTarget("edit_event")}
+                  >
+                    + Add / Upload Image
+                  </button>
+                </div>
+                {editEvImages.length > 0 && (
+                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                    {editEvImages.map((img, idx) => (
+                      <div
+                        key={`${img.url}-${idx}`}
+                        style={{
+                          width: 126,
+                          border: "1px solid #e2e8f0",
+                          borderRadius: 8,
+                          overflow: "hidden",
+                          background: "#fff",
+                        }}
+                      >
+                        <img
+                          src={img.url}
+                          alt={img.alt || "Event image"}
+                          style={{ width: "100%", height: 74, objectFit: "cover", display: "block" }}
+                        />
+                        <div style={{ padding: 5, display: "flex", justifyContent: "space-between", gap: 4 }}>
+                          <div style={{ display: "flex", gap: 3 }}>
+                            <button
+                              type="button"
+                              className="btn btn-outline"
+                              style={{ padding: "2px 5px", fontSize: 11 }}
+                              disabled={idx === 0}
+                              onClick={() => {
+                                const next = [...editEvImages];
+                                [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
+                                setEditEvImages(next);
+                              }}
+                            >
+                              &larr;
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-outline"
+                              style={{ padding: "2px 5px", fontSize: 11 }}
+                              disabled={idx === editEvImages.length - 1}
+                              onClick={() => {
+                                const next = [...editEvImages];
+                                [next[idx], next[idx + 1]] = [next[idx + 1], next[idx]];
+                                setEditEvImages(next);
+                              }}
+                            >
+                              &rarr;
+                            </button>
+                          </div>
+                          <button
+                            type="button"
+                            className="btn btn-outline"
+                            style={{ padding: "2px 5px", fontSize: 11, color: "#b91c1c" }}
+                            onClick={() => setEditEvImages(editEvImages.filter((_, i) => i !== idx))}
+                          >
+                            &times;
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
                 )}
               </div>
 
@@ -7446,6 +7800,43 @@ export function AdminView() {
           </div>
         </div>
       )}
+
+      <MediaPickerModal
+        open={mediaPickerTarget !== null}
+        defaultTag={mediaPickerTarget === "email" ? "emails" : "events"}
+        title={
+          mediaPickerTarget === "email"
+            ? "Insert Image into Email"
+            : "Attach Image to Event"
+        }
+        alreadySelectedIds={
+          mediaPickerTarget === "create_event"
+            ? new Set(evImages.map((i) => i.mediaId).filter((x): x is string => Boolean(x)))
+            : mediaPickerTarget === "edit_event"
+              ? new Set(editEvImages.map((i) => i.mediaId).filter((x): x is string => Boolean(x)))
+              : undefined
+        }
+        onClose={() => setMediaPickerTarget(null)}
+        onSelect={(asset: MediaAssetItem) => {
+          if (mediaPickerTarget === "create_event") {
+            setEvImages((prev) =>
+              prev.some((i) => i.mediaId === asset.id || i.url === asset.url)
+                ? prev
+                : [...prev, { mediaId: asset.id, url: asset.url, alt: asset.alt || asset.fileName }],
+            );
+          } else if (mediaPickerTarget === "edit_event") {
+            setEditEvImages((prev) =>
+              prev.some((i) => i.mediaId === asset.id || i.url === asset.url)
+                ? prev
+                : [...prev, { mediaId: asset.id, url: asset.url, alt: asset.alt || asset.fileName }],
+            );
+          } else if (mediaPickerTarget === "email") {
+            const fullUrl = `${window.location.origin}${asset.url}`;
+            insertEmailSnippet("\n![", `](${fullUrl})\n`, asset.alt || "Club photo");
+          }
+          setMediaPickerTarget(null);
+        }}
+      />
     </div>
   );
 }

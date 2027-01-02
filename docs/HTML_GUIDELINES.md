@@ -27,6 +27,8 @@ Style all components to match your club's colors and typography using CSS custom
   --cr-border: #e2e8f0;
   --cr-radius: 12px;
   --cr-font: system-ui, -apple-system, sans-serif;
+  /* Optional: override auto-detected sticky header offset when clicking calendar grid pills */
+  /* --cr-scroll-offset: 84px; */
 }
 ```
 
@@ -37,7 +39,7 @@ Style all components to match your club's colors and typography using CSS custom
 | Component | HTML Tag | Purpose | Optional Attributes |
 | :--- | :--- | :--- | :--- |
 | **Member Sign-In** | `<cr-auth></cr-auth>` | Navbar sign-in button (opens passwordless modal with **Passkey / Face ID / Touch ID** sign-in and email magic-link + 6-digit code fallback), active/expired badge, Coach/Admin links, Sign Out | — |
-| **Training & Event Calendar** | `<cr-calendar></cr-calendar>` | Interactive calendar with dynamic multi-select category filters (loaded from Site Settings + upcoming events — supports `swim`, `bike`, `run`, `clinic`, `social`, `race`, `volunteer`, `board`, `program`, or custom club categories), `All Events / My Registered / Past` views, Add to Calendar modal, navigable monthly grid, free `Register` / `Unregister`, capped waitlists with 24-hour claim/decline banners, paid checkout, canceled event display, separate guest pricing, member `+1` guest registration, non-member guest self-registration with inline waivers, and per-event visibility (`public`, `details_members_only`, `members_only`) | `category="swim"`, `categories="swim,bike,run,social"`, `limit="5"`, `filters="false"`, `grid="false"` |
+| **Training & Event Calendar** | `<cr-calendar></cr-calendar>` | Interactive calendar with dynamic multi-select category filters (loaded from Site Settings + upcoming events — supports `swim`, `bike`, `run`, `clinic`, `social`, `race`, `volunteer`, `board`, `program`, or custom club categories), `All Events / My Registered / Past` views, Add to Calendar modal, navigable monthly grid (automatically detects sticky site headers for scroll-to-card jumps and opens a read-only Event Details modal when clicking past or filtered-out pills), attached event photo/map galleries with lightbox zoom, multi-activity options with optional per-activity time windows and access gating, free `Register` / `Unregister`, capped waitlists with 24-hour claim/decline banners, paid checkout, canceled event display, separate guest pricing, member `+1` guest registration, non-member guest self-registration with inline waivers, and per-event visibility (`public`, `details_members_only`, `members_only`) | `category="swim"`, `categories="swim,bike,run,social"`, `limit="5"`, `filters="false"`, `grid="false"` |
 | **Membership Sign-Up** | `<cr-join></cr-join>` | Membership tier picker (annual, monthly, one-time, or fixed seasonal expiry), configurable custom profile fields and waiver text from Site Settings, and Stripe Checkout (or interactive local/demo mock checkout) | — |
 | **Club Announcements** | `<cr-announcements></cr-announcements>` | Club announcements archive (titles visible publicly; full HTML/Markdown bodies shown only when signed in) | `limit="5"` |
 | **Contact Form** | `<cr-contact></cr-contact>` | Contact Us form with optional department/alias recipient dropdown configured in Admin (**Club Emails → Email Aliases** or Site Settings; `POST /api/v1/comms/contact` — recipient emails stay private on the server) | — |
@@ -90,7 +92,7 @@ Any button or link with `data-cr-login-email="user@example.com"` automatically o
 
 You do **not** need to build these pages in HTML — simply link to them:
 - `/coach` — Mobile-first Coach Deck (roster badges, optional check-in toggles, and 2-tap walk-up member/guest add)
-- `/admin` — Board Admin Panel (People, Sessions & Calendar, Club Emails [Send & Drafts, Email Aliases], Tiers & Lists, Money, Settings [General, AI & MCP, Usage & Quotas], CSV/JSON Export)
+- `/admin` — Board Admin Panel (People, Calendar, Emails [Send & Drafts, Mailing Lists, Email Aliases], Money [Transactions, Membership Tiers], Media Library, Charts, Settings [General, Backups, AI & MCP, Usage & Quotas], CSV/JSON Export)
 - `/api/v1/events/calendar.ics` — Live iCalendar (`.ics`) feed
 - `/api/docs` & `/api/openapi.json` — Interactive OpenAPI 3.1 API specification
 - `/dev-inbox` — Built-in email viewer (enabled in local dev and when `DEMO_MODE=true` or `ENABLE_DEV_INBOX=true`)

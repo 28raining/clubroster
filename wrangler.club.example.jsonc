@@ -45,8 +45,10 @@
       "migrations_dir": "node_modules/clubroster/migrations"
     }
   ]
-  // Recommended ($0/mo up to 10 GB, zero secrets, $0 egress): uncomment to enable automatic daily
-  // portable JSON backups in Cloudflare R2 + 1-click date dropdown restore in /admin & /mcp:
+  // Recommended ($0/mo up to 10 GB, zero secrets, $0 egress): uncomment to enable BOTH:
+  //   1. Automatic daily portable JSON backups in Cloudflare R2 + 1-click date dropdown restore
+  //   2. Club Media Library (/admin → Media) for event photos, route maps, and email graphics
+  //      (automatically shares BACKUPS_BUCKET under the "media/" prefix, or add a separate MEDIA_BUCKET)
   //   npx wrangler r2 bucket create myclub-backups
   // "r2_buckets": [
   //   {

@@ -287,6 +287,7 @@ export function registerEventRoutes(
         maxGuestsPerMember: events.maxGuestsPerMember,
         activities: events.activities,
         allowMultipleActivities: events.allowMultipleActivities,
+        images: events.images,
         membershipRequired: events.membershipRequired,
         requireEventWaiver: events.requireEventWaiver,
         guestWaiverText: events.guestWaiverText,
@@ -431,12 +432,14 @@ export function registerEventRoutes(
       const maxWaitlist = ev.maxWaitlist ?? 0;
       const waitlistSpotsRemaining =
         maxWaitlist > 0 ? Math.max(0, maxWaitlist - counts.waitlisted) : 0;
-      const guestsAllowed = !ev.membershipRequired;
+      const rawActivities = Array.isArray(ev.activities) ? ev.activities : [];
+      const rawImages = Array.isArray(ev.images) ? ev.images : [];
+      const guestsAllowed =
+        !ev.membershipRequired || rawActivities.some((a) => a.membershipRequired === false);
       const effectiveGuestPriceCents = ev.guestPriceCents ?? ev.priceCents;
       const hasWaiverFile = Number(ev.hasGuestWaiverFile) > 0;
       const guestWaiverFileUrl = hasWaiverFile ? `/api/v1/events/${ev.id}/waiver` : null;
       const hasCustomWaiver = Boolean(ev.guestWaiverText?.trim() || hasWaiverFile);
-      const rawActivities = Array.isArray(ev.activities) ? ev.activities : [];
       const myRegs = myRegsByEvent.get(ev.id) ?? [];
       const enrichedActivities = rawActivities.map((a) => {
         const ac = countsByEventActivity.get(`${ev.id}:${a.id}`) ?? {
@@ -448,8 +451,16 @@ export function registerEventRoutes(
         const actSpots = a.capacity == null ? null : Math.max(0, a.capacity - actOccupied);
         const actMaxWl = a.maxWaitlist ?? maxWaitlist;
         const actWlSpots = actMaxWl > 0 ? Math.max(0, actMaxWl - ac.waitlisted) : 0;
+        const effectiveMembershipRequired =
+          a.membershipRequired !== undefined && a.membershipRequired !== null
+            ? Boolean(a.membershipRequired)
+            : Boolean(ev.membershipRequired);
         return {
           ...a,
+          startsAt: a.startsAt ?? null,
+          endsAt: a.endsAt ?? null,
+          membershipRequired: a.membershipRequired ?? null,
+          effectiveMembershipRequired,
           maxWaitlist: a.maxWaitlist ?? null,
           effectiveGuestPriceCents: a.guestPriceCents ?? a.priceCents,
           confirmedCount: ac.confirmed,
@@ -480,6 +491,8 @@ export function registerEventRoutes(
           maxGuestsPerMember: ev.maxGuestsPerMember ?? null,
           activities: enrichedActivities.map((a) => ({
             ...a,
+            startsAt: null,
+            endsAt: null,
             confirmedCount: null,
             offeredCount: null,
             waitlistedCount: null,
@@ -487,6 +500,7 @@ export function registerEventRoutes(
             waitlistSpotsRemaining: null,
           })),
           allowMultipleActivities: Boolean(ev.allowMultipleActivities),
+          images: [],
           membershipRequired: ev.membershipRequired,
           requireEventWaiver: Boolean(ev.requireEventWaiver),
           guestsAllowed,
@@ -532,6 +546,7 @@ export function registerEventRoutes(
         maxGuestsPerMember: ev.maxGuestsPerMember ?? null,
         activities: enrichedActivities,
         allowMultipleActivities: Boolean(ev.allowMultipleActivities),
+        images: rawImages,
         membershipRequired: ev.membershipRequired,
         requireEventWaiver: Boolean(ev.requireEventWaiver),
         guestsAllowed,
@@ -764,6 +779,7 @@ export function registerEventRoutes(
         maxGuestsPerMember: data.maxGuestsPerMember ?? null,
         activities: data.activities,
         allowMultipleActivities: data.allowMultipleActivities,
+        images: data.images,
         membershipRequired: data.membershipRequired,
         requireEventWaiver: data.requireEventWaiver,
         guestWaiverText,
@@ -900,6 +916,7 @@ export function registerEventRoutes(
     if (data.allowMultipleActivities !== undefined) {
       patch.allowMultipleActivities = data.allowMultipleActivities;
     }
+    if (data.images !== undefined) patch.images = data.images;
     if (data.membershipRequired !== undefined) patch.membershipRequired = data.membershipRequired;
     if (data.requireEventWaiver !== undefined) patch.requireEventWaiver = data.requireEventWaiver;
     if (data.guestWaiverText !== undefined) {
@@ -1489,16 +1506,6 @@ export function registerEventRoutes(
     // Lazily expire any stale 24h waitlist offers for this event before checking capacity
     await expireStaleWaitlistOffers({ db, config, emailSender }, eventId);
 
-    if (ev.membershipRequired && actor.membershipStatus !== "active" && actor.role === "member") {
-      return c.json(
-        {
-          error: "An active club membership is required to register for sessions.",
-          code: "MEMBERSHIP_REQUIRED",
-        },
-        403,
-      );
-    }
-
     const body = await readJsonBody<{
       successUrl?: string;
       cancelUrl?: string;
@@ -1521,16 +1528,6 @@ export function registerEventRoutes(
       return c.json({ error: "Bringing guests is not enabled for this event." }, 403);
     }
 
-    if (ev.requireEventWaiver && body.waiverAccepted !== true) {
-      return c.json(
-        {
-          error: "You must read and accept this event's waiver before registering.",
-          code: "EVENT_WAIVER_REQUIRED",
-        },
-        400,
-      );
-    }
-
     const evActivities = Array.isArray(ev.activities) ? ev.activities : [];
     const hasActivities = evActivities.length > 0;
     const activityById = new Map(evActivities.map((a) => [a.id, a]));
@@ -1541,6 +1538,7 @@ export function registerEventRoutes(
       priceCents: number;
       guestPriceCents: number;
       capacity: number | null;
+      membershipRequired: boolean;
     };
 
     let selectedMemberActivities: SelectedActivity[] = [];
@@ -1572,6 +1570,10 @@ export function registerEventRoutes(
           priceCents: found.priceCents,
           guestPriceCents: found.guestPriceCents ?? found.priceCents,
           capacity: found.capacity ?? null,
+          membershipRequired:
+            found.membershipRequired !== undefined && found.membershipRequired !== null
+              ? Boolean(found.membershipRequired)
+              : Boolean(ev.membershipRequired),
         });
       }
     } else {
@@ -1582,8 +1584,30 @@ export function registerEventRoutes(
           priceCents: ev.priceCents,
           guestPriceCents: ev.guestPriceCents ?? ev.priceCents,
           capacity: null,
+          membershipRequired: Boolean(ev.membershipRequired),
         },
       ];
+    }
+
+    const requiresActiveMem = selectedMemberActivities.some((a) => a.membershipRequired);
+    if (requiresActiveMem && actor.membershipStatus !== "active" && actor.role === "member") {
+      return c.json(
+        {
+          error: "An active club membership is required to register for this session or activity.",
+          code: "MEMBERSHIP_REQUIRED",
+        },
+        403,
+      );
+    }
+
+    if (ev.requireEventWaiver && body.waiverAccepted !== true) {
+      return c.json(
+        {
+          error: "You must read and accept this event's waiver before registering.",
+          code: "EVENT_WAIVER_REQUIRED",
+        },
+        400,
+      );
     }
 
     const existingRegs = await db
@@ -1640,6 +1664,10 @@ export function registerEventRoutes(
             priceCents: found.priceCents,
             guestPriceCents: found.guestPriceCents ?? found.priceCents,
             capacity: found.capacity ?? null,
+            membershipRequired:
+              found.membershipRequired !== undefined && found.membershipRequired !== null
+                ? Boolean(found.membershipRequired)
+                : Boolean(ev.membershipRequired),
           },
         });
       } else {
@@ -2476,7 +2504,9 @@ export function registerEventRoutes(
     if (!ev) return c.json({ error: "Event not found" }, 404);
     await expireStaleWaitlistOffers({ db, config, emailSender }, eventId);
 
-    if (ev.membershipRequired) {
+    const evActivities = Array.isArray(ev.activities) ? ev.activities : [];
+    const anyPublicActivity = evActivities.some((a) => a.membershipRequired === false);
+    if (ev.membershipRequired && !anyPublicActivity) {
       return c.json(
         {
           error: "This event is for active club members only.",
@@ -2496,7 +2526,6 @@ export function registerEventRoutes(
     const now = new Date();
     const ipAddress = getClientIp(c);
 
-    const evActivities = Array.isArray(ev.activities) ? ev.activities : [];
     let selectedActivity: {
       id: string;
       name: string;
@@ -2504,12 +2533,26 @@ export function registerEventRoutes(
       guestPriceCents?: number | null;
       capacity?: number | null;
       maxWaitlist?: number | null;
+      membershipRequired?: boolean | null;
     } | null = null;
     if (evActivities.length > 0) {
       const aid = data.activityId?.trim().toLowerCase() || (evActivities.length === 1 ? evActivities[0].id : "");
       selectedActivity = evActivities.find((a) => a.id === aid) ?? null;
       if (!selectedActivity) {
         return c.json({ error: "Please select an activity for this event." }, 400);
+      }
+      const actRequiresMem =
+        selectedActivity.membershipRequired !== undefined && selectedActivity.membershipRequired !== null
+          ? Boolean(selectedActivity.membershipRequired)
+          : Boolean(ev.membershipRequired);
+      if (actRequiresMem) {
+        return c.json(
+          {
+            error: `"${selectedActivity.name}" is for active club members only.`,
+            code: "MEMBERSHIP_REQUIRED",
+          },
+          403,
+        );
       }
     }
 

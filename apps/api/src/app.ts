@@ -44,17 +44,20 @@ import { registerMcpRoutes } from "./modules/mcp.js";
 import { registerOAuthRoutes } from "./modules/oauth.js";
 import { registerBackupRoutes } from "./modules/backups.js";
 import { registerAnalyticsRoutes } from "./modules/analytics.js";
+import { registerMediaRoutes } from "./modules/media.js";
 import {
   createBackupStorage,
   type BackupStorage,
   type R2BucketLike,
 } from "./lib/backup-storage.js";
+import { createMediaStorage, type MediaStorage } from "./lib/media-storage.js";
 import type { GitHubOidcJwk } from "./lib/github-oidc.js";
 
 export interface BuiltApp {
   app: Hono<AppEnv>;
   emailSender: EmailSender;
   backupStorage: BackupStorage;
+  mediaStorage: MediaStorage;
   queue: QueueRuntime;
   close: () => Promise<void>;
 }
@@ -67,7 +70,9 @@ export function createClubRosterApp(deps: {
   slackSender?: SlackSender;
   cfEmailBinding?: CloudflareSendEmailBinding;
   r2BackupBucket?: R2BucketLike;
+  r2MediaBucket?: R2BucketLike;
   backupStorage?: BackupStorage;
+  mediaStorage?: MediaStorage;
   githubOidcJwks?: GitHubOidcJwk[];
   smtpSend?: SmtpSendFn;
   onClose?: () => Promise<void> | void;
@@ -84,6 +89,12 @@ export function createClubRosterApp(deps: {
   const slackSender = deps.slackSender ?? createSlackSender();
   const backupStorage =
     deps.backupStorage ?? createBackupStorage(config, { r2Bucket: deps.r2BackupBucket });
+  const mediaStorage =
+    deps.mediaStorage ??
+    createMediaStorage(config, {
+      r2MediaBucket: deps.r2MediaBucket,
+      r2FallbackBucket: deps.r2BackupBucket,
+    });
   const queue = createQueueRuntime({ db, config, emailSender });
 
   const app = new Hono<AppEnv>();
@@ -276,6 +287,7 @@ export function createClubRosterApp(deps: {
   registerDevInboxRoutes(app, { db, config, emailSender });
   registerUsageRoutes(app, { db, config });
   registerAnalyticsRoutes(app, { db });
+  registerMediaRoutes(app, { db, config, storage: mediaStorage });
   registerBackupRoutes(app, {
     db,
     config,
@@ -290,6 +302,7 @@ export function createClubRosterApp(deps: {
     app,
     emailSender,
     backupStorage,
+    mediaStorage,
     queue,
     async close() {
       await queue.stop();

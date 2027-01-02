@@ -4,9 +4,13 @@ import {
   AdminBulkUpsertMembersBaseSchema,
   AdminRestoreMembersSchema,
   AdminSoftDeleteMembersSchema,
+  CancelEventSchema,
   CreateAnnouncementSchema,
   CreateEventSchema,
+  UpdateEventSchema,
+  UploadMediaSchema,
 } from "@clubroster/shared";
+import { z } from "zod";
 import type { AppConfig } from "../config.js";
 import type { Database } from "../db/index.js";
 import { resolveAuthActor, type AppEnv } from "../lib/auth-context.js";
@@ -123,8 +127,45 @@ function buildMcpTools(): McpToolDef[] {
     {
       name: "create_event",
       description:
-        "Create a single club session or a recurring weekly/biweekly/monthly series, optionally including workout notes and posting to Slack (coach/admin).",
+        "Create a single club session or a recurring weekly/biweekly/monthly series, optionally including workout notes, attached images, multi-activity options, and posting to Slack (coach/admin).",
       inputSchema: zodToJsonSchema(CreateEventSchema),
+    },
+    {
+      name: "update_event",
+      description:
+        "Update any field of an existing club event (or recurring series via scope='series'): title, category, location, startsAt, endsAt, capacity, maxWaitlist, visibility, priceCents, guestPriceCents, activities, images, membershipRequired, description, workoutNotes, and optional Slack re-post. Coaches can update description, workoutNotes, and images; admins can update all fields.",
+      inputSchema: zodToJsonSchema(
+        UpdateEventSchema.extend({
+          eventId: z.string().trim().min(1).describe("Target event ID (from list_events)"),
+        }),
+      ),
+    },
+    {
+      name: "cancel_event",
+      description:
+        "Cancel an event (or upcoming series with scope='series') while keeping it visible on the calendar with a CANCELED badge, optional cancellation email, Slack alert, and Stripe refunds (coach/admin; refundPaid requires admin).",
+      inputSchema: zodToJsonSchema(
+        CancelEventSchema.extend({
+          eventId: z.string().trim().min(1).describe("Target event ID (from list_events)"),
+        }),
+      ),
+    },
+    {
+      name: "restore_event",
+      description:
+        "Restore a canceled event (or future series occurrences with scope='series') back to active on the calendar (coach/admin).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          eventId: { type: "string", description: "Target canceled event ID" },
+          scope: {
+            type: "string",
+            enum: ["single", "series"],
+            description: "Whether to restore just this occurrence or this and future occurrences in the series",
+          },
+        },
+        required: ["eventId"],
+      },
     },
     {
       name: "update_event_workout",
@@ -220,6 +261,44 @@ function buildMcpTools(): McpToolDef[] {
           },
         },
         required: ["key", "confirm"],
+      },
+    },
+    {
+      name: "list_media",
+      description:
+        "List images stored in the club's R2 Media Library with their URLs, tags (events/emails/general), alt text, sizes, and which events reference each image (coach/admin).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          tag: {
+            type: "string",
+            enum: ["events", "emails", "general"],
+            description: "Optional tag filter",
+          },
+          q: { type: "string", description: "Optional search query matching filename or alt text" },
+        },
+      },
+    },
+    {
+      name: "upload_media",
+      description:
+        "Upload an image (JPEG, PNG, WebP, or GIF, up to 3 MB, base64-encoded) into the club's R2 Media Library and receive a reusable URL (/api/v1/media/{id}) to attach to events or embed in club emails (coach/admin).",
+      inputSchema: zodToJsonSchema(UploadMediaSchema),
+    },
+    {
+      name: "delete_media",
+      description:
+        "Delete an image from the Media Library by id (admin only). Returns 409 if still attached to events unless force=true is passed (which also detaches it from those events).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          id: { type: "string", description: "Media asset ID from list_media" },
+          force: {
+            type: "boolean",
+            description: "Set true to delete even if currently attached to events",
+          },
+        },
+        required: ["id"],
       },
     },
   ];
@@ -413,6 +492,54 @@ export function registerMcpRoutes(
           result = await dispatchRest("POST", "/api/v1/events", args);
           break;
         }
+        case "update_event": {
+          const eventId = typeof args.eventId === "string" ? args.eventId.trim() : "";
+          if (!eventId) {
+            return {
+              content: [{ type: "text", text: JSON.stringify({ error: "eventId is required" }) }],
+              isError: true,
+            };
+          }
+          const { eventId: _ignore, ...patchBody } = args;
+          result = await dispatchRest(
+            "PATCH",
+            `/api/v1/events/${encodeURIComponent(eventId)}`,
+            patchBody,
+          );
+          break;
+        }
+        case "cancel_event": {
+          const eventId = typeof args.eventId === "string" ? args.eventId.trim() : "";
+          if (!eventId) {
+            return {
+              content: [{ type: "text", text: JSON.stringify({ error: "eventId is required" }) }],
+              isError: true,
+            };
+          }
+          const { eventId: _ignore, ...cancelBody } = args;
+          result = await dispatchRest(
+            "POST",
+            `/api/v1/events/${encodeURIComponent(eventId)}/cancel`,
+            cancelBody,
+          );
+          break;
+        }
+        case "restore_event": {
+          const eventId = typeof args.eventId === "string" ? args.eventId.trim() : "";
+          if (!eventId) {
+            return {
+              content: [{ type: "text", text: JSON.stringify({ error: "eventId is required" }) }],
+              isError: true,
+            };
+          }
+          const scope = args.scope === "series" ? "series" : "single";
+          result = await dispatchRest(
+            "POST",
+            `/api/v1/events/${encodeURIComponent(eventId)}/restore`,
+            { scope },
+          );
+          break;
+        }
         case "update_event_workout": {
           const eventId = typeof args.eventId === "string" ? args.eventId.trim() : "";
           if (!eventId) {
@@ -483,6 +610,33 @@ export function registerMcpRoutes(
           const key = typeof args.key === "string" ? args.key.trim() : "";
           const confirm = args.confirm === true;
           result = await dispatchRest("POST", "/api/v1/admin/restore", { key, confirm });
+          break;
+        }
+        case "list_media": {
+          const qs = new URLSearchParams();
+          if (typeof args.tag === "string" && args.tag.trim()) qs.set("tag", args.tag.trim());
+          if (typeof args.q === "string" && args.q.trim()) qs.set("q", args.q.trim());
+          const suffix = qs.toString() ? `?${qs.toString()}` : "";
+          result = await dispatchRest("GET", `/api/v1/admin/media${suffix}`);
+          break;
+        }
+        case "upload_media": {
+          result = await dispatchRest("POST", "/api/v1/admin/media", args);
+          break;
+        }
+        case "delete_media": {
+          const id = typeof args.id === "string" ? args.id.trim() : "";
+          if (!id) {
+            return {
+              content: [{ type: "text", text: JSON.stringify({ error: "id is required" }) }],
+              isError: true,
+            };
+          }
+          const suffix = args.force === true ? "?force=true" : "";
+          result = await dispatchRest(
+            "DELETE",
+            `/api/v1/admin/media/${encodeURIComponent(id)}${suffix}`,
+          );
           break;
         }
         default:

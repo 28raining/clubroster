@@ -48,6 +48,7 @@ const EnvSchema = z.object({
   BACKUP_S3_SECRET_ACCESS_KEY: z.string().optional(),
   BACKUP_S3_PREFIX: z.string().default("clubroster"),
   BACKUP_LOCAL_DIR: z.string().optional(),
+  MEDIA_LOCAL_DIR: z.string().optional(),
   SERVE_DEMO_SITE: boolFlag(true),
   DEMO_MODE: boolFlag(false),
   ENABLE_DEV_INBOX: boolFlag(false),

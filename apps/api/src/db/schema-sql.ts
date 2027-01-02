@@ -110,6 +110,7 @@ export const SCHEMA_STATEMENTS: string[] = [
     max_guests_per_member INTEGER,
     activities TEXT NOT NULL DEFAULT '[]',
     allow_multiple_activities INTEGER NOT NULL DEFAULT 0,
+    images TEXT NOT NULL DEFAULT '[]',
     membership_required INTEGER NOT NULL DEFAULT 1,
     require_event_waiver INTEGER NOT NULL DEFAULT 0,
     guest_waiver_text TEXT,
@@ -347,6 +348,22 @@ export const SCHEMA_STATEMENTS: string[] = [
     sent_at INTEGER NOT NULL
   )`,
   `CREATE UNIQUE INDEX IF NOT EXISTS renewal_reminder_uidx ON renewal_reminder_logs(user_id, expires_at, milestone)`,
+
+  `CREATE TABLE IF NOT EXISTS media_assets (
+    id TEXT PRIMARY KEY,
+    storage_key TEXT NOT NULL UNIQUE,
+    file_name TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    width INTEGER,
+    height INTEGER,
+    alt TEXT NOT NULL DEFAULT '',
+    tag TEXT NOT NULL DEFAULT 'general',
+    uploaded_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS media_assets_tag_idx ON media_assets(tag)`,
+  `CREATE INDEX IF NOT EXISTS media_assets_created_idx ON media_assets(created_at)`,
 ];
 
 export const IDEMPOTENT_ALTER_STATEMENTS: string[] = [
@@ -398,4 +415,5 @@ export const IDEMPOTENT_ALTER_STATEMENTS: string[] = [
   `ALTER TABLE event_registrations ADD COLUMN waitlist_offered_at INTEGER`,
   `ALTER TABLE event_registrations ADD COLUMN waitlist_offer_expires_at INTEGER`,
   `CREATE UNIQUE INDEX IF NOT EXISTS event_regs_waitlist_token_uidx ON event_registrations(waitlist_offer_token)`,
+  `ALTER TABLE events ADD COLUMN images TEXT NOT NULL DEFAULT '[]'`,
 ];
